@@ -270,16 +270,18 @@ internal static class JobToolPayloads
     }
 
     /// <summary>
-    /// Skipped units of an applied job, or null when there are none (no store
-    /// round trip for a clean run). Preview-time "already match" skips are not
-    /// job items.
+    /// Skipped units of an applied OR previewed job, or null when there are
+    /// none (no store round trip for a clean run). Wave 10: the
+    /// <c>job.StartedAt is null</c> gate hid PREVIEW skips — run 5's model saw
+    /// "skipped: 41" with an empty skippedByReason and burned per-family
+    /// probes to learn what the preview already knew.
     /// </summary>
     internal static async Task<IReadOnlyList<JobItem>?> LoadSkippedItemsAsync(
         IJobStore store,
         JobRecord job,
         CancellationToken ct)
     {
-        if (job.StartedAt is null || Totals(job).Skipped <= 0)
+        if (Totals(job).Skipped <= 0 && (Preview(job)?.SkipCount ?? 0) <= 0)
         {
             return null;
         }

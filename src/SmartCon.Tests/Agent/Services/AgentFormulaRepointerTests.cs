@@ -132,8 +132,101 @@ public sealed class AgentFormulaRepointerTests
         // A real out-of-quotes reference still matches...
         Assert.True(AgentFormulaRepointer.ReferencesParameter(
             formula, "ADSK_Диаметр условный"));
-        // ...and an unquoted hyphenated reference is still a genuine refusal.
+        // ...and a bracketed one too: [name] is the escape, not another name
+        // (wave 10 — the bridge warnings must see through the brackets).
+        Assert.True(AgentFormulaRepointer.ReferencesParameter(
+            "2 * [ADSK_Завод-изготовитель]", "ADSK_Завод-изготовитель"));
         Assert.True(AgentFormulaRepointer.ReferencesParameter(
             "2 * ADSK_Завод-изготовитель", "ADSK_Завод-изготовитель"));
+    }
+
+    [Fact]
+    public void RequiresFormulaBrackets_OnlyPlainIdentifierCharsAreSafe()
+    {
+        // Autodesk "Parameter Name Limitations": operator characters are
+        // allowable in names but read as arithmetic until bracketed.
+        Assert.True(AgentFormulaRepointer.RequiresFormulaBrackets("ADSK_Завод-изготовитель"));
+        Assert.True(AgentFormulaRepointer.RequiresFormulaBrackets("A+B"));
+        Assert.True(AgentFormulaRepointer.RequiresFormulaBrackets("Feet/Carton"));
+        Assert.False(AgentFormulaRepointer.RequiresFormulaBrackets("ADSK_Марка"));
+        Assert.False(AgentFormulaRepointer.RequiresFormulaBrackets("ADSK_Наименование краткое"));
+        Assert.False(AgentFormulaRepointer.RequiresFormulaBrackets("Ширина_1"));
+    }
+
+    [Fact]
+    public void WrapBracketedReferences_WrapsOnlyBareOperatorNames()
+    {
+        // Wave 10 root fix: the hyphen reference is WRAPPED, not rejected —
+        // run 5 lost KRTRS_Завод-изготовитель in 39 families because the
+        // wave-9 gate dropped the whole parameter while the unit stayed done.
+        var formula = "size_lookup(\"LT_Завод\", \"ADSK_Завод-изготовитель\", \"нет\", ADSK_Диаметр условный) + ADSK_Завод-изготовитель";
+        var result = AgentFormulaRepointer.WrapBracketedReferences(
+            formula,
+            new[] { "ADSK_Завод-изготовитель", "ADSK_Диаметр условный" },
+            out var wrapped);
+
+        Assert.Equal(
+            "size_lookup(\"LT_Завод\", \"ADSK_Завод-изготовитель\", \"нет\", ADSK_Диаметр условный) + [ADSK_Завод-изготовитель]",
+            result);
+        // The quoted lookup-column literal keeps its spelling; only the bare
+        // reference is bracketed; plain names are never touched.
+        Assert.Single(wrapped);
+        Assert.Equal("ADSK_Завод-изготовитель", wrapped[0]);
+    }
+
+    [Fact]
+    public void WrapBracketedReferences_AlreadyBracketedStaysSingleWrapped()
+    {
+        var result = AgentFormulaRepointer.WrapBracketedReferences(
+            "[ADSK_Завод-изготовитель] * 2",
+            new[] { "ADSK_Завод-изготовитель" },
+            out var wrapped);
+
+        Assert.Equal("[ADSK_Завод-изготовитель] * 2", result);
+        Assert.Empty(wrapped);
+    }
+
+    [Fact]
+    public void Repoint_HyphenatedTargetIsEmittedBracketed()
+    {
+        // A repoint onto a hyphenated target must not produce a bare name
+        // Revit would parse as subtraction.
+        var result = AgentFormulaRepointer.Repoint(
+            "ADSK_Марка",
+            new[] { new KeyValuePair<string, string>("ADSK_Марка", "KRTRS_Завод-изготовитель") },
+            out var replaced);
+
+        Assert.Equal("[KRTRS_Завод-изготовитель]", result);
+        Assert.Single(replaced);
+    }
+
+    [Fact]
+    public void Repoint_BracketedSourceSwapsInnerNameOnly()
+    {
+        // Stored formulas bracket hyphenated references themselves (Revit
+        // adds the brackets on rename); the rewrite swaps the inner name and
+        // keeps one pair of brackets — no [[double]] wrapping.
+        var result = AgentFormulaRepointer.Repoint(
+            "[ADSK_Завод-изготовитель] * 2",
+            new[] { new KeyValuePair<string, string>("ADSK_Завод-изготовитель", "KRTRS_Завод-изготовитель") },
+            out var replaced);
+
+        Assert.Equal("[KRTRS_Завод-изготовитель] * 2", result);
+        Assert.Single(replaced);
+    }
+
+    [Fact]
+    public void Repoint_DollarInTargetIsLiteralNotSubstitution()
+    {
+        // MatchEvaluator returns literal text: a '$' in a name must not be
+        // read as a Regex substitution token ('$1' would collapse into the
+        // capture group). '$' is itself an operator character (unit
+        // indicator), so the name is also bracketed — both are correct.
+        var result = AgentFormulaRepointer.Repoint(
+            "ADSK_Марка",
+            new[] { new KeyValuePair<string, string>("ADSK_Марка", "Цена$1") },
+            out _);
+
+        Assert.Equal("[Цена$1]", result);
     }
 }

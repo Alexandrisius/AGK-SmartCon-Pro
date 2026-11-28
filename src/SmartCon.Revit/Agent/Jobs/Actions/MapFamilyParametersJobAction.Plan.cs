@@ -758,6 +758,21 @@ public sealed partial class MapFamilyParametersJobAction
             warnings.Add(label + "formula kept as-is: no mapped source references inside.");
         }
 
+        // Wave 10: the repointed formula may introduce bracket-requiring names
+        // (a hyphenated target) or carry bare operator-character references —
+        // wrap them instead of letting Revit reject the string ([name] is
+        // Autodesk's documented escape; the wave-9 rejection forced the live
+        // model to split lookup-key jobs by hand).
+        formula = AgentFormulaRepointer.WrapBracketedReferences(
+            formula, familyParameterNames, out var bracketWrapped);
+        if (bracketWrapped.Count > 0)
+        {
+            warnings.Add(
+                label + "formula reference(s) " + string.Join(", ", bracketWrapped) +
+                " auto-wrapped in square brackets — Revit parses operator characters in a name " +
+                "as arithmetic unless the name is bracketed.");
+        }
+
         // The bridge to the future ADSK removal: every family parameter the
         // final formula still references is a live dependency the operator
         // must know about (live feedback: the report carried no per-unit
@@ -890,10 +905,13 @@ public sealed partial class MapFamilyParametersJobAction
     /// <summary>
     /// Shared pre-gate for every formula-bearing mapping (live v18: Revit
     /// refused a vendor-parameter reference as a formula at APPLY time — 34
-    /// previewed units failed for nothing; material/yesno take no formulas at
-    /// all). Runs at PLAN time: a hyphenated referenced parameter (Revit
-    /// parses '-' as minus) and formula-hostile specs fail with the values
-    /// action before any apply cycle.
+    /// previewed units failed for nothing). Formula-hostile specs
+    /// (material/yesno/integer — Autodesk documents that material parameters
+    /// take no formulas) fail with the values action before any apply cycle.
+    /// Operator-character references no longer fail here: wave 10 wraps them
+    /// in square brackets upstream (BuildRepointedFormula), Autodesk's
+    /// documented escape, so a hyphenated name is a working reference — the
+    /// manual 3a/3b job split of live run 4 stays dead.
     /// </summary>
     private static string? ValidateFormulaWritability(
         string label,
@@ -907,18 +925,6 @@ public sealed partial class MapFamilyParametersJobAction
         {
             return label + "the parameter spec '" + hostSpec + "' takes no formulas. " +
                    "[Action: use mode=values for this mapping]";
-        }
-
-        foreach (FamilyParameter parameter in manager.GetParameters())
-        {
-            var name = parameter.Definition.Name;
-            if (name.IndexOf("-", StringComparison.Ordinal) >= 0
-                && AgentFormulaRepointer.ReferencesParameter(formula, name))
-            {
-                return label + "the formula references '" + name + "', whose name contains a '-' — " +
-                       "Revit parses it as minus, so the formula string is invalid. " +
-                       "[Action: use mode=values for this mapping]";
-            }
         }
 
         return null;

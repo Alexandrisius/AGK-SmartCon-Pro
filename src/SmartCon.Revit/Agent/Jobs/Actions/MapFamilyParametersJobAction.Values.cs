@@ -68,12 +68,16 @@ public sealed partial class MapFamilyParametersJobAction
             {
                 Skipped = plan.ChangeCount == 0,
                 // skippedByReason must not fall back to "already_matches" when
-                // the real cause is every mapping's source missing from this
-                // family (live v18 wave 9 — the honest reason lived only in
-                // the warnings).
+                // the real cause is a mapping skip (live v18 wave 9 — the
+                // honest reason lived only in the warnings). Wave 10: the
+                // wording covers ALL four skip paths (missing source, missing
+                // target, createTarget failure, nothing to repoint) — run 5's
+                // "source missing" text lied for a missing TARGET.
                 SkipReason = plan.ChangeCount == 0
                     ? plan.SkippedMappings > 0
-                        ? plan.SkippedMappings + " mapping(s) skipped — source parameter(s) missing in this family"
+                        ? plan.SkippedMappings +
+                          " mapping(s) skipped in this family — see the unit warnings for the per-mapping " +
+                          "reason (missing source/target or nothing to repoint)"
                         : "already at the target values"
                     : null,
                 ExpectedJson = Json(plan.Expected),

@@ -196,7 +196,7 @@ public sealed class StartJobTool : IAgentTool
               "guid": { "type": "string" },
               "initialValue": { "type": "string" },
               "unit": { "type": "string" },
-              "formula": { "type": "string", "description": "Authored formula; unit literals neutralize a dimension (X / 1 kg)" }
+              "formula": { "type": "string", "description": "Authored formula; unit literals neutralize a dimension (X / 1 kg); references to operator-character names (hyphen, plus...) are auto-wrapped in [brackets] - Revit's documented escape" }
             },
             "required": ["name", "storageType"],
             "additionalProperties": false

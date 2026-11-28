@@ -100,12 +100,22 @@ public sealed class JobReportItem
 
     public string? ErrorDetail { get; init; }
 
+    /// <summary>Why a previewed unit changes nothing (live v18 wave 10: the
+    /// reason lived only in the job store, so the model had to probe families
+    /// one by one to learn why a preview skipped 41 units).</summary>
+    public string? SkipReason { get; init; }
+
     public bool Verified { get; init; }
 
     public int Attempts { get; init; }
 
     /// <summary>Apply-time warning lines of this unit (auto-resolved Revit prompts among them).</summary>
     public IReadOnlyList<string> ApplyWarnings { get; init; } = Array.Empty<string>();
+
+    /// <summary>Preview-time warning lines of this unit — the per-mapping skip
+    /// reasons ("No parameter named X") the model needs to diagnose a preview
+    /// without probing families one by one (live v18 wave 10).</summary>
+    public IReadOnlyList<string> PreviewWarnings { get; init; } = Array.Empty<string>();
 }
 
 public sealed class JobRollbackResult

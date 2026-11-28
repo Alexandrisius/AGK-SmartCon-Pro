@@ -17,9 +17,32 @@ namespace SmartCon.Core.Services.Agent;
 /// boundaries are respected («X2» is not hit by a «X» rule); matching is
 /// case-insensitive the same way Revit resolves parameter names.
 /// </para>
+/// <para>
+/// Square brackets are Revit's OFFICIAL escape for names that contain
+/// operator characters (Autodesk "Parameter Name Limitations": a parameter
+/// "can still be called upon in a formula ... by encapsulating the name in
+/// brackets", e.g. [ARCH - Occupancy]; Revit itself adds them on rename).
+/// Names cannot contain brackets (never-allowed characters), so a bracketed
+/// token is never ambiguous. References whose name parses as arithmetic
+/// (hyphen, plus, slash...) are therefore wrapped instead of rejected (live
+/// v18 wave 10: the rejection dropped whole parameters while units stayed
+/// "done").
+/// </para>
 /// </summary>
 public static class AgentFormulaRepointer
 {
+    /// <summary>Names made only of letters, digits, underscores and spaces
+    /// parse as plain identifiers; anything else (hyphen, plus, slash,
+    /// percent...) is read as arithmetic unless bracketed.</summary>
+    private static readonly Regex PlainName = new(
+        @"^[\p{L}\p{N}_ ]+$",
+        RegexOptions.Compiled | RegexOptions.CultureInvariant);
+
+    /// <summary>True when a formula must reference this name as
+    /// <c>[name]</c> — Revit's documented escape for operator characters
+    /// (Autodesk "Parameter Name Limitations").</summary>
+    public static bool RequiresFormulaBrackets(string name) =>
+        !string.IsNullOrEmpty(name) && !PlainName.IsMatch(name);
     /// <summary>
     /// Returns the formula with every source name replaced by its target name.
     /// <paramref name="replacements"/> is a list of (source, target) pairs;
@@ -27,6 +50,9 @@ public static class AgentFormulaRepointer
     /// <paramref name="replaced"/> output lists the pairs that actually matched
     /// (for honest preview warnings), in application order. Parameter names
     /// with spaces are fine — the boundary guards anchor whole identifiers.
+    /// A target name that itself requires brackets is emitted bracketed, and
+    /// an already-bracketed reference keeps its brackets (only the inner name
+    /// is swapped), so a hyphenated target never corrupts the formula.
     /// </summary>
     public static string Repoint(
         string formula,
@@ -60,12 +86,10 @@ public static class AgentFormulaRepointer
 
             foreach (var pair in ordered)
             {
-                var pattern = @"(?<![\p{L}\p{N}_])" + Regex.Escape(pair.Key) + @"(?![\p{L}\p{N}_])";
-                if (Regex.IsMatch(segment, pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+                var next = ReplaceIdentifier(segment, pair.Key, pair.Value);
+                if (!string.Equals(next, segment, StringComparison.Ordinal))
                 {
-                    segment = Regex.Replace(
-                        segment, pattern, pair.Value,
-                        RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                    segment = next;
                     if (!applied.Contains(pair.Key, StringComparer.Ordinal))
                     {
                         applied.Add(pair.Key);
@@ -77,6 +101,62 @@ public static class AgentFormulaRepointer
         }
 
         replaced = applied;
+        return builder.ToString();
+    }
+
+    /// <summary>
+    /// Wraps every unbracketed reference to a bracket-requiring name in
+    /// <c>[name]</c> (Autodesk's documented escape — see the class summary).
+    /// Already-bracketed and quoted-literal occurrences are left alone. The
+    /// <paramref name="wrapped"/> output lists the names that were actually
+    /// wrapped, for honest preview warnings.
+    /// </summary>
+    public static string WrapBracketedReferences(
+        string formula,
+        IReadOnlyList<string> names,
+        out IReadOnlyList<string> wrapped)
+    {
+        wrapped = Array.Empty<string>();
+        if (string.IsNullOrEmpty(formula) || names.Count == 0)
+        {
+            return formula;
+        }
+
+        var ordered = names
+            .Where(RequiresFormulaBrackets)
+            .Distinct(StringComparer.Ordinal)
+            .OrderByDescending(name => name.Length)
+            .ToList();
+
+        var segments = SplitByQuotes(formula);
+        var wrappedNames = new List<string>();
+        var builder = new StringBuilder(formula.Length);
+        for (var index = 0; index < segments.Count; index++)
+        {
+            var segment = segments[index];
+            if (index % 2 == 1)
+            {
+                builder.Append('"').Append(segment).Append('"');
+                continue;
+            }
+
+            foreach (var name in ordered)
+            {
+                var next = ReplaceIdentifier(segment, name, name);
+                if (!string.Equals(next, segment, StringComparison.Ordinal))
+                {
+                    segment = next;
+                    if (!wrappedNames.Contains(name, StringComparer.Ordinal))
+                    {
+                        wrappedNames.Add(name);
+                    }
+                }
+            }
+
+            builder.Append(segment);
+        }
+
+        wrapped = wrappedNames;
         return builder.ToString();
     }
 
@@ -97,12 +177,13 @@ public static class AgentFormulaRepointer
     /// <paramref name="name"/> (word-boundary match, case-insensitive — the
     /// way Revit resolves parameter names). Quoted literals are data, never
     /// references: a size_lookup column name inside quotes must not trip the
-    /// hyphen pre-gates even when it collides with a hyphenated parameter
+    /// reference checks even when it collides with a hyphenated parameter
     /// name (live v18 wave 8 — five families fell back to static snapshots
-    /// because the quoted column literal matched its parameter name). Used
-    /// by the job pre-gates: Revit formulas cannot reference parameters whose
-    /// names contain '-' (parsed as minus), and material/yesno parameters
-    /// take no formulas at all.
+    /// because the quoted column literal matched its parameter name). A
+    /// bracketed reference <c>[name]</c> counts: brackets are the escape for
+    /// operator characters, not a different name. Used by the bridge
+    /// warnings and the formula-hostility pre-gates (material/yesno/integer
+    /// parameters take no formulas at all).
     /// </summary>
     public static bool ReferencesParameter(string formula, string name)
     {
@@ -131,6 +212,31 @@ public static class AgentFormulaRepointer
         !string.IsNullOrWhiteSpace(unit)
         && unit.Length <= 8
         && Regex.IsMatch(unit, @"^[\p{L}\p{N}°]+$", RegexOptions.CultureInvariant);
+
+    /// <summary>Replaces identifier occurrences of <paramref name="name"/> in
+    /// one out-of-quotes segment with <paramref name="replacementName"/>. A
+    /// reference already wrapped in brackets keeps the brackets (only the
+    /// inner name is swapped); a bare reference whose replacement requires
+    /// brackets is emitted as <c>[replacementName]</c> — the Autodesk escape,
+    /// and a literal return value (no Regex substitution escapes like
+    /// <c>$</c> ever apply to names).</summary>
+    private static string ReplaceIdentifier(string segment, string name, string replacementName)
+    {
+        var pattern = @"(?<![\p{L}\p{N}_])" + Regex.Escape(name) + @"(?![\p{L}\p{N}_])";
+        return Regex.Replace(
+            segment,
+            pattern,
+            match =>
+            {
+                var end = match.Index + match.Length;
+                var bracketed = match.Index > 0 && segment[match.Index - 1] == '['
+                                && end < segment.Length && segment[end] == ']';
+                return bracketed || !RequiresFormulaBrackets(replacementName)
+                    ? replacementName
+                    : "[" + replacementName + "]";
+            },
+            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+    }
 
     /// <summary>Splits the formula into out-of-quotes (even index) and quoted
     /// literal (odd index) segments.</summary>

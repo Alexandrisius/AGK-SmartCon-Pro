@@ -1422,6 +1422,109 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
     }
 
     [Test]
+    public async Task FamilyJob_AddFormulaWithHyphenReference_ParameterSurvives()
+    {
+        if (!SeedFamilies(1))
+        {
+            Skip.Test("Family template or family document creation is unavailable");
+        }
+
+        UseSharedParameterFile();
+
+        // Live v18 wave 10, run 5's main defect: the authored formula
+        // "ADSK_Завод-изготовитель" referenced a hyphenated family parameter,
+        // and the wave-9 gate silently DROPPED the whole parameter (39
+        // families "done" with the customer parameter missing — two recovery
+        // jobs). Autodesk documents [name] as THE escape for operator
+        // characters in names, so the reference is auto-wrapped and the
+        // parameter IS added.
+        const string sourceName = "ADSK_Завод-изготовитель";
+        var seed = _seeds[0];
+        var familyElement = Doc.GetElement(ElementIdCompat.Create(seed.FamilyId)) as Autodesk.Revit.DB.Family;
+        await Assert.That(familyElement).IsNotNull();
+        var setupOutcome = new WriteOutcome();
+        using (var setup = AgentFamilySession.Open(Doc, familyElement!, setupOutcome))
+        {
+            await Assert.That(setup).IsNotNull();
+            var manager = setup!.FamilyDoc.FamilyManager;
+            using (var seedHyphen = new Transaction(setup.FamilyDoc, "Seed hyphenated source"))
+            {
+                seedHyphen.Start();
+                manager.AddParameter(sourceName, GroupTypeId.General, SpecTypeId.String.Text, false);
+                seedHyphen.Commit();
+            }
+
+            await Assert.That(setup.TryLoadBack(setupOutcome)).IsTrue();
+        }
+
+        var spec =
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"parameters\":[" +
+            "{\"name\":\"KRTRS_Завод-изготовитель\",\"storageType\":\"text\"," +
+            "\"formula\":\"" + sourceName + "\"}]}";
+
+        var preview = Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "add_family_parameter",
+                Mode = JobMode.Preview,
+                SpecJson = spec,
+                Options = Options(batchSize: 1)
+            },
+            Doc);
+
+        if (!preview.Success)
+        {
+            throw new InvalidOperationException(
+                "PREVIEW FAILED: " + preview.Error?.Code + ": " + preview.Error?.Message);
+        }
+
+        var jobId = preview.Job!.JobId;
+        Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(5));
+        var previewItems = await Store.LoadAllItemsAsync(jobId, CancellationToken.None);
+        // The wrap is honest: the preview says the reference was bracketed.
+        await Assert.That(previewItems[0].PreviewJson!.Contains("auto-wrapped in square brackets"))
+            .IsTrue();
+
+        Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "add_family_parameter",
+                Mode = JobMode.Apply,
+                SpecJson = spec,
+                PreviewDigest = JobJson
+                    .Deserialize<JobPreview>((await Store.GetAsync(jobId, CancellationToken.None))!.PreviewJson)!
+                    .Digest,
+                Options = Options(batchSize: 1)
+            },
+            Doc);
+
+        var result = Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(5));
+        var applyItems = await Store.LoadAllItemsAsync(jobId, CancellationToken.None);
+        if (result.State is not (JobState.Completed or JobState.CompletedUnverified))
+        {
+            throw new InvalidOperationException(
+                "JOB ENDED " + result.State + ": " +
+                string.Join(" | ", applyItems.Select(item =>
+                    item.State + " " + item.ErrorCode + " " + item.ErrorDetail)));
+        }
+
+        // Read-back: the parameter EXISTS (run 5 lost it) and its formula
+        // references the hyphenated source through the brackets.
+        familyElement = Doc.GetElement(ElementIdCompat.Create(seed.FamilyId)) as Autodesk.Revit.DB.Family;
+        await Assert.That(familyElement).IsNotNull();
+        using (var readBack = AgentFamilySession.Open(Doc, familyElement!, setupOutcome))
+        {
+            await Assert.That(readBack).IsNotNull();
+            var target = AgentFamilyReader.FindParameter(
+                readBack!.FamilyDoc.FamilyManager, "KRTRS_Завод-изготовитель", null, null, out _, out _);
+            await Assert.That(target).IsNotNull();
+            await Assert.That(target!.Formula!.Contains("[ADSK_Завод-изготовитель]")).IsTrue();
+        }
+    }
+
+    [Test]
     public async Task FamilyJob_NestedSharedFamily_MigratesAsUnit()
     {
         // Live migration feedback: shared nested families (flanges, bolts, nuts)

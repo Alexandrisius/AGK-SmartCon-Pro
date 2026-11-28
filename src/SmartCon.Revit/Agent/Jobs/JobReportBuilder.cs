@@ -350,9 +350,17 @@ public sealed class JobReportBuilder
             Undo = item.UndoJson,
             ErrorCode = item.ErrorCode,
             ErrorDetail = item.ErrorDetail,
+            // Wave 10: skipped preview units carry their reason on the item —
+            // the model no longer needs per-family probes to diagnose a
+            // 41-unit skip.
+            SkipReason = preview?.SkipReason,
             Verified = item.State is JobItemState.Done or JobItemState.Skipped,
             Attempts = item.Attempts,
-            ApplyWarnings = ApplyWarningsOf(item)
+            ApplyWarnings = ApplyWarningsOf(item),
+            // Wave 10: the per-mapping preview reasons ("No parameter named
+            // X") ride on the item — run 5 needed two single-family probes to
+            // recover what the preview had already stored.
+            PreviewWarnings = preview?.Warnings ?? new List<string>()
         };
     }
 

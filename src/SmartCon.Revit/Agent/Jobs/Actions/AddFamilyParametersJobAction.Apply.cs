@@ -152,38 +152,31 @@ public sealed partial class AddFamilyParametersJobAction
 
             plan.ChangeCount++;
             var formula = string.IsNullOrWhiteSpace(request.Formula) ? null : request.Formula!.Trim();
-            var formulaRejected = false;
             if (formula is not null)
             {
+                // Wave 10: brackets instead of rejection. Autodesk documents
+                // [name] as THE escape for operator characters in parameter
+                // names ("Parameter Name Limitations"), so the reference is
+                // wrapped and the parameter IS added — the wave-9 rejection
+                // dropped the whole parameter while the unit stayed "done"
+                // (live run 5: 39 families silently lost a hyphenated
+                // customer duplicate and burned two recovery jobs).
+                var familyNames = new List<string>();
                 foreach (FamilyParameter candidate in manager.GetParameters())
                 {
-                    var candidateName = candidate.Definition.Name;
-                    if (candidateName.IndexOf("-", StringComparison.Ordinal) < 0)
-                        continue;
+                    familyNames.Add(candidate.Definition.Name);
+                }
 
-                    if (AgentFormulaRepointer.ReferencesParameter(formula, candidateName))
-                    {
-                        // Exact per-family check (no false positives): Revit
-                        // parses '-' as minus, so this formula can never apply.
-                        plan.Entries.Add(new AddFamilyPlanEntry
-                        {
-                            Name = name,
-                            Action = "skip",
-                            Reason = "the formula references '" + candidateName + "', whose name " +
-                                     "contains a '-' — Revit parses it as minus, so the formula " +
-                                     "string is invalid. Transfer the value instead."
-                        });
-                        plan.Warnings.Add(
-                            "parameter '" + name + "': formula skipped — it references '" +
-                            candidateName + "' with a '-' (invalid in Revit formulas).");
-                        formulaRejected = true;
-                        break;
-                    }
+                formula = AgentFormulaRepointer.WrapBracketedReferences(
+                    formula!, familyNames, out var wrapped);
+                if (wrapped.Count > 0)
+                {
+                    plan.Warnings.Add(
+                        "parameter '" + name + "': formula reference(s) " + string.Join(", ", wrapped) +
+                        " auto-wrapped in square brackets — Revit parses operator characters in a " +
+                        "name as arithmetic unless the name is bracketed.");
                 }
             }
-
-            if (formulaRejected)
-                continue;
 
             plan.Entries.Add(new AddFamilyPlanEntry
             {

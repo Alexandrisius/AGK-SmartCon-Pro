@@ -92,12 +92,11 @@ public sealed partial class AddFamilyParametersJobAction : RevitJobActionBase
             return ExpansionFail(JobErrorCodes.InvalidSpec, parameterError);
         }
 
-        // Live v18 formula pre-gates at EXPANSION (before any family opens —
+        // Live v18 formula pre-gate at EXPANSION (before any family opens —
         // the weak-model run burned ~11 minutes of preview+apply on 34 units
-        // Revit would refuse anyway):
-        // 1) material/yesno/image parameters take no formulas;
-        // 2) a formula referencing a hyphenated name (Revit parses '-' as
-        //    minus) fails instantly against the spec's own names.
+        // Revit would refuse anyway): material/yesno/integer parameters take
+        // no formulas (Autodesk: "Revit does not allow formulas in parameters
+        // assigned to the Material data type").
         foreach (var request in parameters)
         {
             if (string.IsNullOrWhiteSpace(request.Formula))
@@ -116,28 +115,33 @@ public sealed partial class AddFamilyParametersJobAction : RevitJobActionBase
             }
         }
 
-        var specNames = parameters
+        // Wave 10: a reference to a name with operator characters (hyphen,
+        // plus, slash…) is NOT a rejection — Autodesk documents [name] as
+        // THE escape ("Parameter Name Limitations"), so references to the
+        // spec's own bracket-requiring names are wrapped here (family-side
+        // names are wrapped in BuildPlan). The mutation must happen before
+        // the units freeze their ArgsJson so preview and apply agree.
+        var specBracketNames = parameters
             .Select(parameter => parameter.Name?.Trim())
-            .Where(name => !string.IsNullOrWhiteSpace(name) && name!.IndexOf("-", StringComparison.Ordinal) >= 0)
+            .Where(name => !string.IsNullOrWhiteSpace(name)
+                           && AgentFormulaRepointer.RequiresFormulaBrackets(name!))
             .Select(name => name!)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
+        var formulaWraps = new List<string>();
         foreach (var request in parameters)
         {
             if (string.IsNullOrWhiteSpace(request.Formula))
                 continue;
 
-            foreach (var hyphenated in specNames)
+            request.Formula = AgentFormulaRepointer.WrapBracketedReferences(
+                request.Formula!, specBracketNames, out var wrapped);
+            if (wrapped.Count > 0)
             {
-                if (AgentFormulaRepointer.ReferencesParameter(request.Formula!, hyphenated))
-                {
-                    return ExpansionFail(
-                        JobErrorCodes.InvalidSpec,
-                        "parameter '" + request.Name + "': the formula references '" + hyphenated +
-                        "', whose name contains a '-' — Revit parses it as minus, so the formula " +
-                        "string is invalid. [Action: use mode=values in map_family_parameters or " +
-                        "drop the formula]");
-                }
+                formulaWraps.Add(
+                    "parameter '" + request.Name + "': formula reference(s) " +
+                    string.Join(", ", wrapped) +
+                    " auto-wrapped in square brackets (operator characters in a name parse as " +
+                    "arithmetic unless bracketed).");
             }
         }
 
@@ -173,7 +177,7 @@ public sealed partial class AddFamilyParametersJobAction : RevitJobActionBase
                     Parameters = parameters
                 })
             }).ToList(),
-            Warnings = selection.Warnings
+            Warnings = selection.Warnings.Concat(formulaWraps).ToList()
         };
     }
 

@@ -1,6 +1,7 @@
 using System.Text.Json;
 using Autodesk.Revit.DB;
 using SmartCon.Core.Models.Agent;
+using SmartCon.Core.Services.Agent;
 using SmartCon.Core.Services.Interfaces;
 using SmartCon.Core.Services.Interfaces.Agent;
 using SmartCon.Revit.Agent.Tools.Write;
@@ -73,6 +74,29 @@ public sealed class SetFamilyFormulaTool : AgentFamilyWriteToolBase
 
         var clearing = string.IsNullOrWhiteSpace(request.Formula);
         var newFormula = clearing ? null : request.Formula!.Trim();
+        if (!clearing)
+        {
+            // Wave 10: a bare reference to a name with operator characters
+            // (hyphen, plus, slash…) is auto-bracketed — Autodesk documents
+            // [name] as THE escape — instead of dying with invalid_formula.
+            var referenceNames = new List<string>();
+            foreach (FamilyParameter candidate in manager.Parameters)
+            {
+                referenceNames.Add(candidate.Definition.Name);
+            }
+
+            var wrappedFormula = AgentFormulaRepointer.WrapBracketedReferences(
+                newFormula!, referenceNames, out var bracketed);
+            if (bracketed.Count > 0)
+            {
+                newFormula = wrappedFormula;
+                outcome.Warnings.Add(
+                    "Formula reference(s) auto-wrapped in square brackets: " + string.Join(", ", bracketed) +
+                    " — Revit parses operator characters in a parameter name as arithmetic unless " +
+                    "the name is bracketed.");
+            }
+        }
+
         var oldFormula = parameter.Formula;
 
         if (clearing && string.IsNullOrEmpty(oldFormula))
