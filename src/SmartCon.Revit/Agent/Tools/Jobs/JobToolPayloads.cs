@@ -294,8 +294,10 @@ internal static class JobToolPayloads
 
     /// <summary>
     /// Skips grouped by reason: the stable code when there is one, the clipped
-    /// detail for legacy text-only skips, already_matches when the unit needed
-    /// no change at all.
+    /// detail for legacy text-only skips, the preview's SkipReason for no-op
+    /// units (live v18 wave 9 — a skipIfSourceMissing no-op used to collapse
+    /// into "already_matches" and mislead the model), already_matches only
+    /// when the unit truly needed no change.
     /// </summary>
     internal static object? SkippedReasons(IReadOnlyList<JobItem>? items)
     {
@@ -305,13 +307,7 @@ internal static class JobToolPayloads
         }
 
         return items
-            .GroupBy(item =>
-                    !string.IsNullOrWhiteSpace(item.ErrorCode)
-                        ? item.ErrorCode!.Trim()
-                        : !string.IsNullOrWhiteSpace(item.ErrorDetail)
-                            ? Clip(item.ErrorDetail) ?? "skipped"
-                            : "already_matches",
-                StringComparer.Ordinal)
+            .GroupBy(SkipReasonKey, StringComparer.Ordinal)
             .OrderByDescending(group => group.Count())
             .Select(group => new
             {
@@ -333,15 +329,29 @@ internal static class JobToolPayloads
         return string.Join(
             ", ",
             items
-                .GroupBy(item =>
-                        !string.IsNullOrWhiteSpace(item.ErrorCode)
-                            ? item.ErrorCode!.Trim()
-                            : !string.IsNullOrWhiteSpace(item.ErrorDetail)
-                                ? Clip(item.ErrorDetail) ?? "skipped"
-                                : "already_matches",
-                    StringComparer.Ordinal)
+                .GroupBy(SkipReasonKey, StringComparer.Ordinal)
                 .OrderByDescending(group => group.Count())
                 .Select(group => group.Key + " ×" + group.Count()));
+    }
+
+    /// <summary>The grouping key of one skipped unit: stored code, stored
+    /// detail, the preview's SkipReason, then the honest default.</summary>
+    private static string SkipReasonKey(JobItem item)
+    {
+        if (!string.IsNullOrWhiteSpace(item.ErrorCode))
+        {
+            return item.ErrorCode!.Trim();
+        }
+
+        if (!string.IsNullOrWhiteSpace(item.ErrorDetail))
+        {
+            return Clip(item.ErrorDetail) ?? "skipped";
+        }
+
+        var previewReason = JobJson.Deserialize<JobUnitPreview>(item.PreviewJson ?? string.Empty)?.SkipReason;
+        return string.IsNullOrWhiteSpace(previewReason)
+            ? "already_matches"
+            : previewReason!.Trim();
     }
 
     /// <summary>Failures grouped by the code of the cause, biggest group first.</summary>

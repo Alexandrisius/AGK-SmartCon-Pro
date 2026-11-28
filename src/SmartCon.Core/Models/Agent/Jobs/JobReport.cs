@@ -51,6 +51,13 @@ public sealed class JobReport
 
     public int MismatchCount { get; init; }
 
+    /// <summary>
+    /// Revit failure prompts auto-resolved on the family write path (the
+    /// system-disconnect confirm among them). Surfaced in the message and the
+    /// warnings so a silent auto-confirm cannot hide (live v18 wave 8).
+    /// </summary>
+    public int AutoResolvedFailures { get; init; }
+
     /// <summary>Failures grouped by error code, so 500 units are not a manual scan.</summary>
     public IReadOnlyList<JobErrorGroup> Errors { get; init; } = Array.Empty<JobErrorGroup>();
 
@@ -96,6 +103,9 @@ public sealed class JobReportItem
     public bool Verified { get; init; }
 
     public int Attempts { get; init; }
+
+    /// <summary>Apply-time warning lines of this unit (auto-resolved Revit prompts among them).</summary>
+    public IReadOnlyList<string> ApplyWarnings { get; init; } = Array.Empty<string>();
 }
 
 public sealed class JobRollbackResult

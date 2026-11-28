@@ -118,4 +118,22 @@ public sealed class AgentFormulaRepointerTests
         Assert.False(AgentFormulaRepointer.IsValidUnitToken("1 mm"));
         Assert.False(AgentFormulaRepointer.IsValidUnitToken("\"mm\""));
     }
+
+    [Fact]
+    public void ReferencesParameter_QuotedLiteralsAreNotReferences()
+    {
+        // Live v18 wave 8: a size_lookup column literal that collides with its
+        // hyphenated parameter name tripped the hyphen pre-gates and felled
+        // five family units — quoted text is data, the same rule Repoint uses.
+        var formula = "size_lookup(\"LT_Завод\", \"ADSK_Завод-изготовитель\", \"нет\", ADSK_Диаметр условный)";
+
+        Assert.False(AgentFormulaRepointer.ReferencesParameter(
+            formula, "ADSK_Завод-изготовитель"));
+        // A real out-of-quotes reference still matches...
+        Assert.True(AgentFormulaRepointer.ReferencesParameter(
+            formula, "ADSK_Диаметр условный"));
+        // ...and an unquoted hyphenated reference is still a genuine refusal.
+        Assert.True(AgentFormulaRepointer.ReferencesParameter(
+            "2 * ADSK_Завод-изготовитель", "ADSK_Завод-изготовитель"));
+    }
 }

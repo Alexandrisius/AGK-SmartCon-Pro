@@ -19,6 +19,13 @@ public sealed class JobItem
     /// </summary>
     public int NotVerifiable { get; init; }
 
+    /// <summary>
+    /// Serialized warning lines produced at APPLY time (auto-resolved Revit
+    /// failure prompts among them) — the report aggregates them so a silent
+    /// auto-confirm cannot hide (live v18 wave 8).
+    /// </summary>
+    public string? ApplyWarningsJson { get; init; }
+
     /// <summary>Serialized <see cref="JobUnitPreview"/> produced by the dry run.</summary>
     public string? PreviewJson { get; init; }
 
@@ -49,6 +56,10 @@ public sealed class JobItemUpdate
 
     /// <summary>Refreshes the per-unit not-verifiable target count (0 clears it).</summary>
     public int NotVerifiable { get; init; }
+
+    /// <summary>Serialized apply-time warning lines; null keeps the stored value
+    /// (corrections from FinalizeJob must not wipe them).</summary>
+    public string? ApplyWarningsJson { get; init; }
 
     public string? PreviewJson { get; init; }
 

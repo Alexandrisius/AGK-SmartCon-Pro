@@ -158,10 +158,25 @@ public sealed class AgentFamiliesV16Tests : RevitApiTest
         await Assert.That(compactParameters.GetArrayLength()).IsGreaterThan(0);
         var compactParameter = compactParameters[0];
         await Assert.That(compactParameter.TryGetProperty("name", out _)).IsTrue();
-        await Assert.That(compactParameter.TryGetProperty("formula", out _)).IsFalse();
+        // Live v18 wave 7 (the module sweep caught this test holding the old
+        // contract): compact rows carry isDeterminedByFormula + a truncated
+        // formula on FORMULA-DRIVEN rows only — the migration audit needs the
+        // formula matrix even in compact mode. Non-formula rows stay lean.
+        var formulaDriven = compactParameter.TryGetProperty("isDeterminedByFormula", out var drivenElement)
+                            && drivenElement.GetBoolean();
+        if (formulaDriven)
+        {
+            await Assert.That(compactParameter.GetProperty("formula").GetString()!.Length)
+                .IsLessThanOrEqualTo(160);
+        }
+        else
+        {
+            await Assert.That(compactParameter.TryGetProperty("formula", out _)).IsFalse();
+        }
+
         await Assert.That(compactParameter.TryGetProperty("valuesByType", out _)).IsFalse();
         await Assert.That(compactParameter.TryGetProperty("spec", out _)).IsTrue();
-        await Assert.That(compactParameter.EnumerateObject().Count()).IsLessThanOrEqualTo(6);
+        await Assert.That(compactParameter.EnumerateObject().Count()).IsLessThanOrEqualTo(8);
 
         var prefix = tool.ExecuteForTests(
             Doc,

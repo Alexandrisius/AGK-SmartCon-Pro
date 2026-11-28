@@ -86,6 +86,30 @@ public sealed partial class MapFamilyParametersJobAction
         /// </summary>
         [JsonPropertyName("formulaSnapshot")]
         public bool FormulaSnapshot { get; set; }
+
+        /// <summary>
+        /// Never rewrite this mapping's source name inside the formulas of
+        /// OTHER parameters (live v18 wave 9): the hybrid workflow keeps the
+        /// duplicates reading the original source (e.g. a size_lookup key
+        /// argument) until the removal stage. Values still transfer. Note the
+        /// real lookup semantics: key arguments match table columns BY ORDER
+        /// (Autodesk: "Revit ignores the parameter names and the column
+        /// headings"), so a plain repoint is value-safe when the target
+        /// carries the same values — this flag is the explicit hybrid choice,
+        /// not a crash guard.
+        /// </summary>
+        [JsonPropertyName("formulaProtect")]
+        public bool FormulaProtect { get; set; }
+
+        /// <summary>
+        /// Parameter group for a createTarget parameter (live v18 wave 9):
+        /// without it the target inherits the SOURCE's group (an ADSK text
+        /// parameter sitting in "Текст" dragged the customer's duplicate
+        /// there too). Accepts the same tokens as add_family_parameter's
+        /// group (PG_DATA, PG_TEXT, ...).
+        /// </summary>
+        [JsonPropertyName("targetGroup")]
+        public string? TargetGroup { get; set; }
     }
 
     public sealed class MapFamilyParameterRef
@@ -194,6 +218,9 @@ public sealed partial class MapFamilyParametersJobAction
         public bool CreateTarget { get; init; }
 
         public bool TargetIsInstance { get; init; }
+
+        /// <summary>Explicit parameter-group token for the created target (targetGroup; null = inherit the source group).</summary>
+        public string? TargetGroup { get; init; }
     }
 
     private sealed class FamilyMapPlan
@@ -210,6 +237,11 @@ public sealed partial class MapFamilyParametersJobAction
         /// <summary>Formula-driven SOURCE names among this unit's mappings: the
         /// per-unit feed of JobPreview.FormulaDrivenSources.</summary>
         public List<string> FormulaDrivenSources { get; set; } = new();
+
+        /// <summary>Mappings skipped by skipIfSourceMissing in THIS family: the
+        /// feed of the unit's SkipReason so skippedByReason stops lying
+        /// "already_matches" (live v18 wave 9).</summary>
+        public int SkippedMappings { get; set; }
 
         public FamilyMapState Expected { get; set; } = new();
 

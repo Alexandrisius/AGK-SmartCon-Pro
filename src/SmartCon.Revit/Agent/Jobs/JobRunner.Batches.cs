@@ -386,6 +386,12 @@ public sealed partial class JobRunner
                 Seq = plan.Item.Seq,
                 State = result.Skipped || plan.Preview.Skipped ? JobItemState.Skipped : JobItemState.Done,
                 NotVerifiable = verification.NotVerifiable,
+                // Live v18 wave 8: apply-time warnings (auto-resolved Revit
+                // failure prompts among them) used to be dropped here — the
+                // report could not show what the write path had auto-confirmed.
+                ApplyWarningsJson = result.Warnings.Count > 0
+                    ? JobJson.Serialize(result.Warnings.ToList())
+                    : null,
                 ActualJson = verification.ActualJson,
                 UndoJson = result.UndoJson ?? plan.Preview.UndoJson,
                 ErrorCode = null,

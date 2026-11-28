@@ -117,6 +117,42 @@ public sealed class JobReportBuilder
             warnings.Add(mismatches + " unit(s) no longer match the expected values in the model");
         }
 
+        // Live v18 wave 8: the write path auto-resolves benign Revit failure
+        // prompts (the system-disconnect confirm on family reload). That is an
+        // operator-facing decision made by the tool, so the report must say it
+        // LOUDLY instead of burying it in per-unit rows. The TOTAL counts every
+        // dialog (validator P2: the suppressor lines carry no family name, so
+        // dedup-by-text would collapse N identical dialogs into 1); only the
+        // quoted samples are deduplicated.
+        var autoResolvedSamples = new List<string>();
+        var autoResolvedTotal = 0;
+        foreach (var item in items)
+        {
+            foreach (var warning in ApplyWarningsOf(item))
+            {
+                if (warning.IndexOf(AutoResolvedMarker, StringComparison.Ordinal) < 0)
+                {
+                    continue;
+                }
+
+                autoResolvedTotal++;
+                if (!autoResolvedSamples.Contains(warning, StringComparer.Ordinal))
+                {
+                    autoResolvedSamples.Add(warning);
+                }
+            }
+        }
+
+        if (autoResolvedTotal > 0)
+        {
+            warnings.Add(
+                autoResolvedTotal + " Revit failure prompt(s) were AUTO-RESOLVED while editing families " +
+                "('" + string.Join("'; '", autoResolvedSamples.Take(2)) +
+                (autoResolvedSamples.Count > 2 ? "'; …" : string.Empty) +
+                ") — the units completed anyway. [Action: review the affected families in the Family Editor " +
+                "if system membership matters]");
+        }
+
         if (totals.NotVerifiable > 0)
         {
             // #432: not a failure — these values live in the family document and
@@ -161,6 +197,7 @@ public sealed class JobReportBuilder
             Totals = totals,
             Items = page,
             Warnings = warnings,
+            AutoResolvedFailures = autoResolvedTotal,
             ErrorCode = job.ErrorCode,
             ErrorDetail = job.ErrorDetail,
             Truthful = mismatches == 0,
@@ -314,8 +351,22 @@ public sealed class JobReportBuilder
             ErrorCode = item.ErrorCode,
             ErrorDetail = item.ErrorDetail,
             Verified = item.State is JobItemState.Done or JobItemState.Skipped,
-            Attempts = item.Attempts
+            Attempts = item.Attempts,
+            ApplyWarnings = ApplyWarningsOf(item)
         };
+    }
+
+    /// <summary>Marker of the suppressor's warning lines (AgentFamilyFailuresSuppressor.WarningLines).</summary>
+    private const string AutoResolvedMarker = "Revit failure auto-resolved";
+
+    private static IReadOnlyList<string> ApplyWarningsOf(JobItem item)
+    {
+        if (string.IsNullOrEmpty(item.ApplyWarningsJson))
+        {
+            return Array.Empty<string>();
+        }
+
+        return JobJson.Deserialize<List<string>>(item.ApplyWarningsJson) ?? new List<string>();
     }
 
     private static string Escape(string? value)

@@ -35,11 +35,20 @@ public sealed partial class MapFamilyParametersJobAction
         }
 
         ForgeTypeId spec;
-        ForgeTypeId group;
+        ForgeTypeId? resolvedGroup = null;
         try
         {
             spec = source.Definition.GetDataType();
-            group = source.Definition.GetGroupTypeId();
+            // targetGroup (live v18 wave 9): an explicit group wins over the
+            // source's own — the live run's customer duplicates inherited the
+            // vendor's "Текст" group from their sources and the operator could
+            // not force PG_DATA. The preview already validated the token.
+            if (!string.IsNullOrWhiteSpace(entry.TargetGroup))
+            {
+                AgentFamilySpecs.TryResolveGroup(entry.TargetGroup, out resolvedGroup, out _);
+            }
+
+            resolvedGroup ??= source.Definition.GetGroupTypeId();
         }
         catch (Exception ex)
         {
@@ -107,7 +116,7 @@ public sealed partial class MapFamilyParametersJobAction
 
         try
         {
-            manager.AddParameter(definition, group, entry.TargetIsInstance);
+            manager.AddParameter(definition, resolvedGroup!, entry.TargetIsInstance);
         }
         catch (Exception ex)
         {

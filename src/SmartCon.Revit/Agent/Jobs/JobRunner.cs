@@ -74,6 +74,41 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
 
     public JobStartResult Start(JobSpec spec, Document document)
     {
+        // An apply may omit the action (live v18 wave 8): the schema and the
+        // tool both allow it, but the validator and the action registry below
+        // need a concrete name — resolve it from the stored preview BEFORE
+        // validation, exactly like StartApply does for its own comparison.
+        if (spec.Mode == JobMode.Apply
+            && string.IsNullOrWhiteSpace(spec.Action)
+            && !string.IsNullOrWhiteSpace(spec.PreviewDigest))
+        {
+            var previewJob = Sync(_store.GetByPreviewDigestAsync(
+                spec.DocumentId, spec.PreviewDigest!, CancellationToken.None));
+            if (previewJob is null)
+            {
+                return JobStartResult.Fail(JobErrors.Preview(
+                    "no job matches the provided previewDigest",
+                    "run start_job with dryRun=true first and apply with the returned previewDigest"));
+            }
+
+            // JobSpec properties are init-only: rebuild the spec with the
+            // resolved action (StartApply repeats the same comparison later).
+            spec = new JobSpec
+            {
+                SchemaVersion = spec.SchemaVersion,
+                DocumentId = spec.DocumentId,
+                Action = previewJob.Spec.Action,
+                Mode = spec.Mode,
+                Goal = spec.Goal,
+                SpecJson = spec.SpecJson,
+                Options = spec.Options,
+                OptionsOverride = spec.OptionsOverride,
+                PreviewDigest = spec.PreviewDigest,
+                ResumeJobId = spec.ResumeJobId,
+                ConversationId = spec.ConversationId
+            };
+        }
+
         var specError = JobSpecValidator.Validate(spec);
         if (specError is not null)
         {

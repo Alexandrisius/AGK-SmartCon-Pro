@@ -1118,6 +1118,223 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
     }
 
     [Test]
+    public async Task FamilyJob_MapQuotedHyphenLiteral_LiteralUntouched()
+    {
+        if (!SeedFamilies(1))
+        {
+            Skip.Test("Family template or family document creation is unavailable");
+        }
+
+        UseSharedParameterFile();
+
+        // Live v18 wave 8: five family units fell back to static snapshots
+        // because the hyphen pre-gate matched the QUOTED size_lookup column
+        // literal ("ADSK_Завод-изготовитель") against its hyphenated parameter
+        // name. A quoted literal is data: the formula must transfer as-is.
+        var hyphenatedName = "ADSK_Тест-Гриф";
+        var seed = _seeds[0];
+        var familyElement = Doc.GetElement(ElementIdCompat.Create(seed.FamilyId)) as Autodesk.Revit.DB.Family;
+        await Assert.That(familyElement).IsNotNull();
+        var setupOutcome = new WriteOutcome();
+        using (var setup = AgentFamilySession.Open(Doc, familyElement!, setupOutcome))
+        {
+            await Assert.That(setup).IsNotNull();
+            var manager = setup!.FamilyDoc.FamilyManager;
+            using (var seedFormula = new Transaction(setup.FamilyDoc, "Seed hyphen literal formula"))
+            {
+                seedFormula.Start();
+                manager.AddParameter(
+                    hyphenatedName, GroupTypeId.IdentityData, SpecTypeId.String.Text, false);
+                // A text parameter whose formula is the quoted literal that
+                // COLLIDES with the hyphenated parameter name — the exact live
+                // shape of the size_lookup column reference.
+                manager.SetFormula(
+                    AgentFamilyReader.FindParameter(manager, FamilySeed.CodeParam, null, null, out _, out _)!,
+                    "\"" + hyphenatedName + "\"");
+                seedFormula.Commit();
+            }
+
+            await Assert.That(setup.TryLoadBack(setupOutcome)).IsTrue();
+        }
+
+        var spec =
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"source\":{\"name\":\"" + FamilySeed.CodeParam + "\"},\"target\":{\"name\":\"ЦельЛитерал\"}," +
+            "\"createTarget\":true,\"mode\":\"formula_repointed\"}]}";
+
+        var preview = Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "map_family_parameters",
+                Mode = JobMode.Preview,
+                SpecJson = spec,
+                Options = Options(batchSize: 1)
+            },
+            Doc);
+
+        await Assert.That(preview.Success).IsTrue();
+        var jobId = preview.Job!.JobId;
+        Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(5));
+
+        var previewData = JobJson.Deserialize<JobPreview>(
+            (await Store.GetAsync(jobId, CancellationToken.None))!.PreviewJson)!;
+        await Assert.That(previewData.FailedCount).IsEqualTo(0);
+
+        Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "map_family_parameters",
+                Mode = JobMode.Apply,
+                SpecJson = spec,
+                PreviewDigest = previewData.Digest,
+                Options = Options(batchSize: 1)
+            },
+            Doc);
+
+        var result = Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(5));
+        var applyItems = await Store.LoadAllItemsAsync(jobId, CancellationToken.None);
+        if (result.State != JobState.Completed)
+        {
+            throw new InvalidOperationException(
+                "JOB ENDED " + result.State + ": " +
+                string.Join(" | ", applyItems.Select(item =>
+                    item.State + " " + item.ErrorCode + " " + item.ErrorDetail)));
+        }
+
+        // Read-back: the created target carries the SAME quoted literal — the
+        // hyphenated name inside quotes was never treated as a reference.
+        familyElement = Doc.GetElement(ElementIdCompat.Create(seed.FamilyId)) as Autodesk.Revit.DB.Family;
+        await Assert.That(familyElement).IsNotNull();
+        using (var readBack = AgentFamilySession.Open(Doc, familyElement!, setupOutcome))
+        {
+            await Assert.That(readBack).IsNotNull();
+            var target = AgentFamilyReader.FindParameter(
+                readBack!.FamilyDoc.FamilyManager, "ЦельЛитерал", null, null, out _, out _);
+            await Assert.That(target).IsNotNull();
+            await Assert.That(target!.Formula).IsEqualTo("\"" + hyphenatedName + "\"");
+        }
+    }
+
+    [Test]
+    public async Task FamilyJob_FormulaProtectAndTargetGroup_OneJob()
+    {
+        if (!SeedFamilies(1))
+        {
+            Skip.Test("Family template or family document creation is unavailable");
+        }
+
+        UseSharedParameterFile();
+
+        // Live v18 wave 9: the fourth run split lookup-key mappings into
+        // separate jobs (3а/3б) because formula_repointed would rewrite the
+        // key argument everywhere. formulaProtect keeps a mapped source name
+        // out of the rewrite list, so the hybrid duplicate keeps reading the
+        // original — one job, values still transferred. targetGroup fixes the
+        // created parameter's group (the source's group dragged the customer
+        // duplicates into "Текст" in the live run).
+        var seed = _seeds[0];
+        var familyElement = Doc.GetElement(ElementIdCompat.Create(seed.FamilyId)) as Autodesk.Revit.DB.Family;
+        await Assert.That(familyElement).IsNotNull();
+        var setupOutcome = new WriteOutcome();
+        using (var setup = AgentFamilySession.Open(Doc, familyElement!, setupOutcome))
+        {
+            await Assert.That(setup).IsNotNull();
+            var manager = setup!.FamilyDoc.FamilyManager;
+            using (var seedFormula = new Transaction(setup.FamilyDoc, "Seed protected reference"))
+            {
+                seedFormula.Start();
+                var depth = manager.AddParameter(
+                    "Глубина", GroupTypeId.General, SpecTypeId.Length, false);
+                // Глубина's formula references Ширина — the mapping for Ширина
+                // is formulaProtect, so the repointed ЦельГлубина keeps the
+                // ORIGINAL reference instead of following the target name.
+                manager.SetFormula(depth, FamilySeed.WidthParam + " * 2");
+                seedFormula.Commit();
+            }
+
+            await Assert.That(setup.TryLoadBack(setupOutcome)).IsTrue();
+        }
+
+        var spec =
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            // Protected pair: values move, the name never enters the rewrite list.
+            "{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"},\"target\":{\"name\":\"ЦельЗащищ\"}," +
+            "\"createTarget\":true,\"mode\":\"values\",\"formulaProtect\":true}," +
+            // The formula-bearing pair: ЦельГлубина keeps referencing Ширина.
+            "{\"source\":{\"name\":\"Глубина\"},\"target\":{\"name\":\"ЦельГлубина\"}," +
+            "\"createTarget\":true,\"mode\":\"formula_repointed\"}," +
+            // targetGroup: the source Марка sits in IdentityData; the created
+            // target must land in Data instead of inheriting it.
+            "{\"source\":{\"name\":\"" + FamilySeed.CodeParam + "\"},\"target\":{\"name\":\"ЦельГруппа\"}," +
+            "\"createTarget\":true,\"mode\":\"values\",\"targetGroup\":\"PG_DATA\"}]}";
+
+        var preview = Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "map_family_parameters",
+                Mode = JobMode.Preview,
+                SpecJson = spec,
+                Options = Options(batchSize: 1)
+            },
+            Doc);
+
+        await Assert.That(preview.Success).IsTrue();
+        var jobId = preview.Job!.JobId;
+        Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(5));
+
+        var previewData = JobJson.Deserialize<JobPreview>(
+            (await Store.GetAsync(jobId, CancellationToken.None))!.PreviewJson)!;
+        await Assert.That(previewData.FailedCount).IsEqualTo(0);
+        var previewItems = await Store.LoadAllItemsAsync(jobId, CancellationToken.None);
+        await Assert.That(previewItems[0].PreviewJson!.Contains("intentionally keeps reading the protected source"))
+            .IsTrue();
+
+        Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "map_family_parameters",
+                Mode = JobMode.Apply,
+                SpecJson = spec,
+                PreviewDigest = previewData.Digest,
+                Options = Options(batchSize: 1)
+            },
+            Doc);
+
+        var result = Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(5));
+        var applyItems = await Store.LoadAllItemsAsync(jobId, CancellationToken.None);
+        if (result.State is not (JobState.Completed or JobState.CompletedUnverified))
+        {
+            throw new InvalidOperationException(
+                "JOB ENDED " + result.State + ": " +
+                string.Join(" | ", applyItems.Select(item =>
+                    item.State + " " + item.ErrorCode + " " + item.ErrorDetail)));
+        }
+
+        // Read-back: the repointed formula KEPT the protected reference, and
+        // the targetGroup pair landed in Data rather than the source's group.
+        familyElement = Doc.GetElement(ElementIdCompat.Create(seed.FamilyId)) as Autodesk.Revit.DB.Family;
+        await Assert.That(familyElement).IsNotNull();
+        using (var readBack = AgentFamilySession.Open(Doc, familyElement!, setupOutcome))
+        {
+            await Assert.That(readBack).IsNotNull();
+            var manager = readBack!.FamilyDoc.FamilyManager;
+            var depthTarget = AgentFamilyReader.FindParameter(manager, "ЦельГлубина", null, null, out _, out _);
+            await Assert.That(depthTarget).IsNotNull();
+            await Assert.That(depthTarget!.Formula).IsEqualTo(FamilySeed.WidthParam + " * 2");
+
+            var groupedTarget = AgentFamilyReader.FindParameter(manager, "ЦельГруппа", null, null, out _, out _);
+            await Assert.That(groupedTarget).IsNotNull();
+            // targetGroup=PG_DATA wins; the source Марка sits in IdentityData.
+            await Assert.That(groupedTarget!.Definition.GetGroupTypeId().TypeId)
+                .IsEqualTo(GroupTypeId.Data.TypeId);
+        }
+    }
+
+    [Test]
     public async Task FamilyJob_AddMatchInstanceSource_OneJobAcrossScopes()
     {
         if (!SeedFamilies(1))
@@ -1158,11 +1375,15 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         var previewData = JobJson.Deserialize<JobPreview>((await Store.GetAsync(jobId, CancellationToken.None))!.PreviewJson)!;
         await Assert.That(previewData.FailedCount).IsEqualTo(0);
 
+        // Live v18 wave 8: the apply call OMITS the action — the runner resolves
+        // it from the stored preview by digest (the schema promises this; the
+        // validator used to reject the empty action before the resolution).
+        // The tool passes string.Empty for a missing action, so does this test.
         Runner.Start(
             new JobSpec
             {
                 DocumentId = DocumentId,
-                Action = "add_family_parameter",
+                Action = string.Empty,
                 Mode = JobMode.Apply,
                 SpecJson = spec,
                 PreviewDigest = previewData.Digest,

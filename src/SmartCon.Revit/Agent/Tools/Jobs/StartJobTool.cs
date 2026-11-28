@@ -29,7 +29,7 @@ public sealed class StartJobTool : IAgentTool
 {
   "type": "object",
   "properties": {
-    "action": { "type": "string", "enum": ["rename_views", "set_parameters", "map_family_parameters", "replace_family_parameter", "add_family_parameter", "set_family_parameter_scope"], "description": "rename_views and set_parameters handle up to 5000 units; the family actions (map_family_parameters, replace_family_parameter, add_family_parameter, set_family_parameter_scope) are hard-capped at 200 family units per job." },
+    "action": { "type": "string", "enum": ["rename_views", "set_parameters", "map_family_parameters", "replace_family_parameter", "add_family_parameter", "set_family_parameter_scope"], "description": "Required for preview; an APPLY may omit it - the runner resolves the action from the stored preview by previewDigest. rename_views and set_parameters handle up to 5000 units; the family actions (map_family_parameters, replace_family_parameter, add_family_parameter, set_family_parameter_scope) are hard-capped at 200 family units per job." },
     "spec": {
       "type": "object",
       "properties": {
@@ -133,6 +133,9 @@ public sealed class StartJobTool : IAgentTool
               "typeNames": { "type": "array", "items": { "type": "string" } },
               "createTarget": { "type": "boolean", "default": false, "description": "Create the missing target parameter from a shared definition (source spec/group); a definition written to the shared parameter file is not reverted by job undo" },
               "skipIfSourceMissing": { "type": "boolean", "default": false, "description": "A mapping whose source parameter is absent in a family becomes a reported skip instead of failing that family unit - one universal mapping list covers families with different parameter signatures" },
+              "formulaSnapshot": { "type": "boolean", "default": false, "description": "Intentional static snapshot of a formula-driven source: opts the mapping OUT of the values-to-formula_repointed auto-escalation" },
+              "formulaProtect": { "type": "boolean", "default": false, "description": "Never rewrite this mapping's source name inside OTHER parameters' formulas - the hybrid duplicate keeps reading the original source (e.g. a size_lookup key argument) until the removal stage; values still transfer. Note: size_lookup key arguments match table columns BY ORDER (Autodesk docs), so a plain repoint is value-safe when the target carries the same values - this flag is the explicit hybrid choice" },
+              "targetGroup": { "type": "string", "description": "Parameter group for a createTarget parameter (PG_DATA, PG_TEXT, PG_GEOMETRY, ...); without it the created target inherits the SOURCE's group - a vendor text parameter sitting in the wrong group would drag the duplicate there too. The family-side group only: a project shared-parameter binding of the same GUID still owns what the properties palette shows" },
               "formulaUnit": { "type": "string", "description": "Explicit unit constant for formula_repointed when the target spec differs from the source (Autodesk: a bare 1 makes Revit guess units): formulaUnit=mm wraps a Length formula as '(F) / 1 mm' (number of mm) or a Number as '(F) * 1 mm' (length). Use for a customer parameter of a different data type" }
             }
           }
@@ -188,6 +191,7 @@ public sealed class StartJobTool : IAgentTool
               "storageType": { "type": "string", "description": "length | ductSize | pipeSize | distance | area | volume | angle | number | integer | text | yesno | material" },
               "group": { "type": "string" },
               "isInstance": { "type": "boolean", "default": false },
+              "matchInstanceSource": { "type": "string", "description": "Inherit isInstance from the source parameter of THIS family (vendor libraries mix type/instance scope of the same name); takes precedence over isInstance — one job then covers a mixed library instead of per-signature scope jobs. A family without the source parameter skips this parameter with a reason" },
               "isShared": { "type": "boolean", "default": false },
               "guid": { "type": "string" },
               "initialValue": { "type": "string" },
@@ -228,7 +232,6 @@ public sealed class StartJobTool : IAgentTool
     "includeSample": { "type": "boolean", "description": "Default true for preview, false for apply/resume; set false to omit the preview sample." }
   },
   "required": [],
-  "description": "action is required for preview; an APPLY may omit it — the runner resolves the action from the stored preview by previewDigest.",
   "additionalProperties": false
 }
 """;

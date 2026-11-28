@@ -282,4 +282,53 @@ public sealed class JobMessageHonestyTests
         ErrorCode = code,
         ErrorDetail = detail
     };
+
+    [Fact]
+    public void SkippedReasons_NoOpUnit_ReportsPreviewSkipReason_NotAlreadyMatches()
+    {
+        // Live v18 wave 9: a skipIfSourceMissing no-op unit collapsed into
+        // "already_matches" in skippedByReason while the honest reason lived
+        // only in the preview warnings — the model read the lie.
+        var noOp = new JobItem
+        {
+            Seq = 1,
+            UnitKey = "fam-a",
+            Label = "fam-a",
+            State = JobItemState.Skipped,
+            PreviewJson = JobJson.Serialize(new JobUnitPreview
+            {
+                Skipped = true,
+                SkipReason = "2 mapping(s) skipped — source parameter(s) missing in this family"
+            })
+        };
+        var trueNoChange = new JobItem
+        {
+            Seq = 2,
+            UnitKey = "fam-b",
+            Label = "fam-b",
+            State = JobItemState.Skipped,
+            PreviewJson = JobJson.Serialize(new JobUnitPreview
+            {
+                Skipped = true,
+                SkipReason = "already at the target values"
+            })
+        };
+        var legacy = new JobItem
+        {
+            Seq = 3,
+            UnitKey = "fam-c",
+            Label = "fam-c",
+            State = JobItemState.Skipped
+        };
+
+        var reasons = JobToolPayloads.SkippedReasons(new[] { noOp, trueNoChange, legacy });
+        Assert.NotNull(reasons);
+
+        var line = JobToolPayloads.SkippedReasonsLine(new[] { noOp, trueNoChange, legacy });
+        Assert.Contains("2 mapping(s) skipped", line, StringComparison.Ordinal);
+        Assert.Contains("already at the target values", line, StringComparison.Ordinal);
+        // The bare default survives only for rows with no reason at all.
+        Assert.Contains("already_matches ×1", line, StringComparison.Ordinal);
+        Assert.DoesNotContain("already_matches ×3", line, StringComparison.Ordinal);
+    }
 }

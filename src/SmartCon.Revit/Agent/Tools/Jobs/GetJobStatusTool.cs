@@ -150,7 +150,10 @@ public sealed class GetJobStatusTool : IAgentTool
         var payload = JobToolPayloads.Describe(
             job,
             includeSample,
-            JobToolPayloads.History(recent),
+            // recentJobs are the discovery mechanism of the no-jobId shape; a
+            // long-poll with an explicit jobId repeated them on every call in
+            // the live run (15 polls ≈ 26k chars of unchanged history).
+            hasExplicitId ? null : JobToolPayloads.History(recent),
             failedItems,
             skippedItems,
             includeWarnings: false);

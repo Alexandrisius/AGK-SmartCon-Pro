@@ -36,7 +36,7 @@ public sealed class AgentSchemaMigration
 /// </summary>
 public static class AgentSchema
 {
-    public const int CurrentVersion = 7;
+    public const int CurrentVersion = 8;
 
     public static IReadOnlyList<AgentSchemaMigration> All { get; } =
         new AgentSchemaMigration[]
@@ -396,6 +396,20 @@ CREATE TABLE IF NOT EXISTS filter_snapshots (
                     Statement(@"
 CREATE INDEX IF NOT EXISTS ix_filter_snapshots_created
     ON filter_snapshots(created_at);")
+                }
+            },
+            new()
+            {
+                Version = 8,
+                Name = "v8_job_apply_warnings",
+                Statements = new[]
+                {
+                    // Live v18 wave 8: ApplyBatch dropped the per-unit apply
+                    // warnings (auto-resolved Revit failure prompts among them),
+                    // so the job report never showed them. JSON array of warning
+                    // lines; additive and null for pre-v8 rows.
+                    AddColumn("job_items", "apply_warnings_json",
+                        "ALTER TABLE job_items ADD COLUMN apply_warnings_json TEXT;")
                 }
             }
         };

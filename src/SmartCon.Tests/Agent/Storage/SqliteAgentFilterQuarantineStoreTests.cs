@@ -101,7 +101,6 @@ public sealed class SqliteAgentFilterQuarantineStoreTests
         fixture.Database.Initialize();
 
         Assert.Equal(AgentSchema.CurrentVersion, fixture.ReadUserVersion());
-        Assert.Equal(7, fixture.ReadUserVersion());
         Assert.True(fixture.TableExists("filter_snapshots"));
 
         // The migrated store is writable right away.

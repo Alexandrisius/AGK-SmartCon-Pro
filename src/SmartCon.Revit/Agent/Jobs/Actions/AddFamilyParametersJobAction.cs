@@ -71,9 +71,10 @@ public sealed partial class AddFamilyParametersJobAction : RevitJobActionBase
             return ExpansionFail(
                 JobErrorCodes.InvalidSpec,
                 "add_family_parameter requires {select:{familyIds|familyUniqueIds|familyNames|" +
-                "nameContains|categoryIds|categoryNames, limit?}, parameters:[{name, storageType, group?, " +
-                "isInstance?/matchInstanceSource?, isShared?, createDefinition?, guid?, initialValue?, " +
-                "unit?, formula?}]}");
+                "nameContains|categoryIds|categoryNames|categories, limit?}, parameters:[{name, storageType, group?, " +
+                "isInstance?/matchInstanceSource?, isShared?, guid?, initialValue?, " +
+                "unit?, formula?}]} — a job must not create definitions in the customer's ФОП; " +
+                "add_family_parameter(createDefinition=true) does that exactly once");
         }
 
         var parameters = spec.Parameters!;

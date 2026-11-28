@@ -320,6 +320,8 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
 
         var stillLarge = AgentJson.Serialize(payload).GetRawText().Length > BatchTargetCharacters;
         var shownCount = CountShownParameters(payload);
+        var truncatedAny = payload.OfType<Dictionary<string, object?>>()
+            .Any(row => row.GetValueOrDefault("parametersTruncated") is true);
         var messageText = "COMPACT DEGRADATION: the batch exceeded the context budget, so every family " +
                           "is a compact row (formulas ride along on formula-driven rows; per-type " +
                           "values do not). " + baseMessage + ": parameter name, " +
@@ -328,6 +330,10 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
                               ? ", " + shownCount.Value + " parameter(s) per family shown"
                               : string.Empty) +
                           "; formulas and values via a single-family call (familyId)" +
+                          (truncatedAny
+                              ? "; parametersTruncated families - re-run the same batch with " +
+                                "parameterNamePrefix (e.g. a vendor prefix) to audit that slice in full"
+                              : string.Empty) +
                           (stillLarge
                               ? "; the batch is still too large for the context - split " +
                                 "familyIds into several calls"
@@ -364,27 +370,35 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
                 ["total"] = payload.GetValueOrDefault("total"),
                 ["parameters"] = reports
                     .Take(shown)
-                    .Select(parameter => new Dictionary<string, object?>
+                    .Select(parameter =>
                     {
-                        ["name"] = parameter.Name,
-                        ["guid"] = parameter.Guid,
-                        ["storageType"] = parameter.StorageType,
-                        // spec/group decide whether a ФОП definition is
-                        // compatible BEFORE any write (live v17, 2.2).
-                        ["spec"] = parameter.Spec,
-                        ["group"] = parameter.Group,
-                        ["isInstance"] = parameter.IsInstance,
-                        // The formula audit must survive the compact
-                        // degradation: the formula string rides along on
-                        // formula-driven rows only (name + formula cover the
-                        // migration matrix without per-type values).
-                        ["isDeterminedByFormula"] = parameter.IsDeterminedByFormula,
-                        ["formula"] = parameter.IsDeterminedByFormula
-                            && !string.IsNullOrEmpty(parameter.Formula)
-                            ? (parameter.Formula!.Length <= 160
+                        var row = new Dictionary<string, object?>
+                        {
+                            ["name"] = parameter.Name,
+                            ["guid"] = parameter.Guid,
+                            ["storageType"] = parameter.StorageType,
+                            // spec/group decide whether a ФОП definition is
+                            // compatible BEFORE any write (live v17, 2.2).
+                            ["spec"] = parameter.Spec,
+                            ["group"] = parameter.Group,
+                            ["isInstance"] = parameter.IsInstance,
+                            // The formula audit must survive the compact
+                            // degradation: the formula string rides along on
+                            // formula-driven rows only (name + formula cover the
+                            // migration matrix without per-type values). The key
+                            // itself is absent on plain rows — a null-valued key
+                            // tripped the compact-contract parity test.
+                            ["isDeterminedByFormula"] = parameter.IsDeterminedByFormula
+                        };
+                        if (parameter.IsDeterminedByFormula
+                            && !string.IsNullOrEmpty(parameter.Formula))
+                        {
+                            row["formula"] = parameter.Formula!.Length <= 160
                                 ? parameter.Formula
-                                : parameter.Formula.Substring(0, 160) + "…")
-                            : null
+                                : parameter.Formula.Substring(0, 160) + "…";
+                        }
+
+                        return row;
                     })
                     .ToList()
             };

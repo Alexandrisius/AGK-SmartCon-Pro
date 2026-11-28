@@ -52,9 +52,18 @@ public sealed partial class AddFamilyParametersJobAction
             }
 
             var plan = BuildPlan(session.FamilyDoc.FamilyManager, args.Parameters!);
+            var skippedParameters = plan.Entries.Count(entry =>
+                string.Equals(entry.Action, "skip", StringComparison.Ordinal));
             return new JobUnitPreview
             {
                 Skipped = plan.ChangeCount == 0,
+                // skippedByReason honesty (wave 9): a no-op add unit reports WHY
+                // — parameters already present / no scope source — instead of
+                // the default "already_matches".
+                SkipReason = plan.ChangeCount == 0 && skippedParameters > 0
+                    ? skippedParameters + " parameter(s) skipped: already present in this family " +
+                      "or their matchInstanceSource is missing here"
+                    : null,
                 ExpectedJson = Json(plan.Entries
                     .Where(entry => string.Equals(entry.Action, "add", StringComparison.Ordinal))
                     .Select(entry => new AddFamilyEntryState
@@ -120,12 +129,23 @@ public sealed partial class AddFamilyParametersJobAction
             var existing = FindByName(manager, name);
             if (existing is not null)
             {
+                // Live v18 wave 8: family parameter NAMES ARE UNIQUE in Revit
+                // (FamilyManager.AddParameter throws "name is already in use"),
+                // so a same-name instance duplicate next to a type one (or vice
+                // versa) cannot coexist — the honest skip says so and points to
+                // the scope switch instead of silently matching by name alone.
+                var wantedScope = isInstance ? "instance" : "type";
+                var existingScope = existing.IsInstance ? "instance" : "type";
                 plan.Entries.Add(new AddFamilyPlanEntry
                 {
                     Name = name,
                     Action = "skip",
-                    Reason = "the family already has a parameter named '" + name + "' (" +
-                             (existing.IsInstance ? "instance" : "type") + ")"
+                    Reason = existing.IsInstance == isInstance
+                        ? "the family already has a parameter named '" + name + "' (" + existingScope + ")"
+                        : "the family already has '" + name + "' as " + existingScope +
+                          ", and Revit family parameter names are unique — a " + wantedScope +
+                          " duplicate cannot coexist. [Action: set_family_parameter_scope switches the " +
+                          "existing parameter to " + wantedScope + "; values and formulas survive]"
                 });
                 continue;
             }

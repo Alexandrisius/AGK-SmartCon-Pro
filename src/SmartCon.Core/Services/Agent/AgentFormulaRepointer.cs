@@ -95,19 +95,35 @@ public static class AgentFormulaRepointer
     /// <summary>
     /// True when <paramref name="formula"/> references the identifier
     /// <paramref name="name"/> (word-boundary match, case-insensitive — the
-    /// way Revit resolves parameter names). Used by the job pre-gates: Revit
-    /// formulas cannot reference parameters whose names contain '-' (parsed
-    /// as minus), and material/yesno parameters take no formulas at all.
+    /// way Revit resolves parameter names). Quoted literals are data, never
+    /// references: a size_lookup column name inside quotes must not trip the
+    /// hyphen pre-gates even when it collides with a hyphenated parameter
+    /// name (live v18 wave 8 — five families fell back to static snapshots
+    /// because the quoted column literal matched its parameter name). Used
+    /// by the job pre-gates: Revit formulas cannot reference parameters whose
+    /// names contain '-' (parsed as minus), and material/yesno parameters
+    /// take no formulas at all.
     /// </summary>
     public static bool ReferencesParameter(string formula, string name)
     {
         if (string.IsNullOrWhiteSpace(formula) || string.IsNullOrWhiteSpace(name))
             return false;
 
+        var segments = SplitByQuotes(formula);
         var pattern = @"(?<![\p{L}\p{N}_])" + Regex.Escape(name) + @"(?![\p{L}\p{N}_])";
-        return Regex.IsMatch(
-            formula, pattern,
-            RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        for (var index = 0; index < segments.Count; index += 2)
+        {
+            // Odd segments are quoted literals (text values, size_lookup
+            // column names): out-of-quotes segments only, same rule as Repoint.
+            if (Regex.IsMatch(
+                    segments[index], pattern,
+                    RegexOptions.IgnoreCase | RegexOptions.CultureInvariant))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>A unit constant a formula can carry: mm, m2, kg, MPa, °C…</summary>

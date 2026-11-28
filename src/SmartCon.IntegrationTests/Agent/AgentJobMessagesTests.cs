@@ -215,6 +215,51 @@ public sealed class AgentJobMessagesTests : RevitApiTest
         }
     }
 
+    /// <summary>
+    /// Live v18 wave 8: the jobs manual promised parameters[].matchInstanceSource,
+    /// but the start_job schema did not list it, so schema repair silently
+    /// dropped the key on all 15 parameters of the live migration and the run
+    /// fragmented into 13 scope-conversion jobs. The schema and the action's
+    /// AllowedKeys must stay in lockstep.
+    /// </summary>
+    [Test]
+    public async Task StartJobSchema_AdvertisesMatchInstanceSource()
+    {
+        var databasePath = Path.Combine(
+            Path.GetTempPath(), "sc-jobmsg-schema-" + Guid.NewGuid().ToString("N") + ".db");
+        var database = new AgentDatabase(databasePath);
+        database.Initialize();
+        var store = new SqliteAgentJobStore(database);
+        var runner = new JobRunner(
+            store,
+            Array.Empty<IJobAction>(),
+            new RevitTransactionService(new StubRevitContext(Doc)));
+
+        var schemaJson = new StartJobTool(runner, store, new StubRevitContext(Doc))
+            .Definition.InputSchemaJson;
+        using var schema = System.Text.Json.JsonDocument.Parse(schemaJson!);
+        var parameterProperties = schema.RootElement
+            .GetProperty("properties")
+            .GetProperty("spec")
+            .GetProperty("properties")
+            .GetProperty("parameters")
+            .GetProperty("items")
+            .GetProperty("properties");
+
+        await Assert.That(parameterProperties.TryGetProperty("matchInstanceSource", out _)).IsTrue();
+
+        try
+        {
+            if (File.Exists(databasePath))
+            {
+                File.Delete(databasePath);
+            }
+        }
+        catch (IOException)
+        {
+        }
+    }
+
     private static System.Text.Json.JsonElement Parse(string json)
     {
         using var document = System.Text.Json.JsonDocument.Parse(json);

@@ -23,17 +23,18 @@ public sealed class SqliteAgentJobStoreTests
 
         fixture.Database.Initialize();
 
-        Assert.Equal(7, ReadUserVersion(fixture.DatabasePath));
+        Assert.Equal(AgentSchema.CurrentVersion, ReadUserVersion(fixture.DatabasePath));
         Assert.True(TableExists(fixture.DatabasePath, "jobs"));
         Assert.True(TableExists(fixture.DatabasePath, "job_batches"));
         Assert.True(TableExists(fixture.DatabasePath, "job_items"));
         Assert.True(TableExists(fixture.DatabasePath, "job_events"));
         Assert.True(ColumnExists(fixture.DatabasePath, "job_items", "not_verifiable"));
+        Assert.True(ColumnExists(fixture.DatabasePath, "job_items", "apply_warnings_json"));
         Assert.Equal("Legacy", ReadSessionTitle(fixture.DatabasePath, "s1"));
 
         // A second Initialize is a no-op and must not create a second backup.
         fixture.Database.Initialize();
-        Assert.Equal(7, ReadUserVersion(fixture.DatabasePath));
+        Assert.Equal(AgentSchema.CurrentVersion, ReadUserVersion(fixture.DatabasePath));
         Assert.Single(Directory.GetFiles(fixture.DirectoryPath, "*.bak-v4-*"));
     }
 
@@ -105,6 +106,55 @@ public sealed class SqliteAgentJobStoreTests
         var totals = JobTotals.FromItems(items);
         Assert.Equal(4, totals.NotVerifiable);
         Assert.Equal(1, totals.Mismatch);
+    }
+
+    [Fact]
+    public void UpdateItems_PersistsApplyWarnings_AndCorrectionKeepsThem()
+    {
+        // Live v18 wave 8: apply-time warnings (auto-resolved Revit failure
+        // prompts) used to be dropped by the batch runner; now they persist
+        // per item, and a later correction that carries no warnings (the
+        // finalize-time ActualJson refresh, say) must not wipe them.
+        using var fixture = new DatabaseFixture();
+        fixture.Database.Initialize();
+        var first = CreateStore(fixture);
+        var job = first.CreateAsync(Spec(), CancellationToken.None).GetAwaiter().GetResult();
+
+        first.AddUnitsAsync(
+            job.JobId,
+            new[] { Unit(1, "fam-a", "{}"), Unit(2, "fam-b", "{}") },
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        var warningsJson = JobJson.Serialize(new List<string>
+        {
+            "Revit failure auto-resolved while editing the family: 'FamilyDoesntMatchSystemProperties' — \"prompt\" (disconnect confirmed (default))."
+        });
+        first.UpdateItemsAsync(
+            job.JobId,
+            new[]
+            {
+                new JobItemUpdate { Seq = 1, State = JobItemState.Done, ApplyWarningsJson = warningsJson },
+                new JobItemUpdate { Seq = 2, State = JobItemState.Done }
+            },
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        // The finalize-time correction pattern: no ApplyWarningsJson on the update.
+        first.UpdateItemsAsync(
+            job.JobId,
+            new[] { new JobItemUpdate { Seq = 1, State = JobItemState.Done, NotVerifiable = 2, ActualJson = "{\"x\":1}" } },
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        var reopened = new AgentDatabase(fixture.DatabasePath);
+        reopened.Initialize();
+        var store = CreateStore(fixture, reopened);
+
+        var items = store.LoadAllItemsAsync(job.JobId, CancellationToken.None)
+            .GetAwaiter().GetResult();
+
+        Assert.NotNull(items[0].ApplyWarningsJson);
+        Assert.Contains("FamilyDoesntMatchSystemProperties", items[0].ApplyWarningsJson);
+        Assert.Null(items[1].ApplyWarningsJson);
+        Assert.Equal(2, items[0].NotVerifiable);
     }
 
     [Fact]

@@ -36,7 +36,13 @@ public sealed partial class MapFamilyParametersJobAction : RevitJobActionBase
         new()
         {
             Path = "mappings[]",
-            AllowedKeys = new[] { "source", "target", "mode", "typeNames", "createTarget", "skipIfSourceMissing", "formulaUnit" }
+            // formulaSnapshot joined the allowed set in wave 9: the skill had
+            // promised it since wave 7, but JobSpecKeyValidator rejected it.
+            AllowedKeys = new[]
+            {
+                "source", "target", "mode", "typeNames", "createTarget", "skipIfSourceMissing",
+                "formulaUnit", "formulaSnapshot", "formulaProtect", "targetGroup"
+            }
         },
         new()
         {

@@ -101,7 +101,10 @@ public static class JobErrors
     public static JobError SelectorEmpty(string action) =>
         new(JobErrorCodes.SelectorEmpty,
             "The selector of action '" + action + "' matched no units",
-            "broaden the selector (widen name/category filters) and run the preview again");
+            action.IndexOf("family", StringComparison.OrdinalIgnoreCase) >= 0
+                ? "familyIds go stale after every family reload (the ids change) — select by familyNames " +
+                  "instead, and run the preview again"
+                : "broaden the selector (widen name/category filters) and run the preview again");
 
     public static JobError LimitExceeded(int count, int limit) =>
         new(JobErrorCodes.LimitExceeded,

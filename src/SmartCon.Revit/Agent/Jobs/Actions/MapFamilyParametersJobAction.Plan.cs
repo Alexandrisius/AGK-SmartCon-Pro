@@ -42,10 +42,19 @@ public sealed partial class MapFamilyParametersJobAction
 
         // formula_repointed rewrites source references to the TARGET names of
         // the whole mapping list, so the pairs are collected once up front.
+        // formulaProtect (live v18 wave 9) keeps a mapping's source name out
+        // of the rewrite list: the hybrid workflow leaves the duplicates
+        // reading the original source (e.g. a size_lookup key) until the
+        // removal stage.
         var repointPairs = mappings
-            .Where(mapping => mapping.Source?.Name is not null && mapping.Target?.Name is not null)
+            .Where(mapping => mapping.Source?.Name is not null && mapping.Target?.Name is not null
+                && !mapping.FormulaProtect)
             .Select(mapping => new KeyValuePair<string, string>(
                 mapping.Source!.Name!.Trim(), mapping.Target!.Name!.Trim()))
+            .ToList();
+        var protectedSources = mappings
+            .Where(mapping => mapping.FormulaProtect && mapping.Source?.Name is not null)
+            .Select(mapping => mapping.Source!.Name!.Trim())
             .ToList();
 
         var plan = new FamilyMapPlan();
@@ -91,6 +100,7 @@ public sealed partial class MapFamilyParametersJobAction
                     }
 
                     plan.Warnings.Add("mapping " + (index + 1) + " skipped: " + reason);
+                    plan.SkippedMappings++;
                     continue;
                 }
 
@@ -151,6 +161,7 @@ public sealed partial class MapFamilyParametersJobAction
                         "mapping " + (index + 1) + " skipped: " +
                         (targetMessage ?? "the target parameter '" + (targetRef.Name ?? targetRef.SharedParameterGuid) +
                          "' was not found"));
+                    plan.SkippedMappings++;
                     continue;
                 }
 
@@ -171,6 +182,7 @@ public sealed partial class MapFamilyParametersJobAction
                     label,
                     plan,
                     repointPairs,
+                    protectedSources,
                     familyParameterNames,
                     expectedByType,
                     actualByType,
@@ -182,6 +194,7 @@ public sealed partial class MapFamilyParametersJobAction
                         // PlanCreateTarget checks everything before mutating the
                         // plan, so skipping here leaves no half state behind.
                         plan.Warnings.Add("mapping " + (index + 1) + " skipped: " + error);
+                        plan.SkippedMappings++;
                         continue;
                     }
 
@@ -307,6 +320,7 @@ public sealed partial class MapFamilyParametersJobAction
                         "mapping " + (index + 1) + " skipped: source '" + source.Definition.Name +
                         "' has no formula — nothing to repoint (its manual values carry the data; " +
                         "use mode=values for them)");
+                    plan.SkippedMappings++;
                 }
 
                 // Nothing to copy: the current target values are both expected and actual.
@@ -324,7 +338,8 @@ public sealed partial class MapFamilyParametersJobAction
             if (mode == "formula_repointed")
             {
                 var buildError = BuildRepointedFormula(
-                    label, mapping, source, target, repointPairs, familyParameterNames, plan.Warnings, out formula);
+                    label, mapping, source, target, repointPairs, protectedSources,
+                    familyParameterNames, plan.Warnings, out formula);
                 if (buildError is not null)
                 {
                     error = buildError;
@@ -449,6 +464,7 @@ public sealed partial class MapFamilyParametersJobAction
         string label,
         FamilyMapPlan plan,
         IReadOnlyList<KeyValuePair<string, string>> repointPairs,
+        IReadOnlyList<string> protectedSources,
         IReadOnlyList<string> familyParameterNames,
         Dictionary<string, List<FamilyMapValueState>> expectedByType,
         Dictionary<string, List<FamilyMapValueState>> actualByType,
@@ -501,7 +517,8 @@ public sealed partial class MapFamilyParametersJobAction
                 // The created target inherits the source spec, so there is no
                 // mismatch to wrap — only the reference rewrite.
                 var buildError = BuildRepointedFormula(
-                    label, mapping, source, null, repointPairs, familyParameterNames, plan.Warnings, out formula);
+                    label, mapping, source, null, repointPairs, protectedSources,
+                    familyParameterNames, plan.Warnings, out formula);
                 if (buildError is not null)
                 {
                     return buildError;
@@ -549,6 +566,18 @@ public sealed partial class MapFamilyParametersJobAction
         {
             return label + "target: '" + targetRef.SharedParameterGuid + "' is not a valid GUID. " +
                    "[Action: fix the guid or omit it]";
+        }
+
+        // targetGroup (live v18 wave 9): an explicit group for the created
+        // parameter; without it the target inherits the SOURCE's group (an
+        // ADSK text parameter in "Текст" dragged the customer's duplicate
+        // there in the live run). Unknown tokens fail the preview, not apply.
+        if (!string.IsNullOrWhiteSpace(mapping.TargetGroup)
+            && !AgentFamilySpecs.TryResolveGroup(mapping.TargetGroup, out _, out var groupMessage))
+        {
+            return label + "targetGroup: " + (groupMessage ?? "unknown parameter group '" +
+                                              mapping.TargetGroup + "'.") +
+                   " [Action: use a group token like PG_DATA, PG_TEXT, PG_GEOMETRY, PG_IDENTITY_DATA]";
         }
 
         var types = ResolveTypes(manager, allTypes, mapping.TypeNames, out var typeError);
@@ -624,7 +653,8 @@ public sealed partial class MapFamilyParametersJobAction
             FormulaToApply = formula,
             TypeNames = TypeNameSet(types),
             CreateTarget = true,
-            TargetIsInstance = targetIsInstance
+            TargetIsInstance = targetIsInstance,
+            TargetGroup = mapping.TargetGroup
         });
 
         plan.Creates.Add(new FamilyMapCreateState
@@ -700,6 +730,7 @@ public sealed partial class MapFamilyParametersJobAction
         FamilyParameter source,
         FamilyParameter? target,
         IReadOnlyList<KeyValuePair<string, string>> repointPairs,
+        IReadOnlyList<string> protectedSources,
         IReadOnlyList<string> familyParameterNames,
         List<string> warnings,
         out string formula)
@@ -730,7 +761,8 @@ public sealed partial class MapFamilyParametersJobAction
         // The bridge to the future ADSK removal: every family parameter the
         // final formula still references is a live dependency the operator
         // must know about (live feedback: the report carried no per-unit
-        // "target depends on source X" line).
+        // "target depends on source X" line). formulaProtect references are
+        // INTENTIONAL bridges (wave 9) and get their own honest wording.
         var finalFormula = formula;
         var bridged = familyParameterNames
             .Where(name => !string.Equals(name, ownName, StringComparison.OrdinalIgnoreCase)
@@ -738,11 +770,26 @@ public sealed partial class MapFamilyParametersJobAction
                 && AgentFormulaRepointer.ReferencesParameter(finalFormula, name))
             .Take(4)
             .ToList();
-        if (bridged.Count > 0)
+        var bridgedProtected = bridged
+            .Where(name => protectedSources.Contains(name, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+        var bridgedOther = bridged
+            .Where(name => !bridgedProtected.Contains(name, StringComparer.OrdinalIgnoreCase))
+            .ToList();
+        if (bridgedProtected.Count > 0)
+        {
+            warnings.Add(
+                label + "the target formula intentionally keeps reading the protected source(s): " +
+                string.Join(", ", bridgedProtected) + " (formulaProtect — the hybrid duplicate " +
+                "follows the original until the removal stage; deleting that source later removes " +
+                "the formula with it, so the removal stage must re-author these formulas).");
+        }
+
+        if (bridgedOther.Count > 0)
         {
             warnings.Add(
                 label + "the target formula still references unmapped parameter(s): " +
-                string.Join(", ", bridged) + " — the duplicate follows them until they are " +
+                string.Join(", ", bridgedOther) + " — the duplicate follows them until they are " +
                 "removed (keep the sources or remap them before deleting).");
         }
 

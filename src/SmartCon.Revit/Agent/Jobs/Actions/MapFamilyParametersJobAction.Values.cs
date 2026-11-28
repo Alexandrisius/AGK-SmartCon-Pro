@@ -67,6 +67,15 @@ public sealed partial class MapFamilyParametersJobAction
             return new JobUnitPreview
             {
                 Skipped = plan.ChangeCount == 0,
+                // skippedByReason must not fall back to "already_matches" when
+                // the real cause is every mapping's source missing from this
+                // family (live v18 wave 9 — the honest reason lived only in
+                // the warnings).
+                SkipReason = plan.ChangeCount == 0
+                    ? plan.SkippedMappings > 0
+                        ? plan.SkippedMappings + " mapping(s) skipped — source parameter(s) missing in this family"
+                        : "already at the target values"
+                    : null,
                 ExpectedJson = Json(plan.Expected),
                 ActualJson = Json(plan.Actual),
                 UndoJson = Json(new FamilyMapUndoPlan

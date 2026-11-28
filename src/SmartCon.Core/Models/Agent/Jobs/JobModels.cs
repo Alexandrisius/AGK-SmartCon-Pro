@@ -232,6 +232,14 @@ public sealed class JobUnitPreview
     /// <summary>True when the model already holds the target value (read-before-write).</summary>
     public bool Skipped { get; init; }
 
+    /// <summary>
+    /// Why a Skipped unit needs no change (live v18 wave 9): feeds
+    /// skippedByReason so a no-op unit stops reporting the default
+    /// "already_matches" when the real cause is e.g. every mapping's source
+    /// missing from this family (skipIfSourceMissing).
+    /// </summary>
+    public string? SkipReason { get; init; }
+
     public string? ExpectedJson { get; init; }
 
     public string? ActualJson { get; init; }

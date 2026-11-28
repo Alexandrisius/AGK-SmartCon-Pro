@@ -63,7 +63,8 @@ VALUES(@jobId, @seq, @unitKey, @argsJson, @label, @state, 0, @updatedAt);";
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT seq, unit_key, args_json, label, state, preview_json, expected_json, actual_json,
-       undo_json, error_code, error_detail, attempts, batch_index, updated_at, not_verifiable
+       undo_json, error_code, error_detail, attempts, batch_index, updated_at, not_verifiable,
+       apply_warnings_json
 FROM job_items
 WHERE job_id = @jobId AND seq > @afterSeq AND state IN " + stateFilter + @"
 ORDER BY seq
@@ -86,7 +87,8 @@ LIMIT @limit;";
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT seq, unit_key, args_json, label, state, preview_json, expected_json, actual_json,
-       undo_json, error_code, error_detail, attempts, batch_index, updated_at, not_verifiable
+       undo_json, error_code, error_detail, attempts, batch_index, updated_at, not_verifiable,
+       apply_warnings_json
 FROM job_items
 WHERE job_id = @jobId
 ORDER BY seq;";
@@ -140,12 +142,14 @@ UPDATE job_items SET
     error_code = @errorCode,
     error_detail = @errorDetail,
     not_verifiable = @notVerifiable,
+    apply_warnings_json = COALESCE(@applyWarningsJson, apply_warnings_json),
     attempts = attempts + @attemptIncrement,
     batch_index = COALESCE(@batchIndex, batch_index),
     updated_at = @updatedAt
 WHERE job_id = @jobId AND seq = @seq;";
                 command.Parameters.AddWithValue("@state", (int)update.State);
                 command.Parameters.AddWithValue("@notVerifiable", update.NotVerifiable);
+                command.Parameters.AddWithValue("@applyWarningsJson", (object?)update.ApplyWarningsJson ?? DBNull.Value);
                 command.Parameters.AddWithValue("@previewJson", (object?)update.PreviewJson ?? DBNull.Value);
                 command.Parameters.AddWithValue("@expectedJson", (object?)update.ExpectedJson ?? DBNull.Value);
                 command.Parameters.AddWithValue("@actualJson", (object?)update.ActualJson ?? DBNull.Value);
@@ -390,6 +394,7 @@ LIMIT @limit;";
                 Label = reader.IsDBNull(3) ? null : reader.GetString(3),
                 State = (JobItemState)reader.GetInt32(4),
                 NotVerifiable = reader.GetInt32(14),
+                ApplyWarningsJson = reader.IsDBNull(15) ? null : reader.GetString(15),
                 PreviewJson = reader.IsDBNull(5) ? null : reader.GetString(5),
                 ExpectedJson = reader.IsDBNull(6) ? null : reader.GetString(6),
                 ActualJson = reader.IsDBNull(7) ? null : reader.GetString(7),
