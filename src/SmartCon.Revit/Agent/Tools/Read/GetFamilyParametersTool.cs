@@ -71,7 +71,7 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
             "Opens the family document in the background; the Family Editor is never shown.",
         Risk = AgentToolRisk.Read,
         SupportsDryRun = false,
-        InputSchemaJson = @"{""type"":""object"",""properties"":{" + DocumentIdPropertyJson + @"""familyId"":{""type"":""integer""},""familyIds"":{""type"":""array"",""items"":{""type"":""integer""},""minItems"":1,""maxItems"":50,""description"":""Batch: read several families in one call; each entry gets the same payload as the single-family form. In a batch includeValues defaults to FALSE (metadata only — values are the timeout hot spot); pass includeValues=true explicitly to read per-type values""},""familyNames"":{""type"":""array"",""items"":{""type"":""string""},""minItems"":1,""maxItems"":50,""description"":""Batch by family names instead of ids (same batch semantics as familyIds); unmatched names are listed in unknownFamilyNames""},""compact"":{""type"":""boolean"",""default"":false,""description"":""Return compact parameter rows (name, guid, storage, instance flag, counts) without formulas/values — the ФОП-audit shape a large batch falls back to anyway""},""parameterNamePrefix"":{""type"":""string"",""description"":""Keep only parameters whose name starts with this prefix (case-insensitive) — e.g. a vendor or ФОП prefix; turns a 50-family batch into a one-call audit of which family documents embed these definitions""},""sharedOnly"":{""type"":""boolean"",""default"":false,""description"":""Keep only SHARED parameters (общие, with GUIDs) — the migration-audit shape: one batch call returns the whole family x shared-parameter matrix without family/built-in noise""},""familyUniqueId"":{""type"":""string""},""familyName"":{""type"":""string""},""nameContains"":{""type"":""string""},""scope"":{""type"":""string"",""enum"":[""all"",""instance"",""type""],""default"":""all""},""includeValues"":{""type"":""boolean"",""description"":""Per-type values: true for a single family (default), false for a batch (default) — one parameter's values: get_family_parameter_values""},""maxValuesPerParameter"":{""type"":""integer"",""default"":20,""maximum"":100},""limit"":{""type"":""integer"",""default"":100,""maximum"":500},""offset"":{""type"":""integer"",""default"":0}},""additionalProperties"":false}"
+        InputSchemaJson = @"{""type"":""object"",""properties"":{" + DocumentIdPropertyJson + @"""familyId"":{""type"":""integer""},""familyIds"":{""type"":""array"",""items"":{""type"":""integer""},""minItems"":1,""maxItems"":50,""description"":""Batch: read several families in one call; each entry gets the same payload as the single-family form. In a batch includeValues defaults to FALSE (metadata only — values are the timeout hot spot); pass includeValues=true explicitly to read per-type values""},""familyNames"":{""type"":""array"",""items"":{""type"":""string""},""minItems"":1,""maxItems"":50,""description"":""Batch by family names instead of ids (same batch semantics as familyIds); unmatched names are listed in unknownFamilyNames""},""compact"":{""type"":""boolean"",""default"":false,""description"":""Return compact parameter rows (name, guid, storage, instance flag, counts) without formulas/values — the ФОП-audit shape a large batch falls back to anyway""},""parameterNamePrefix"":{""type"":""string"",""description"":""Keep only parameters whose name starts with this prefix (case-insensitive) — e.g. a vendor or ФОП prefix; turns a 50-family batch into a one-call audit of which family documents embed these definitions""},""sharedOnly"":{""type"":""boolean"",""default"":false,""description"":""Keep only SHARED parameters (общие, with GUIDs) — the migration-audit shape: one batch call returns the whole family x shared-parameter matrix without family/built-in noise""},""minParametersPerFamily"":{""type"":""integer"",""minimum"":1,""maximum"":50,""description"":""Raises the compact-degradation floor: the per-family row trim stops at N parameters instead of the budget floor (the batch may then exceed the compact budget - the envelope trimmer guards the rest); combine with parameterNamePrefix for a full one-call audit""},""familyUniqueId"":{""type"":""string""},""familyName"":{""type"":""string""},""nameContains"":{""type"":""string""},""scope"":{""type"":""string"",""enum"":[""all"",""instance"",""type""],""default"":""all""},""includeValues"":{""type"":""boolean"",""description"":""Per-type values: true for a single family (default), false for a batch (default) — one parameter's values: get_family_parameter_values""},""maxValuesPerParameter"":{""type"":""integer"",""default"":20,""maximum"":100},""limit"":{""type"":""integer"",""default"":100,""maximum"":500},""offset"":{""type"":""integer"",""default"":0}},""additionalProperties"":false}"
     };
 
     protected override ToolResult Execute(Document doc, JsonElement args, CancellationToken ct)
@@ -155,7 +155,8 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
             payload["ok"] = true;
             return CompactBatch(
                 new List<object?> { payload }, 1, 1, 0,
-                "Family '" + family.Name + "'");
+                "Family '" + family.Name + "'",
+                AgentJson.GetInt(args, "minParametersPerFamily", 0));
         }
 
         var json = AgentJson.Serialize(payload);
@@ -262,7 +263,9 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
                 AgentJson.Serialize(batchPayload), baseMessage + ".");
         }
 
-        return CompactBatch(families, familyIds.Count, okCount, failedCount, baseMessage);
+        return CompactBatch(
+            families, familyIds.Count, okCount, failedCount, baseMessage,
+            AgentJson.GetInt(args, "minParametersPerFamily", 0));
     }
 
     private static void AttachSuppressedDialogs(
@@ -287,8 +290,12 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
         int familyCount,
         int okCount,
         int failedCount,
-        string baseMessage)
+        string baseMessage,
+        int minParametersPerFamily)
     {
+        // Wave 11 (live run 6): the budget floor kept every family at a handful
+        // of rows; the model re-read families one by one to see the full set.
+        var shownFloor = Math.Max(MinShownParameters, Math.Min(50, minParametersPerFamily));
         var shown = int.MaxValue;
         Dictionary<string, object?> payload;
         while (true)
@@ -310,12 +317,12 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
                            "call get_family_parameters with a single familyId."
             };
             if (AgentJson.Serialize(payload).GetRawText().Length <= BatchTargetCharacters
-                || shown <= MinShownParameters)
+                || shown <= shownFloor)
             {
                 break;
             }
 
-            shown = Math.Max(MinShownParameters, shown / 2);
+            shown = Math.Max(shownFloor, shown / 2);
         }
 
         var stillLarge = AgentJson.Serialize(payload).GetRawText().Length > BatchTargetCharacters;

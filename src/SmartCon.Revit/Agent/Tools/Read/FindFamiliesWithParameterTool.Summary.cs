@@ -76,7 +76,9 @@ public sealed partial class FindFamiliesWithParameterTool
             ["summaryNote"] =
                 "familiesWithoutAnyShared and byPrefix count shared parameters only. " +
                 "byParameterName aggregates the MATCHED names only (the query's matches), " +
-                "not every parameter of every family. " +
+                "not every parameter of every family; its guid/isShared merge the " +
+                "family-document GUIDs proved by scope verification (sharedInFamilyDocs) " +
+                "with the project view. " +
                 (instancesScanned
                     ? "Scope is type+instance."
                     : "Scope is type only: pass includeInstanceParameters=true for instance-scope " +
@@ -89,21 +91,47 @@ public sealed partial class FindFamiliesWithParameterTool
             .OrderByDescending(aggregate => aggregate.Families.Count)
             .ThenBy(aggregate => aggregate.Name, StringComparer.OrdinalIgnoreCase)
             .Take(MaxParameterNameRows)
-            .Select(aggregate => new Dictionary<string, object?>
+            .Select(aggregate =>
             {
-                ["name"] = aggregate.Name,
-                ["guid"] = aggregate.SingleGuid,
-                ["isShared"] = aggregate.SingleGuid is not null,
-                ["families"] = aggregate.Families.Count,
-                ["scopes"] = aggregate.Families
-                    .Select(id => outcome.Families.TryGetValue(id, out var scan)
-                        && scan.ScopeByName.TryGetValue(aggregate.Name, out var scope)
-                            ? scope
-                            : null)
-                    .Where(scope => scope is not null)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .OrderBy(scope => scope, StringComparer.OrdinalIgnoreCase)
-                    .ToList(),
+                // Wave 11: merge the GUID facts of BOTH sides — the project
+                // view (aggregate.Guid) and the family documents opened for
+                // scope verification (aggregate.FamilyGuids). The project view
+                // of a family-defined shared parameter carries no GUID, so the
+                // old row claimed isShared:false for parameters that are
+                // shared with a stable GUID in every family document.
+                var distinctGuids = new List<string>();
+                if (aggregate.Guid is not null && !distinctGuids.Contains(aggregate.Guid))
+                {
+                    distinctGuids.Add(aggregate.Guid);
+                }
+
+                foreach (var familyGuid in aggregate.FamilyGuids)
+                {
+                    if (!distinctGuids.Contains(familyGuid))
+                    {
+                        distinctGuids.Add(familyGuid);
+                    }
+                }
+
+                return new Dictionary<string, object?>
+                {
+                    ["name"] = aggregate.Name,
+                    ["guid"] = distinctGuids.Count == 1 ? distinctGuids[0] : null,
+                    // A GUID that varies across families is an honest LIST, not a
+                    // silently dropped null.
+                    ["guids"] = distinctGuids.Count > 1 ? distinctGuids.Take(3).ToList() : null,
+                    ["isShared"] = distinctGuids.Count > 0,
+                    ["sharedInFamilyDocs"] = aggregate.FamilyGuidFamilies.Count,
+                    ["families"] = aggregate.Families.Count,
+                    ["scopes"] = aggregate.Families
+                        .Select(id => outcome.Families.TryGetValue(id, out var scan)
+                            && scan.ScopeByName.TryGetValue(aggregate.Name, out var scope)
+                                ? scope
+                                : null)
+                        .Where(scope => scope is not null)
+                        .Distinct(StringComparer.OrdinalIgnoreCase)
+                        .OrderBy(scope => scope, StringComparer.OrdinalIgnoreCase)
+                        .ToList(),
                 ["verifiedFamilies"] = aggregate.Families.Count(id =>
                     outcome.Families.TryGetValue(id, out var scan)
                     && string.Equals(scan.ScopeVerification, "verified", StringComparison.Ordinal)
@@ -127,6 +155,7 @@ public sealed partial class FindFamiliesWithParameterTool
                         : outcome.ScopeVerificationStats.Truncated
                             ? "partial"
                             : "complete"
+                };
             })
             .ToList();
 

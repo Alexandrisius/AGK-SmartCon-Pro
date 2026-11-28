@@ -62,7 +62,7 @@ public sealed partial class MapFamilyParametersJobAction
         /// A mapping whose source parameter is absent in THIS family becomes a
         /// reported skip instead of failing the whole unit: one universal
         /// mapping list then covers families with different parameter
-        /// signatures (live feedback v17 — one missing ADSK name killed the
+        /// signatures (live feedback v17 — one missing source name killed the
         /// whole family unit).
         /// </summary>
         [JsonPropertyName("skipIfSourceMissing")]
@@ -103,7 +103,7 @@ public sealed partial class MapFamilyParametersJobAction
 
         /// <summary>
         /// Parameter group for a createTarget parameter (live v18 wave 9):
-        /// without it the target inherits the SOURCE's group (an ADSK text
+        /// without it the target inherits the SOURCE's group (a vendor text
         /// parameter sitting in "Текст" dragged the customer's duplicate
         /// there too). Accepts the same tokens as add_family_parameter's
         /// group (PG_DATA, PG_TEXT, ...).

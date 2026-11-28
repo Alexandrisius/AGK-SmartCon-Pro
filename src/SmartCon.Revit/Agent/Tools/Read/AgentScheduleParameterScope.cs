@@ -34,7 +34,7 @@ internal readonly struct ScheduleScopeVerdict
 /// they are instance or type parameters". The binding map is the usual
 /// authority, but it can be ambiguous when a definition is bound both ways;
 /// the scheduled elements themselves are the ground truth and win on a
-/// disagreement (live feedback 2026-11-25: a type-bound ADSK parameter was
+/// disagreement (live feedback 2026-11-25: a type-bound shared parameter was
 /// reported as instance).
 /// </summary>
 internal static class AgentScheduleParameterScope

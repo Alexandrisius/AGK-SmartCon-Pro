@@ -105,6 +105,25 @@ public sealed partial class FindFamiliesWithParameterTool
             else
                 aggregate.SeenNonShared = true;
         }
+
+        /// <summary>
+        /// Family-document GUID fact collected during scope verification (wave
+        /// 11: the project view of a family-defined shared parameter carries no
+        /// GUID, so the aggregate used to claim isShared:false for parameters
+        /// that are shared with stable GUIDs in every family document).
+        /// </summary>
+        public void AggregateFamilyGuid(long familyId, string name, string guid)
+        {
+            if (!ByParameterName.TryGetValue(name, out var aggregate))
+            {
+                aggregate = new ParameterNameAggregate(name);
+                ByParameterName.Add(name, aggregate);
+            }
+
+            aggregate.Families.Add(familyId);
+            aggregate.FamilyGuids.Add(guid);
+            aggregate.FamilyGuidFamilies.Add(familyId);
+        }
     }
 
     private sealed class ScopeVerificationStats
@@ -145,6 +164,13 @@ public sealed partial class FindFamiliesWithParameterTool
         public string? Guid { get; set; }
 
         public bool SeenNonShared { get; set; }
+
+        /// <summary>Distinct GUIDs proved by the family documents during scope
+        /// verification (the project view of a family-defined shared parameter
+        /// carries none).</summary>
+        public HashSet<string> FamilyGuids { get; } = new(StringComparer.Ordinal);
+
+        public HashSet<long> FamilyGuidFamilies { get; } = new();
 
         public string? SingleGuid => SeenNonShared ? null : Guid;
     }

@@ -375,6 +375,12 @@ public sealed partial class FindFamiliesWithParameterTool
                     }
                 }
 
+                var guidByName = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                foreach (var pair in namesByGuid)
+                {
+                    guidByName.TryAdd(pair.Value, pair.Key);
+                }
+
                 foreach (var name in scan.ScopeByName.Keys.ToList())
                 {
                     var guid = scan.GuidByName.TryGetValue(name, out var known) ? known : null;
@@ -389,6 +395,21 @@ public sealed partial class FindFamiliesWithParameterTool
                     {
                         presentName = name;
                         presentIsInstance = byName;
+                    }
+
+                    // Wave 11: the project view of a family-defined shared
+                    // parameter carries no GUID, so the per-name aggregate used
+                    // to read isShared:false — feed the family-document fact
+                    // back so the migration plan sees the real GUID.
+                    if (presentName is not null
+                        && guidByName.TryGetValue(presentName, out var provedGuid))
+                    {
+                        if (scan.GuidByName.TryGetValue(presentName, out var current) && current is null)
+                        {
+                            scan.GuidByName[presentName] = provedGuid;
+                        }
+
+                        outcome.AggregateFamilyGuid(scan.FamilyId, presentName, provedGuid);
                     }
 
                     var wasBound = IsAssumedProjectBound(scan.ScopeByName[name]);
@@ -524,6 +545,25 @@ public sealed partial class FindFamiliesWithParameterTool
 
         scan.SharedGuids.Add(guid);
         scan.SharedParameterNames.Add(name);
+    }
+
+    /// <summary>Family ids that have at least one placed instance — one
+    /// collector pass, independent of includeInstanceParameters (wave 11:
+    /// placedOnly works without the heavy instance scan).</summary>
+    private static HashSet<long> CollectPlacedFamilyIds(Document doc)
+    {
+        var placed = new HashSet<long>();
+        foreach (var element in new FilteredElementCollector(doc)
+                     .WhereElementIsNotElementType()
+                     .OfClass(typeof(FamilyInstance)))
+        {
+            if (element is FamilyInstance instance && instance.Symbol?.Family is not null)
+            {
+                placed.Add(instance.Symbol.Family.Id.GetValue());
+            }
+        }
+
+        return placed;
     }
 
     private static FamilyScan GetOrCreate(

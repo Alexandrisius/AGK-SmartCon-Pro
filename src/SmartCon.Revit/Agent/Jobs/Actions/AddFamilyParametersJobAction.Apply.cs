@@ -54,6 +54,10 @@ public sealed partial class AddFamilyParametersJobAction
             var plan = BuildPlan(session.FamilyDoc.FamilyManager, args.Parameters!);
             var skippedParameters = plan.Entries.Count(entry =>
                 string.Equals(entry.Action, "skip", StringComparison.Ordinal));
+            // Wave 11: a project-bound shared GUID owns the palette group —
+            // say it up front instead of letting the requested group "change"
+            // silently (live run 6 nuance).
+            WarnProjectBoundGroups(context.Document, session, args.Parameters!, plan.Warnings);
             return new JobUnitPreview
             {
                 Skipped = plan.ChangeCount == 0,
@@ -73,7 +77,19 @@ public sealed partial class AddFamilyParametersJobAction
                         Formula = entry.Formula
                     })
                     .ToList()),
-                ActualJson = Json(plan.Entries),
+                // Wave 11: oldValue is the CURRENT state per requested name
+                // (exists? which scope? will it be added?) — the live run 6
+                // model could not tell "already present" from "will be added"
+                // because the old ActualJson echoed the requested spec.
+                ActualJson = Json(plan.Entries
+                    .Select(entry => new AddFamilyCurrentState
+                    {
+                        Name = entry.Name,
+                        Exists = entry.ExistingScope is not null,
+                        ExistingScope = entry.ExistingScope,
+                        WillAdd = string.Equals(entry.Action, "add", StringComparison.Ordinal)
+                    })
+                    .ToList()),
                 UndoJson = Json(new AddFamilyUndoPlan
                 {
                     FamilyName = session.FamilyName,
@@ -140,6 +156,7 @@ public sealed partial class AddFamilyParametersJobAction
                 {
                     Name = name,
                     Action = "skip",
+                    ExistingScope = existingScope,
                     Reason = existing.IsInstance == isInstance
                         ? "the family already has a parameter named '" + name + "' (" + existingScope + ")"
                         : "the family already has '" + name + "' as " + existingScope +
@@ -293,6 +310,9 @@ public sealed partial class AddFamilyParametersJobAction
             session.SetBackup(backupPath, sourceBackupPath);
 
             var plan = BuildPlan(session.FamilyDoc.FamilyManager, args.Parameters!);
+            // The apply warnings must carry the same project-binding fact as the
+            // preview (the report is the durable record).
+            WarnProjectBoundGroups(context.Document, session, args.Parameters!, plan.Warnings);
             List<string>? applyFailureWarnings = null;
             if (plan.ChangeCount == 0)
             {
@@ -524,6 +544,63 @@ public sealed partial class AddFamilyParametersJobAction
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// A shared definition that is ALSO bound as a project parameter owns the
+    /// properties-palette presentation (the group among it): the family-side
+    /// group applies only inside the Family Editor. Live v18 wave 11: the
+    /// requested group silently "changed" for project-bound GUIDs and neither
+    /// the preview nor the report said a word.
+    /// </summary>
+    private static void WarnProjectBoundGroups(
+        Document projectDoc,
+        AgentFamilySession session,
+        IReadOnlyList<AddFamilyParameterRequest> parameters,
+        List<string> warnings)
+    {
+        HashSet<string>? boundGuids = null;
+        foreach (var request in parameters)
+        {
+            if (!request.IsShared || string.IsNullOrWhiteSpace(request.Name))
+                continue;
+
+            boundGuids ??= LoadProjectBoundGuids(projectDoc);
+            var definition = FindSharedDefinition(session, request.Name!.Trim());
+            if (definition is null || definition.GUID == Guid.Empty
+                || !boundGuids.Contains(definition.GUID.ToString("D")))
+            {
+                continue;
+            }
+
+            warnings.Add(
+                "parameter '" + request.Name + "': this shared GUID is ALSO bound as a PROJECT " +
+                "parameter, so the properties palette (its group among the rest) follows the " +
+                "PROJECT binding — the requested family-side group shows only inside the Family " +
+                "Editor. [Action: list_project_parameters to inspect the binding]");
+        }
+    }
+
+    private static HashSet<string> LoadProjectBoundGuids(Document projectDoc)
+    {
+        var guids = new HashSet<string>(StringComparer.Ordinal);
+        try
+        {
+            var iterator = projectDoc.ParameterBindings.ForwardIterator();
+            while (iterator.MoveNext())
+            {
+                if (iterator.Key is ExternalDefinition external && external.GUID != Guid.Empty)
+                {
+                    guids.Add(external.GUID.ToString("D"));
+                }
+            }
+        }
+        catch (Exception)
+        {
+            // A binding map that cannot be read simply yields no warnings.
+        }
+
+        return guids;
     }
 
     /// <summary>

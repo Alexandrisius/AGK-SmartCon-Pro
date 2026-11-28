@@ -125,7 +125,7 @@ public sealed partial class FindFamiliesWithParameterTool : AgentReadToolBase
         Risk = AgentToolRisk.Read,
         SupportsDryRun = false,
         InputSchemaJson = @"{""type"":""object"",""properties"":{" + DocumentIdPropertyJson +
-            @"""parameterName"":{""type"":""string"",""description"":""Parameter name or prefix to search for""},""parameterNamePrefix"":{""type"":""string"",""description"":""Alias for a prefix search: same as parameterName + match=prefix""},""match"":{""type"":""string"",""enum"":[""exact"",""contains"",""prefix""],""default"":""exact""},""valueContains"":{""type"":""string""},""category"":{""anyOf"":[{""type"":""string""},{""type"":""array"",""items"":{""type"":""string""}}],""description"":""Category name, OST_* built-in name or category id; an array matches any of them. Unknown names in an array are skipped with a warning""},""includeInstanceParameters"":{""type"":""boolean"",""default"":false},""requireShared"":{""type"":""boolean"",""default"":false,""description"":""Only shared parameters (with a GUID): filters out same-name family/built-in parameters such as non-shared visibility checkboxes""},""parameterScope"":{""type"":""string"",""enum"":[""any"",""family"",""family+"",""project"",""family+project""],""default"":""any"",""description"":""Filter by where the matched parameter lives (applied to the VERIFIED scopes): family (in the family document only), family+ (family OR family+project — RECOMMENDED for migration planning: every parameter that lives in family documents, including shared definitions also bound in the project), project (a project-level binding only), family+project (embedded AND bound)""},""verifyFamilyScope"":{""type"":""boolean"",""default"":true,""description"":""Open each candidate family document (EditFamily) and prove the assumed family+project scopes: parameter found -> family+project (verified), not found -> project (a project binding alone produced the match). Bounded by verificationLimit; verifyFamilyScope=false keeps fast assumed scopes""},""verificationLimit"":{""type"":""integer"",""default"":25,""minimum"":1,""maximum"":200,""description"":""Max family documents opened per call for scope verification""},""verificationSeconds"":{""type"":""integer"",""default"":120,""minimum"":1,""maximum"":150,""description"":""Time budget of the verification pass in seconds (1..150): heavy vendor .rfa take ~1 s per open, so the pass stops at the deadline and reports nextVerificationOffset instead of timing out. The budget is a limit, not a no-limit switch: the tool timeout is 180 s, so values above 150 would time the call out first""},""verificationOffset"":{""type"":""integer"",""default"":0,""description"":""Skip the first N verification candidates (page the verification together with the result pages)""},""summary"":{""type"":""boolean"",""default"":false,""description"":""Adds byParameterName[] (name, guid, isShared, families, scopes, verifiedFamilies), byCategory[] (matched families), familiesWithoutAnyShared, byPrefix[], unplacedCount""},""groupByPrefix"":{""type"":""boolean"",""default"":false,""description"":""Alias for summary: add byCategory[], byPrefix[] and familiesWithoutAnyShared""},""limit"":{""type"":""integer"",""default"":100,""maximum"":500},""maxMatchedTypes"":{""type"":""integer"",""default"":10,""minimum"":1,""maximum"":50},""compact"":{""type"":""boolean"",""default"":false},""fields"":{""type"":""array"",""items"":{""type"":""string""},""description"":""Row keys to return: familyId, familyName, familyUniqueId, category, matchedParameterCount, sample, sampleTruncated, scopes, scopeVerification, scopeVerifyError, matchedTypeCount, matchedTypesReturned, matchedTypesTruncated, matchedTypeNames, matchedTypes, placedInstanceCount, familyIsShared, directInstanceCount, nestedInstanceCount, instancesScanned, instanceParametersUnknown, matchedInstanceParameterCount, matchedInstanceParametersReturned, matchedInstanceParametersTruncated, matchedInstanceParameterNames, matchedInstanceParameters. matchedParameterCount = distinct matched parameter names; matchedTypeCount = type-level matches (type + parameter name); matchedTypeNames = matched parameter NAMES (type names live in matchedTypes[].typeName). Unknown names return invalid_arguments.""},""offset"":{""type"":""integer"",""default"":0}},""required"":[],""additionalProperties"":false}"
+            @"""parameterName"":{""type"":""string"",""description"":""Parameter name or prefix to search for""},""parameterNamePrefix"":{""type"":""string"",""description"":""Alias for a prefix search: same as parameterName + match=prefix""},""match"":{""type"":""string"",""enum"":[""exact"",""contains"",""prefix""],""default"":""exact""},""valueContains"":{""type"":""string""},""category"":{""anyOf"":[{""type"":""string""},{""type"":""array"",""items"":{""type"":""string""}}],""description"":""Category name, OST_* built-in name or category id; an array matches any of them. Unknown names in an array are skipped with a warning""},""includeInstanceParameters"":{""type"":""boolean"",""default"":false},""requireShared"":{""type"":""boolean"",""default"":false,""description"":""Only shared parameters (with a GUID): filters out same-name family/built-in parameters such as non-shared visibility checkboxes""},""parameterScope"":{""type"":""string"",""enum"":[""any"",""family"",""family+"",""project"",""family+project""],""default"":""any"",""description"":""Filter by where the matched parameter lives (applied to the VERIFIED scopes): family (in the family document only), family+ (family OR family+project — RECOMMENDED for migration planning: every parameter that lives in family documents, including shared definitions also bound in the project), project (a project-level binding only), family+project (embedded AND bound)""},""placedOnly"":{""type"":""boolean"",""default"":false,""description"":""Only families with at least one placed instance (one collector pass, works without includeInstanceParameters; unplaced library families are excluded from rows and byParameterName)""},""verifyFamilyScope"":{""type"":""boolean"",""default"":true,""description"":""Open each candidate family document (EditFamily) and prove the assumed family+project scopes: parameter found -> family+project (verified), not found -> project (a project binding alone produced the match). Bounded by verificationLimit; verifyFamilyScope=false keeps fast assumed scopes""},""verificationLimit"":{""type"":""integer"",""default"":25,""minimum"":1,""maximum"":200,""description"":""Max family documents opened per call for scope verification""},""verificationSeconds"":{""type"":""integer"",""default"":120,""minimum"":1,""maximum"":150,""description"":""Time budget of the verification pass in seconds (1..150): heavy vendor .rfa take ~1 s per open, so the pass stops at the deadline and reports nextVerificationOffset instead of timing out. The budget is a limit, not a no-limit switch: the tool timeout is 180 s, so values above 150 would time the call out first""},""verificationOffset"":{""type"":""integer"",""default"":0,""description"":""Skip the first N verification candidates (page the verification together with the result pages)""},""summary"":{""type"":""boolean"",""default"":false,""description"":""Adds byParameterName[] (name; guid/isShared merged from the project view AND the family-document verification - sharedInFamilyDocs counts the families whose documents proved the GUID, guids lists them when they vary; families, scopes, verifiedFamilies), byCategory[] (matched families), familiesWithoutAnyShared, byPrefix[], unplacedCount""},""groupByPrefix"":{""type"":""boolean"",""default"":false,""description"":""Alias for summary: add byCategory[], byPrefix[] and familiesWithoutAnyShared""},""limit"":{""type"":""integer"",""default"":100,""maximum"":500},""maxMatchedTypes"":{""type"":""integer"",""default"":10,""minimum"":1,""maximum"":50},""compact"":{""type"":""boolean"",""default"":false},""fields"":{""type"":""array"",""items"":{""type"":""string""},""description"":""Row keys to return: familyId, familyName, familyUniqueId, category, matchedParameterCount, sample, sampleTruncated, scopes, scopeVerification, scopeVerifyError, matchedTypeCount, matchedTypesReturned, matchedTypesTruncated, matchedTypeNames, matchedTypes, placedInstanceCount, familyIsShared, directInstanceCount, nestedInstanceCount, instancesScanned, instanceParametersUnknown, matchedInstanceParameterCount, matchedInstanceParametersReturned, matchedInstanceParametersTruncated, matchedInstanceParameterNames, matchedInstanceParameters. matchedParameterCount = distinct matched parameter names; matchedTypeCount = type-level matches (type + parameter name); matchedTypeNames = matched parameter NAMES (type names live in matchedTypes[].typeName). Unknown names return invalid_arguments.""},""offset"":{""type"":""integer"",""default"":0}},""required"":[],""additionalProperties"":false}"
     };
 
     protected override ToolResult Execute(Document doc, JsonElement args, CancellationToken ct)
@@ -159,6 +159,7 @@ public sealed partial class FindFamiliesWithParameterTool : AgentReadToolBase
                 AgentJson.GetInt(args, "maxMatchedTypes", DefaultMaxMatchedTypes),
                 MaxMatchedTypes));
         var compact = AgentJson.GetBool(args, "compact", false);
+        var placedOnly = AgentJson.GetBool(args, "placedOnly", false);
         var fieldSelection = AgentListPayload.SelectFields(
             FamilyRowFields,
             AgentJson.GetStringArray(args, "fields"),
@@ -220,6 +221,29 @@ public sealed partial class FindFamiliesWithParameterTool : AgentReadToolBase
                 doc, outcome, verificationLimit, verificationOffset, verificationSeconds,
                 warnings, ct);
         ApplyScopeFilter(outcome, parameterScopeFilter);
+
+        // Wave 11 (live run 6 convenience): the placed set was assembled via
+        // summarize_elements because this tool had no placement filter — one
+        // boolean saves that round and the noise of the unplaced library.
+        var placedExcluded = 0;
+        if (placedOnly)
+        {
+            var placedIds = CollectPlacedFamilyIds(doc);
+            var unplaced = outcome.Families.Values
+                .Where(item => item.HasMatches && !placedIds.Contains(item.FamilyId))
+                .ToList();
+            placedExcluded = unplaced.Count;
+            foreach (var scan in unplaced)
+            {
+                outcome.Families.Remove(scan.FamilyId);
+            }
+
+            foreach (var aggregate in outcome.ByParameterName.Values.ToList())
+            {
+                aggregate.Families.RemoveWhere(id => !outcome.Families.ContainsKey(id));
+                aggregate.FamilyGuidFamilies.RemoveWhere(id => !outcome.Families.ContainsKey(id));
+            }
+        }
 
         var matched = outcome.Families.Values
             .Where(item => item.HasMatches)
@@ -291,6 +315,9 @@ public sealed partial class FindFamiliesWithParameterTool : AgentReadToolBase
               (!string.Equals(parameterScopeFilter, "any", StringComparison.OrdinalIgnoreCase)
                   ? "; parameterScope filter '" + parameterScopeFilter + "' applied"
                   : string.Empty) +
+              (placedOnly
+                  ? "; placedOnly=true (" + placedExcluded + " unplaced library famil(ies) excluded)"
+                  : string.Empty) +
               (requireShared ? "; requireShared=true (GUID-bearing parameters only)" : string.Empty) +
               (verifyFamilyScope && outcome.ScopeVerificationStats is { } stats
                   ? "; scope verified against family documents for " + stats.Verified + " of " +
@@ -325,6 +352,8 @@ public sealed partial class FindFamiliesWithParameterTool : AgentReadToolBase
                 ["requireShared"] = requireShared,
                 ["parameterScope"] = parameterScopeFilter,
                 ["verifyFamilyScope"] = verifyFamilyScope,
+                ["placedOnly"] = placedOnly ? true : null,
+                ["placedOnlyExcludedUnplaced"] = placedOnly ? placedExcluded : (int?)null,
                 ["summary"] = summary,
                 ["compact"] = compact,
                 ["families"] = currentPage,

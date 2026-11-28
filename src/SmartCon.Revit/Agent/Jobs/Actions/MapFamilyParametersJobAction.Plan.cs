@@ -570,7 +570,7 @@ public sealed partial class MapFamilyParametersJobAction
 
         // targetGroup (live v18 wave 9): an explicit group for the created
         // parameter; without it the target inherits the SOURCE's group (an
-        // ADSK text parameter in "Текст" dragged the customer's duplicate
+        // a vendor text parameter in "Текст" dragged the customer's duplicate
         // there in the live run). Unknown tokens fail the preview, not apply.
         if (!string.IsNullOrWhiteSpace(mapping.TargetGroup)
             && !AgentFamilySpecs.TryResolveGroup(mapping.TargetGroup, out _, out var groupMessage))
@@ -773,7 +773,7 @@ public sealed partial class MapFamilyParametersJobAction
                 "as arithmetic unless the name is bracketed.");
         }
 
-        // The bridge to the future ADSK removal: every family parameter the
+        // The bridge to the future source removal: every family parameter the
         // final formula still references is a live dependency the operator
         // must know about (live feedback: the report carried no per-unit
         // "target depends on source X" line). formulaProtect references are

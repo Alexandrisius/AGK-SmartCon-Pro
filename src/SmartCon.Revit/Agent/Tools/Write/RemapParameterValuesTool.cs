@@ -253,7 +253,7 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
             resolutionFailedElements = 0;
             failedElements -= reclassified.Count;
             outcome.Warnings.Add(
-                reclassified.Count + " element(s) skipped: their ADSK/source parameters are " +
+                reclassified.Count + " element(s) skipped: their source parameters are " +
                 "type-scoped — instance-level remap has nothing to copy (type values are " +
                 "already in the family duplicates).");
         }

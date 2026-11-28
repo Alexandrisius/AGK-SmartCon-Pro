@@ -157,7 +157,7 @@ internal static class AgentFamilySpecs
             if (SpecTypeId.Reference.Material.Equals(spec))
                 return AgentFamilyValueKind.ElementId;
 
-            // Custom / ADSK specs (for example autodesk.spec.aec.hvac:ductSize-2.0.0)
+            // Custom AEC specs (for example autodesk.spec.aec.hvac:ductSize-2.0.0)
             // do not compare equal to the built-in ForgeTypeId even when they
             // describe the same quantity. Classify by the spec key so MEP size
             // parameters accept millimetres instead of failing as unsupported.
@@ -230,7 +230,7 @@ internal static class AgentFamilySpecs
     /// <summary>
     /// True when both definitions describe the same data type. Unlike the coarse
     /// <see cref="KindOf"/> buckets this distinguishes pressure from mass, etc.
-    /// Custom and built-in specs with the same key (ADSK length vs. common
+    /// Custom and built-in specs with the same key (a custom-spec length vs. common
     /// length) are treated as the same quantity.
     /// </summary>
     internal static bool SameSpec(Definition left, Definition right)

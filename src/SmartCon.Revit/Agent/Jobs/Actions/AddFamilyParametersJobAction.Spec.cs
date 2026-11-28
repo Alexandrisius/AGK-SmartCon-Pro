@@ -82,6 +82,11 @@ public sealed partial class AddFamilyParametersJobAction
         public string Action { get; set; } = "add";
 
         public string? Reason { get; set; }
+
+        /// <summary>The scope of the ALREADY-PRESENT same-name parameter
+        /// (skip rows only) — the current-state fact the preview owes the
+        /// operator (live v18 wave 11: oldValue used to echo the request).</summary>
+        public string? ExistingScope { get; set; }
     }
 
     private sealed class AddFamilyPlan
@@ -91,6 +96,25 @@ public sealed partial class AddFamilyParametersJobAction
         public int ChangeCount { get; set; }
 
         public List<string> Warnings { get; } = new();
+    }
+
+    /// <summary>
+    /// The CURRENT state of one requested name inside this family — the
+    /// preview's oldValue (live v18 wave 11: it used to repeat the requested
+    /// specification, so "already present" was indistinguishable from "will be
+    /// added" and the model had to re-check families after the fact).
+    /// </summary>
+    private sealed class AddFamilyCurrentState
+    {
+        public string Name { get; set; } = string.Empty;
+
+        /// <summary>True only when a same-name parameter already exists.</summary>
+        public bool Exists { get; set; }
+
+        /// <summary>instance|type of the existing parameter (when it exists).</summary>
+        public string? ExistingScope { get; set; }
+
+        public bool WillAdd { get; set; }
     }
 
     /// <summary>
