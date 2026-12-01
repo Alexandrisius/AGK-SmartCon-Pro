@@ -24,7 +24,8 @@ internal sealed partial class AgentFamilySession
         RevitFamily family,
         WriteOutcome outcome,
         out string? backupPath,
-        out string? sourceBackupPath)
+        out string? sourceBackupPath,
+        SmartCon.Core.Services.Interfaces.IRevitContext? revitContext = null)
     {
         backupPath = null;
         sourceBackupPath = null;
@@ -53,28 +54,9 @@ internal sealed partial class AgentFamilySession
         Document? backupDoc = null;
         try
         {
-            try
-            {
-                backupDoc = projectDoc.EditFamily(family);
-            }
-            catch (Autodesk.Revit.Exceptions.InvalidOperationException ex)
-            {
-                Fail(outcome, "family_open_conflict",
-                    "Revit refused to open the family document: " + ex.Message,
-                    "Close the Family Editor for '" + family.Name + "' and retry.");
-                return false;
-            }
-            catch (Autodesk.Revit.Exceptions.ArgumentException ex)
-            {
-                Fail(outcome, "family_not_editable",
-                    "Revit refused to open the family document: " + ex.Message);
-                return false;
-            }
-
+            backupDoc = OpenFamilyDocumentWithSelfHeal(projectDoc, family, outcome, revitContext);
             if (backupDoc is null)
             {
-                Fail(outcome, "family_open_failed",
-                    "Revit did not return a family document for '" + family.Name + "'.");
                 return false;
             }
 

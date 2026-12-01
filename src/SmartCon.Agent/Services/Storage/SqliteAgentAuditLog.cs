@@ -20,8 +20,7 @@ public sealed class SqliteAgentAuditLog : IAgentAuditLog
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 INSERT INTO audit_log(ts, actor, document_path, tool, args_hash, result,

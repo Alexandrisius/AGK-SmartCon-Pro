@@ -169,14 +169,12 @@ internal sealed class LlmResponseAccumulator
             }
         }
 
-        if (TryGetString(delta, "reasoning_content", out var reasoning)
-            || TryGetString(delta, "reasoning", out reasoning))
+        if (TryGetNonEmptyString(delta, "reasoning_content", out var reasoning)
+            || TryGetNonEmptyString(delta, "reasoning", out reasoning)
+            || TryGetNonEmptyString(delta, "thinking", out reasoning))
         {
-            if (!string.IsNullOrEmpty(reasoning))
-            {
-                _reasoning.Append(reasoning);
-                output.Add(LlmStreamEvent.ReasoningDelta(reasoning!));
-            }
+            _reasoning.Append(reasoning);
+            output.Add(LlmStreamEvent.ReasoningDelta(reasoning));
         }
 
         if (delta.TryGetProperty("tool_calls", out var toolCalls)
@@ -203,16 +201,19 @@ internal sealed class LlmResponseAccumulator
         int arrayCount,
         List<LlmStreamEvent> output)
     {
+        var rawIndex = 0;
         var hasIndex = toolCall.TryGetProperty("index", out var indexElement)
-                       && indexElement.ValueKind == JsonValueKind.Number;
-        var id = TryGetString(toolCall, "id", out var parsedId) && !string.IsNullOrEmpty(parsedId)
+                       && indexElement.ValueKind == JsonValueKind.Number
+                       && indexElement.TryGetInt32(out rawIndex)
+                       && rawIndex >= 0;
+        var id = TryGetNonEmptyString(toolCall, "id", out var parsedId)
             ? parsedId
             : null;
 
         int index;
         if (hasIndex)
         {
-            index = indexElement.GetInt32();
+            index = rawIndex;
             if (id is not null
                 && _toolCalls.TryGetValue(index, out var existing)
                 && !string.IsNullOrEmpty(existing.Id)
@@ -251,13 +252,13 @@ internal sealed class LlmResponseAccumulator
 
         if (toolCall.TryGetProperty("function", out var function) && function.ValueKind == JsonValueKind.Object)
         {
-            if (TryGetString(function, "name", out var name) && !string.IsNullOrEmpty(name))
+            if (TryGetNonEmptyString(function, "name", out var name))
             {
-                builder.Name = name;
-                if (!builder.EmittedStart)
+                builder.AppendName(name);
+                if (!builder.EmittedStart && !string.IsNullOrEmpty(builder.Name))
                 {
                     builder.EmittedStart = true;
-                    output.Add(LlmStreamEvent.ToolCallStarted(builder.EnsureId(index), name));
+                    output.Add(LlmStreamEvent.ToolCallStarted(builder.EnsureId(index), builder.Name!));
                 }
             }
 
@@ -267,6 +268,18 @@ internal sealed class LlmResponseAccumulator
     }
 
     private int AllocateIndex() => _nextIndex++;
+
+    private static bool TryGetNonEmptyString(JsonElement element, string property, out string value)
+    {
+        if (TryGetString(element, property, out var text) && text.Length > 0)
+        {
+            value = text;
+            return true;
+        }
+
+        value = string.Empty;
+        return false;
+    }
 
     private static bool TryGetString(JsonElement element, string property, out string value)
     {
@@ -320,7 +333,16 @@ internal sealed class LlmResponseAccumulator
         {
             if (costElement.ValueKind == JsonValueKind.Number)
             {
-                cost = (decimal)costElement.GetDouble();
+                if (costElement.TryGetDecimal(out var parsedDecimal))
+                {
+                    cost = parsedDecimal;
+                }
+                else if (costElement.TryGetDouble(out var parsedDouble)
+                         && !double.IsNaN(parsedDouble)
+                         && !double.IsInfinity(parsedDouble))
+                {
+                    cost = (decimal)parsedDouble;
+                }
             }
             else if (costElement.ValueKind == JsonValueKind.String
                      && decimal.TryParse(costElement.GetString(), NumberStyles.Float,
@@ -352,8 +374,16 @@ internal sealed class LlmResponseAccumulator
         if (element.TryGetProperty(property, out var propertyElement)
             && propertyElement.ValueKind == JsonValueKind.Number)
         {
-            value = propertyElement.GetInt32();
-            return true;
+            if (propertyElement.TryGetInt32(out value))
+                return true;
+
+            if (propertyElement.TryGetDouble(out var asDouble)
+                && asDouble >= 0
+                && asDouble <= int.MaxValue)
+            {
+                value = (int)Math.Round(asDouble);
+                return true;
+            }
         }
 
         value = 0;
@@ -402,11 +432,33 @@ internal sealed class LlmResponseAccumulator
                                   "_" + Guid.NewGuid().ToString("N");
         }
 
+        public void AppendName(string part)
+        {
+            if (string.IsNullOrEmpty(Name))
+            {
+                Name = part;
+                return;
+            }
+
+            // Повторное имя (кумулятивное или дубликат от провайдера) не удваиваем; частичное доклеиваем.
+            if (string.Equals(Name, part, StringComparison.Ordinal))
+                return;
+
+            if (part.Length > Name!.Length && part.StartsWith(Name, StringComparison.Ordinal))
+            {
+                Name = part;
+                return;
+            }
+
+            Name += part;
+        }
+
         public void AppendArguments(string delta)
         {
-            var current = _arguments.ToString();
-            if (delta.Length >= current.Length
-                && delta.StartsWith(current, StringComparison.Ordinal))
+            // Проверяем префикс посимвольно без ToString(), чтобы накопление длинных JSON не было O(N²).
+            if (_arguments.Length > 0
+                && delta.Length >= _arguments.Length
+                && StartsWithBuilder(_arguments, delta))
             {
                 _arguments.Clear();
                 _arguments.Append(delta);
@@ -414,6 +466,17 @@ internal sealed class LlmResponseAccumulator
             }
 
             _arguments.Append(delta);
+        }
+
+        private static bool StartsWithBuilder(StringBuilder prefix, string value)
+        {
+            for (var i = 0; i < prefix.Length; i++)
+            {
+                if (prefix[i] != value[i])
+                    return false;
+            }
+
+            return true;
         }
 
         public AgentToolCall Build(int index)

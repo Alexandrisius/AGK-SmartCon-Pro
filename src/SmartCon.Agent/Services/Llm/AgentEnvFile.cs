@@ -50,6 +50,18 @@ internal static class AgentEnvFile
         return result;
     }
 
+    /// <summary>Удаляет символы перевода строки, чтобы значение не могло добавить новую переменную в .env.</summary>
+    private static string SanitizeEnvPart(string? value)
+    {
+        if (string.IsNullOrEmpty(value))
+            return string.Empty;
+
+        return value!
+            .Replace("\r", string.Empty)
+            .Replace("\n", string.Empty)
+            .Trim();
+    }
+
     internal static bool Save(IReadOnlyDictionary<string, string> values)
     {
         try
@@ -68,9 +80,42 @@ internal static class AgentEnvFile
 
             var lines = new List<string>();
             foreach (var pair in merged.OrderBy(pair => pair.Key, StringComparer.Ordinal))
-                lines.Add(pair.Key + "=" + pair.Value);
+            {
+                // Удаляем переводы строк из ключей и значений для защиты от env-инъекции.
+                var safeKey = SanitizeEnvPart(pair.Key);
+                if (safeKey.Length == 0)
+                    continue;
+                var safeValue = SanitizeEnvPart(pair.Value);
+                lines.Add(safeKey + "=" + safeValue);
+            }
 
-            File.WriteAllLines(path, lines);
+            // Атомарная запись через временный файл исключает повреждение secrets.env при сбое или гонке.
+            var tempPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            File.WriteAllLines(tempPath, lines);
+            try
+            {
+                if (File.Exists(path))
+                    File.Replace(tempPath, path, destinationBackupFileName: null);
+                else
+                    File.Move(tempPath, path);
+            }
+            catch (PlatformNotSupportedException)
+            {
+                File.Copy(tempPath, path, overwrite: true);
+            }
+            finally
+            {
+                try
+                {
+                    if (File.Exists(tempPath))
+                        File.Delete(tempPath);
+                }
+                catch
+                {
+                    // Игнорируем ошибку удаления временного файла после успешной записи.
+                }
+            }
+
             return true;
         }
         catch (Exception ex)

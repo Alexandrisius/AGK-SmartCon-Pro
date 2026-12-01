@@ -17,6 +17,13 @@ public sealed class AgentSchemaStatement
 
     /// <summary>Column name for an <c>ALTER TABLE ... ADD COLUMN</c> statement.</summary>
     public string? Column { get; init; }
+
+    /// <summary>
+    /// Имя таблицы, пересоздание которой пропускается, если её первичный ключ уже
+    /// составной (две и более колонок с <c>pk &gt; 0</c>), что делает миграцию
+    /// и SelfHeal быстрыми и идемпотентными.
+    /// </summary>
+    public string? SkipIfCompositePrimaryKeyTable { get; init; }
 }
 
 /// <summary>An ordered, versioned set of schema statements.</summary>
@@ -36,7 +43,8 @@ public sealed class AgentSchemaMigration
 /// </summary>
 public static class AgentSchema
 {
-    public const int CurrentVersion = 8;
+    /// <summary>Текущая целевая версия схемы БД <c>agent.db</c>.</summary>
+    public const int CurrentVersion = 10;
 
     public static IReadOnlyList<AgentSchemaMigration> All { get; } =
         new AgentSchemaMigration[]
@@ -410,6 +418,55 @@ CREATE INDEX IF NOT EXISTS ix_filter_snapshots_created
                     // lines; additive and null for pre-v8 rows.
                     AddColumn("job_items", "apply_warnings_json",
                         "ALTER TABLE job_items ADD COLUMN apply_warnings_json TEXT;")
+                }
+            },
+            new()
+            {
+                Version = 9,
+                Name = "v9_blobs_pk_and_job_saved",
+                Statements = new[]
+                {
+                    // Пересоздаём tool_result_blobs с составным PK (session_id, tool_call_id),
+                    // чтобы коллизия tool_call_id между разными сессиями не перезаписывала данные.
+                    new AgentSchemaStatement
+                    {
+                        SkipIfCompositePrimaryKeyTable = "tool_result_blobs",
+                        Sql = @"
+CREATE TABLE IF NOT EXISTS tool_result_blobs_v9 (
+    tool_call_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    result_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    expires_at TEXT,
+    PRIMARY KEY (session_id, tool_call_id)
+);
+INSERT OR IGNORE INTO tool_result_blobs_v9(tool_call_id, session_id, result_json, created_at, expires_at)
+    SELECT tool_call_id, session_id, result_json, created_at, expires_at FROM tool_result_blobs;
+DROP TABLE tool_result_blobs;
+ALTER TABLE tool_result_blobs_v9 RENAME TO tool_result_blobs;"
+                    },
+                    Statement(@"
+CREATE INDEX IF NOT EXISTS ix_tool_result_blobs_session
+    ON tool_result_blobs(session_id);"),
+                    Statement(@"
+CREATE INDEX IF NOT EXISTS ix_tool_result_blobs_expires
+    ON tool_result_blobs(expires_at);"),
+                    // Флаг сохранённых в RVT изменений элемента (используется Job Engine в Волне 3).
+                    AddColumn("job_items", "is_saved",
+                        "ALTER TABLE job_items ADD COLUMN is_saved INTEGER NOT NULL DEFAULT 0;")
+                }
+            },
+            new()
+            {
+                Version = 10,
+                Name = "v10_session_tool_state",
+                Statements = new[]
+                {
+                    // Сохранение замороженного каталога инструментов и выданных паков-скиллов на уровне сессии.
+                    AddColumn("sessions", "frozen_tools_json",
+                        "ALTER TABLE sessions ADD COLUMN frozen_tools_json TEXT;"),
+                    AddColumn("sessions", "sent_skills_json",
+                        "ALTER TABLE sessions ADD COLUMN sent_skills_json TEXT;")
                 }
             }
         };

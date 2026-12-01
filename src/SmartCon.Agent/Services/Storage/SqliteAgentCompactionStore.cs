@@ -20,8 +20,7 @@ public sealed class SqliteAgentCompactionStore : IAgentCompactionStore
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 INSERT OR REPLACE INTO compactions(id, session_id, from_rowid, to_rowid, summary,
@@ -52,8 +51,7 @@ VALUES(@id, @sessionId, @fromRowId, @toRowId, @summary,
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id, from_rowid, to_rowid, summary, tokens_before, tokens_after,
@@ -79,10 +77,13 @@ LIMIT 1;";
                 SourcePrefixHash = reader.GetString(6),
                 Model = reader.IsDBNull(7) ? null : reader.GetString(7),
                 AckMessageId = reader.IsDBNull(8) ? null : reader.GetString(8),
-                CreatedAt = DateTime.Parse(
-                    reader.GetString(9),
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.RoundtripKind)
+                CreatedAt = DateTime.TryParse(
+                        reader.GetString(9),
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind,
+                        out var createdAt)
+                    ? createdAt
+                    : DateTime.UtcNow
             });
         }
     }

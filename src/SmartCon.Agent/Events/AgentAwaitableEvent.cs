@@ -36,11 +36,12 @@ public sealed class AgentAwaitableEvent : IAgentAwaitableEvent
         EnsureInitialized();
 
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entry = new Entry(
-            app => InvokeGuarded(actionWithApp, app, tcs, ct),
+        Entry? entry = null;
+        entry = new Entry(
+            app => InvokeGuarded(entry!, actionWithApp, app, tcs, ct),
             Stopwatch.GetTimestamp());
+        entry.Registration = RegisterCancellation(entry, tcs, ct);
         _queue.Enqueue(entry);
-        RegisterCancellation(tcs, ct);
         _onRaise!.Invoke();
         return tcs.Task;
     }
@@ -51,11 +52,12 @@ public sealed class AgentAwaitableEvent : IAgentAwaitableEvent
         EnsureInitialized();
 
         var tcs = new TaskCompletionSource<T>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var entry = new Entry(
-            app => InvokeGuarded(funcWithApp, app, tcs, ct),
+        Entry? entry = null;
+        entry = new Entry(
+            app => InvokeGuarded(entry!, funcWithApp, app, tcs, ct),
             Stopwatch.GetTimestamp());
+        entry.Registration = RegisterCancellation(entry, tcs, ct);
         _queue.Enqueue(entry);
-        RegisterCancellation(tcs, ct);
         _onRaise!.Invoke();
         return tcs.Task;
     }
@@ -114,19 +116,20 @@ public sealed class AgentAwaitableEvent : IAgentAwaitableEvent
     }
 
     private static void InvokeGuarded<T>(
+        Entry entry,
         Func<object, T> func,
         object app,
         TaskCompletionSource<T> tcs,
         CancellationToken ct)
     {
-        if (ct.IsCancellationRequested)
-        {
-            tcs.TrySetCanceled(ct);
-            return;
-        }
-
         try
         {
+            if (ct.IsCancellationRequested || !entry.TryBeginExecution())
+            {
+                tcs.TrySetCanceled(ct);
+                return;
+            }
+
             tcs.TrySetResult(func(app));
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -139,22 +142,27 @@ public sealed class AgentAwaitableEvent : IAgentAwaitableEvent
                 "[AgentAwaitable] Revit callback failed: " + ex.GetType().Name + ": " + ex.Message);
             tcs.TrySetException(ex);
         }
+        finally
+        {
+            entry.MarkCompleted();
+        }
     }
 
     private static void InvokeGuarded(
+        Entry entry,
         Action<object> action,
         object app,
         TaskCompletionSource<bool> tcs,
         CancellationToken ct)
     {
-        if (ct.IsCancellationRequested)
-        {
-            tcs.TrySetCanceled(ct);
-            return;
-        }
-
         try
         {
+            if (ct.IsCancellationRequested || !entry.TryBeginExecution())
+            {
+                tcs.TrySetCanceled(ct);
+                return;
+            }
+
             action(app);
             tcs.TrySetResult(true);
         }
@@ -168,12 +176,29 @@ public sealed class AgentAwaitableEvent : IAgentAwaitableEvent
                 "[AgentAwaitable] Revit callback failed: " + ex.GetType().Name + ": " + ex.Message);
             tcs.TrySetException(ex);
         }
+        finally
+        {
+            entry.MarkCompleted();
+        }
     }
 
-    private static void RegisterCancellation<T>(TaskCompletionSource<T> tcs, CancellationToken ct)
+    /// <summary>
+    /// Регистрирует отмену только пока задача ещё ждёт в очереди: уже выполняющийся
+    /// на потоке Revit делегат не обрывается досрочно, чтобы не потерять ChangeSet.
+    /// </summary>
+    private static CancellationTokenRegistration RegisterCancellation<T>(
+        Entry entry,
+        TaskCompletionSource<T> tcs,
+        CancellationToken ct)
     {
-        if (!ct.CanBeCanceled) return;
-        ct.Register(() => tcs.TrySetCanceled(ct));
+        if (!ct.CanBeCanceled)
+            return default;
+
+        return ct.Register(() =>
+        {
+            if (entry.TryCancelFromQueue())
+                tcs.TrySetCanceled(ct);
+        });
     }
 
     private void EnsureInitialized()
@@ -197,6 +222,13 @@ public sealed class AgentAwaitableEvent : IAgentAwaitableEvent
 
     private sealed class Entry
     {
+        private const int StateQueued = 0;
+        private const int StateExecuting = 1;
+        private const int StateCompletedOrCancelled = 2;
+
+        private int _state = StateQueued;
+        private CancellationTokenRegistration _registration;
+
         public Entry(Action<object> action, long enqueuedAt)
         {
             Action = action;
@@ -206,5 +238,39 @@ public sealed class AgentAwaitableEvent : IAgentAwaitableEvent
         public Action<object> Action { get; }
 
         public long EnqueuedAt { get; }
+
+        public CancellationTokenRegistration Registration
+        {
+            set
+            {
+                _registration = value;
+                if (Volatile.Read(ref _state) == StateCompletedOrCancelled)
+                    DisposeRegistration();
+            }
+        }
+
+        public bool TryBeginExecution() =>
+            Interlocked.CompareExchange(ref _state, StateExecuting, StateQueued) == StateQueued;
+
+        public bool TryCancelFromQueue() =>
+            Interlocked.CompareExchange(ref _state, StateCompletedOrCancelled, StateQueued) == StateQueued;
+
+        public void MarkCompleted()
+        {
+            Interlocked.Exchange(ref _state, StateCompletedOrCancelled);
+            DisposeRegistration();
+        }
+
+        private void DisposeRegistration()
+        {
+            try
+            {
+                _registration.Dispose();
+            }
+            catch (ObjectDisposedException)
+            {
+                // CancellationTokenSource уже был уничтожен вызывающей стороной.
+            }
+        }
     }
 }

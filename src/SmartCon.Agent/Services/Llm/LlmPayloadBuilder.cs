@@ -73,24 +73,32 @@ internal static class LlmPayloadBuilder
     }
 
     /// <summary>
-    /// Anthropic-style explicit breakpoints (P.5): tools render before system, so
-    /// the marker on the first (static) system block caches tools + system, and
-    /// the marker on the persisted session baseline extends it. Never mark the
-    /// turn context or the ephemeral status: they change every turn. Two markers
-    /// stay well under the provider limit of four.
+    /// Маркеры Anthropic <c>cache_control</c> (не более 4 на запрос):
+    /// 1) статический системный блок (tools + system),
+    /// 2) стабильные блоки &lt;session_context&gt; и &lt;conversation_checkpoint&gt;,
+    /// 3) скользящий маркер на хвосте уже накопленной истории диалога при наличии
+    ///    ответов ассистента/инструментов (не маркируя эфемерные &lt;turn_context&gt; и &lt;context_status&gt;).
     /// </summary>
     private static void ApplyCacheBreakpoints(List<object> messages)
     {
         var marked = 0;
-        for (var index = 0; index < messages.Count && marked < 2; index++)
+        var hasDialogueHistory = false;
+
+        for (var index = 0; index < messages.Count; index++)
         {
             if (messages[index] is not Dictionary<string, object?> message)
                 continue;
-            if (!string.Equals(message.TryGetValue("role", out var role) ? role as string : null,
-                    "system", StringComparison.Ordinal))
+
+            var role = message.TryGetValue("role", out var roleObj) ? roleObj as string : null;
+            if (string.Equals(role, "assistant", StringComparison.Ordinal)
+                || string.Equals(role, "tool", StringComparison.Ordinal))
             {
+                hasDialogueHistory = true;
                 continue;
             }
+
+            if (marked >= 3 || !string.Equals(role, "system", StringComparison.Ordinal))
+                continue;
 
             var text = message.TryGetValue("content", out var content) ? content as string : null;
             if (string.IsNullOrEmpty(text))
@@ -98,20 +106,71 @@ internal static class LlmPayloadBuilder
 
             var isStatic = index == 0;
             var isSessionContext = text!.StartsWith("<session_context>", StringComparison.Ordinal);
-            if (!isStatic && !isSessionContext)
+            var isCheckpoint = text.StartsWith("<conversation_checkpoint>", StringComparison.Ordinal);
+            if (!isStatic && !isSessionContext && !isCheckpoint)
                 continue;
 
-            message["content"] = new List<object>
-            {
-                new Dictionary<string, object?>
-                {
-                    ["type"] = "text",
-                    ["text"] = text,
-                    ["cache_control"] = new Dictionary<string, object?> { ["type"] = "ephemeral" }
-                }
-            };
+            MarkMessageCacheControl(message, text);
             marked++;
         }
+
+        if (!hasDialogueHistory || marked >= 4)
+            return;
+
+        // Если в префиксе ещё не было assistant/tool (первый блок system), допроверим хвост.
+        // Ставим скользящий маркер на последнее стабильное не-эфемерное сообщение истории.
+        for (var index = messages.Count - 1; index >= 1; index--)
+        {
+            if (messages[index] is not Dictionary<string, object?> message)
+                continue;
+
+            var role = message.TryGetValue("role", out var roleObj) ? roleObj as string : null;
+            if (string.Equals(role, "system", StringComparison.Ordinal))
+                continue;
+
+            if (message.TryGetValue("content", out var content))
+            {
+                if (content is string text
+                    && !string.IsNullOrEmpty(text)
+                    && !IsEphemeralControlMessage(text))
+                {
+                    MarkMessageCacheControl(message, text);
+                    break;
+                }
+
+                if (content is List<object> parts && parts.Count > 0)
+                {
+                    // Мультимодальное сообщение пользователя (текст + изображения): ставим маркер на последний блок.
+                    if (parts[parts.Count - 1] is Dictionary<string, object?> lastPart)
+                    {
+                        lastPart["cache_control"] = new Dictionary<string, object?> { ["type"] = "ephemeral" };
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// Возвращает <c>true</c>, если текст представляет эфемерный служебный блок раунда/хода,
+    /// на который нельзя ставить маркер кэширования <c>cache_control</c>.
+    /// </summary>
+    private static bool IsEphemeralControlMessage(string text) =>
+        text.StartsWith("<context_status", StringComparison.Ordinal)
+        || text.StartsWith("<turn_context>", StringComparison.Ordinal);
+
+    /// <summary>Оборачивает строковое содержимое сообщения в блок с Anthropic-маркером <c>cache_control</c>.</summary>
+    private static void MarkMessageCacheControl(Dictionary<string, object?> message, string text)
+    {
+        message["content"] = new List<object>
+        {
+            new Dictionary<string, object?>
+            {
+                ["type"] = "text",
+                ["text"] = text,
+                ["cache_control"] = new Dictionary<string, object?> { ["type"] = "ephemeral" }
+            }
+        };
     }
 
     private static object BuildMessage(AgentMessage message)

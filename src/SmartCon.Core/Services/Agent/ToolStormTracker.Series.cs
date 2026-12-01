@@ -95,7 +95,8 @@ public sealed partial class ToolStormTracker
             var rest = new StringBuilder();
             var addresses = 0;
             var restCount = 0;
-            foreach (var property in document.RootElement.EnumerateObject())
+            foreach (var property in document.RootElement.EnumerateObject()
+                         .OrderBy(p => p.Name, StringComparer.Ordinal))
             {
                 if (!shape.Addresses(property.Name, out var isBound))
                 {

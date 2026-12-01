@@ -70,7 +70,6 @@ public static class AgentToolSchemaValidator
         List<string> errors)
     {
         if (arguments.ValueKind != JsonValueKind.Object
-            || !arguments.TryGetProperty(AgentDocumentRoutingArgument.Name, out _)
             || schema.ValueKind != JsonValueKind.Object)
         {
             return;
@@ -82,8 +81,13 @@ public static class AgentToolSchemaValidator
         if (declared)
             return;
 
-        errors.Add("$." + AgentDocumentRoutingArgument.Name + ": "
-                   + AgentDocumentRoutingArgument.UndeclaredError);
+        foreach (var member in arguments.EnumerateObject())
+        {
+            if (AgentDocumentRoutingArgument.IsName(member.Name))
+            {
+                errors.Add("$." + member.Name + ": " + AgentDocumentRoutingArgument.UndeclaredError);
+            }
+        }
     }
 
     private static void ValidateValue(
@@ -297,14 +301,65 @@ public static class AgentToolSchemaValidator
                 continue;
             }
 
-            // The undeclared root documentId is already reported by
-            // FlagUndeclaredDocumentId with the routing explanation.
+            // Незадекларированный корневой documentId уже сообщён с пояснением маршрутизации.
             if (!allowAdditional
                 && !(path == "$" && AgentDocumentRoutingArgument.IsName(member.Name)))
             {
-                errors.Add(path + "." + member.Name + ": unknown property");
+                var suggestion = hasProperties ? SuggestPropertyName(member.Name, properties) : null;
+                errors.Add(suggestion is null
+                    ? path + "." + member.Name + ": unknown property"
+                    : path + "." + member.Name + ": unknown property (did you mean '" + suggestion + "'?)");
             }
         }
+    }
+
+    /// <summary>Подбирает ближайшее допустимое имя свойства схемы для подсказки при ошибке валидации.</summary>
+    private static string? SuggestPropertyName(string input, JsonElement properties)
+    {
+        if (string.IsNullOrWhiteSpace(input))
+            return null;
+
+        string? best = null;
+        var bestDistance = int.MaxValue;
+        foreach (var candidate in properties.EnumerateObject())
+        {
+            if (string.Equals(candidate.Name, input, StringComparison.OrdinalIgnoreCase))
+                return candidate.Name;
+
+            var distance = EditDistance(input, candidate.Name);
+            if (distance < bestDistance)
+            {
+                bestDistance = distance;
+                best = candidate.Name;
+            }
+        }
+
+        var threshold = System.Math.Max(2, input.Length / 2);
+        return bestDistance <= threshold ? best : null;
+    }
+
+    private static int EditDistance(string left, string right)
+    {
+        var previous = new int[right.Length + 1];
+        var current = new int[right.Length + 1];
+        for (var c = 0; c <= right.Length; c++)
+            previous[c] = c;
+
+        for (var r = 1; r <= left.Length; r++)
+        {
+            current[0] = r;
+            for (var c = 1; c <= right.Length; c++)
+            {
+                var cost = char.ToLowerInvariant(left[r - 1]) == char.ToLowerInvariant(right[c - 1]) ? 0 : 1;
+                current[c] = System.Math.Min(
+                    System.Math.Min(current[c - 1] + 1, previous[c] + 1),
+                    previous[c - 1] + cost);
+            }
+
+            (previous, current) = (current, previous);
+        }
+
+        return previous[right.Length];
     }
 
     private static void ValidateArray(

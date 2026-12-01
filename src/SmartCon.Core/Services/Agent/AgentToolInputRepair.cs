@@ -30,7 +30,28 @@ public static class AgentToolInputRepair
 {
     private const int MaxDepth = 32;
 
-    public static AgentToolRepairResult Repair(string schemaJson, JsonElement args)
+    /// <summary>
+    /// Поля, значения которых могут содержать запятую внутри имени Revit (виды, семейства, листы):
+    /// авто-разделение строки по ',' для них отключено.
+    /// </summary>
+    private static readonly HashSet<string> CommaProtectedArrayFields =
+        new(StringComparer.OrdinalIgnoreCase)
+        {
+            "confirmNames", "familyNames", "folders", "viewNames",
+            "names", "sheetNames", "levelNames", "filterNames", "scheduleNames"
+        };
+
+    public static AgentToolRepairResult Repair(string schemaJson, JsonElement args) =>
+        Repair(schemaJson, args, dropUnknownProperties: true);
+
+    /// <summary>
+    /// Выполняет мягкий ремонт аргументов. Параметр <paramref name="dropUnknownProperties"/>
+    /// отключается для Write/Destructive инструментов, чтобы опечатка в фильтре не сняла ограничение.
+    /// </summary>
+    public static AgentToolRepairResult Repair(
+        string schemaJson,
+        JsonElement args,
+        bool dropUnknownProperties)
     {
         var repairs = new List<string>();
         if (args.ValueKind != JsonValueKind.Object)
@@ -71,7 +92,7 @@ public static class AgentToolInputRepair
                 return Unchanged(args, repairs);
 
             var changed = false;
-            RepairObject(schema, schema, root, string.Empty, repairs, ref changed, 0);
+            RepairObject(schema, schema, root, string.Empty, repairs, ref changed, 0, dropUnknownProperties);
             if (!changed)
                 return Unchanged(args, repairs);
 
@@ -114,7 +135,8 @@ public static class AgentToolInputRepair
         string path,
         List<string> repairs,
         ref bool changed,
-        int depth)
+        int depth,
+        bool dropUnknownProperties)
     {
         if (depth > MaxDepth)
             return;
@@ -125,8 +147,7 @@ public static class AgentToolInputRepair
 
         if (hasProperties)
         {
-            // Aliases first: a renamed property is then coerced/validated like a
-            // property that was spelled correctly from the start.
+            // Сначала переименовываем алиасы, затем приводим типы значений.
             foreach (var property in properties.EnumerateObject())
             {
                 var name = property.Name;
@@ -140,7 +161,11 @@ public static class AgentToolInputRepair
                 var moved = value[alias];
                 value.Remove(alias);
                 if (moved is null)
+                {
+                    repairs.Add(Describe(path, depth, "dropped null alias '" + alias + "'"));
+                    changed = true;
                     continue;
+                }
 
                 value[name] = moved;
                 repairs.Add(Describe(
@@ -159,17 +184,21 @@ public static class AgentToolInputRepair
                 var childPath = JoinPath(path, property.Name);
                 value.Remove(property.Name);
                 var repaired = RepairValue(
-                    root, property.Value, current, childPath, repairs, ref changed, depth + 1);
+                    root, property.Value, current, childPath, repairs, ref changed, depth + 1, dropUnknownProperties);
                 if (repaired is not null)
                 {
                     value[property.Name] = repaired;
                 }
                 else
                 {
+                    repairs.Add(Describe(childPath, depth + 1, "dropped null value"));
                     changed = true;
                 }
             }
         }
+
+        if (!dropUnknownProperties)
+            return;
 
         var allowAdditional = !schema.TryGetProperty("additionalProperties", out var additional)
                               || additional.ValueKind != JsonValueKind.False;
@@ -187,9 +216,7 @@ public static class AgentToolInputRepair
 
         foreach (var key in unknown)
         {
-            // documentId is never dropped: the call addressed a background model,
-            // so it must fail in the validator instead of silently reading the
-            // active document (night run 2, C9-01).
+            // documentId в любом виде не удаляется, чтобы ошибка маршрутизации дошла до валидатора.
             if (string.IsNullOrEmpty(path)
                 && AgentDocumentRoutingArgument.IsName(key))
             {
@@ -209,7 +236,8 @@ public static class AgentToolInputRepair
         string path,
         List<string> repairs,
         ref bool changed,
-        int depth)
+        int depth,
+        bool dropUnknownProperties)
     {
         if (value is null || depth > MaxDepth)
             return value;
@@ -221,9 +249,9 @@ public static class AgentToolInputRepair
         switch (type)
         {
             case "object":
-                return RepairObjectValue(root, schema, value, path, repairs, ref changed, depth);
+                return RepairObjectValue(root, schema, value, path, repairs, ref changed, depth, dropUnknownProperties);
             case "array":
-                return RepairArrayValue(root, schema, value, path, repairs, ref changed, depth);
+                return RepairArrayValue(root, schema, value, path, repairs, ref changed, depth, dropUnknownProperties);
             case "string":
             case "integer":
             case "number":
@@ -329,7 +357,8 @@ public static class AgentToolInputRepair
         string path,
         List<string> repairs,
         ref bool changed,
-        int depth)
+        int depth,
+        bool dropUnknownProperties)
     {
         if (value is JsonArray single && single.Count == 1)
         {
@@ -344,7 +373,7 @@ public static class AgentToolInputRepair
         }
 
         if (value is JsonObject jsonObject)
-            RepairObject(root, schema, jsonObject, path, repairs, ref changed, depth);
+            RepairObject(root, schema, jsonObject, path, repairs, ref changed, depth, dropUnknownProperties);
 
         return value;
     }
@@ -356,13 +385,15 @@ public static class AgentToolInputRepair
         string path,
         List<string> repairs,
         ref bool changed,
-        int depth)
+        int depth,
+        bool dropUnknownProperties)
     {
         if (value is JsonValue scalar
             && scalar.GetValueKind() == JsonValueKind.String
             && schema.TryGetProperty("items", out var declaredItems)
             && SchemaType(AgentJsonSchema.Dereference(root, declaredItems)) == "string"
-            && scalar.GetValue<string>().IndexOf(',') >= 0)
+            && scalar.GetValue<string>().IndexOf(',') >= 0
+            && !IsCommaProtectedPath(path))
         {
             var parts = scalar.GetValue<string>().Split(',');
             var split = new JsonArray();
@@ -406,11 +437,21 @@ public static class AgentToolInputRepair
 
             array.RemoveAt(index);
             var repaired = RepairValue(
-                root, items, item, path + "[" + index + "]", repairs, ref changed, depth + 1);
+                root, items, item, path + "[" + index + "]", repairs, ref changed, depth + 1, dropUnknownProperties);
             array.Insert(index, repaired);
         }
 
         return value;
+    }
+
+    private static bool IsCommaProtectedPath(string path)
+    {
+        if (string.IsNullOrEmpty(path))
+            return false;
+
+        var dot = path.LastIndexOf('.');
+        var leaf = dot >= 0 ? path.Substring(dot + 1) : path;
+        return CommaProtectedArrayFields.Contains(leaf);
     }
 
     private static JsonNode CoerceScalar(

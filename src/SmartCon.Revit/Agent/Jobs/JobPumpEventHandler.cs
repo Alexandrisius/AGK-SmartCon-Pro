@@ -15,6 +15,7 @@ public sealed class JobPumpEventHandler : IExternalEventHandler, IDisposable
     private readonly Timer _keepAlive;
     private ExternalEvent? _event;
     private int _executing;
+    private volatile bool _disposed;
 
     public JobPumpEventHandler(JobRunner runner, int sliceBudgetMs = 1500)
     {
@@ -35,7 +36,8 @@ public sealed class JobPumpEventHandler : IExternalEventHandler, IDisposable
 
     public void Execute(UIApplication app)
     {
-        using var _scope = SmartConLogger.BeginScope("AgentJobPump", ("Method", "Execute"));
+        if (_disposed)
+            return;
 
         if (Interlocked.Exchange(ref _executing, 1) == 1)
         {
@@ -70,11 +72,16 @@ public sealed class JobPumpEventHandler : IExternalEventHandler, IDisposable
 
     public string GetName() => "SmartCon.Agent.JobPump";
 
-    public void Dispose() => _keepAlive.Dispose();
+    public void Dispose()
+    {
+        _disposed = true;
+        _keepAlive.Dispose();
+    }
 
     private void RaiseAgain()
     {
-        using var _scope = SmartConLogger.BeginScope("AgentJobPump", ("Method", "RaiseAgain"));
+        if (_disposed)
+            return;
 
         var externalEvent = _event;
         if (externalEvent is null)

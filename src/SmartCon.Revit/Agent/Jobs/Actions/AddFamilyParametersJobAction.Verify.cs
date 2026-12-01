@@ -174,7 +174,7 @@ public sealed partial class AddFamilyParametersJobAction
                 AgentFamilyReloadPoke.TryPokeLocal(
                     backupDoc,
                     plan!.FamilyName ?? backupFamilyName ?? "family");
-                loaded = backupDoc.LoadFamily(context.Document, new AddFamilyLoadOptions());
+                loaded = backupDoc.LoadFamily(context.Document, new AgentFamilyLoadOptions());
             }
             finally
             {
@@ -230,27 +230,5 @@ public sealed partial class AddFamilyParametersJobAction
         }
 
         return symbols;
-    }
-
-    private sealed class AddFamilyLoadOptions : IFamilyLoadOptions
-    {
-        public bool OnFamilyFound(
-            bool familyInUse,
-            out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = true;
-            return true;
-        }
-
-        public bool OnSharedFamilyFound(
-            RevitFamily sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = true;
-            return true;
-        }
     }
 }

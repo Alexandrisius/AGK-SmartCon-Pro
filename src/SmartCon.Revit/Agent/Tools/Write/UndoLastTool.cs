@@ -17,6 +17,7 @@ namespace SmartCon.Revit.Agent.Tools.Write;
 public sealed partial class UndoLastTool : AgentWriteToolBase
 {
     private readonly IJobStore? _jobs;
+    private ChangeSetDetails? _chainDetails;
 
     public UndoLastTool(
         IRevitContext revitContext,
@@ -29,10 +30,8 @@ public sealed partial class UndoLastTool : AgentWriteToolBase
     }
 
     /// <summary>
-    /// Test/undo_until seam: runs the revert of one change set inside the
-    /// CALLER-managed transaction (undo_until dry run simulates the whole chain
-    /// in a single rolling-back transaction, so each older set sees the state
-    /// the newer reverts would produce).
+    /// Тестовый шов для интеграционных тестов: запускает откат одного сэта внутри
+    /// управляемой вызывающим кодом транзакции.
     /// </summary>
     internal void ApplyForTests(
         Document doc,
@@ -87,7 +86,10 @@ public sealed partial class UndoLastTool : AgentWriteToolBase
                 return;
             }
 
-            details = AsyncBridge.RunSync(() => ChangeSets.GetAsync(parsedId, ct));
+            // Используем предзагруженные детали сэта при вызове из цепочки undo_until.
+            details = _chainDetails is not null && _chainDetails.Header.Id == parsedId
+                ? _chainDetails
+                : AsyncBridge.RunSync(() => ChangeSets.GetAsync(parsedId, ct));
             if (details is null)
             {
                 outcome.Success = false;
@@ -107,7 +109,7 @@ public sealed partial class UndoLastTool : AgentWriteToolBase
         }
         else
         {
-            details = AsyncBridge.RunSync(() => ChangeSets.GetLastAppliedAsync(documentId, ct));
+            details = _chainDetails ?? AsyncBridge.RunSync(() => ChangeSets.GetLastAppliedAsync(documentId, ct));
             if (details is null)
             {
                 // The last write may be a JOB, which is not a change set: one

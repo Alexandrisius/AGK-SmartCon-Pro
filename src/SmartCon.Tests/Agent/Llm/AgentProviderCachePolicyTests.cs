@@ -1,4 +1,5 @@
 using System.Text.Json;
+using SmartCon.Agent.Services;
 using SmartCon.Agent.Services.Llm;
 using SmartCon.Core.Models.Agent;
 using Xunit;
@@ -212,6 +213,78 @@ public sealed class AgentProviderCachePolicyTests
         var payload = LlmPayloadBuilder.Build(request, plan);
 
         Assert.Equal("caller-session", payload["session_id"]);
+    }
+
+    [Fact]
+    public void Payload_EphemeralContextStatusUsesUserRoleAndSkipsCacheBreakpoint()
+    {
+        // Проверяем H-05: <context_status> отправляется как user (без mid-stream system)
+        // и не перетягивает на себя скользящий маркер cache_control.
+        var request = new AgentChatRequest
+        {
+            Model = "anthropic/claude-opus-4.7",
+            Messages = new[]
+            {
+                AgentMessage.System("<static prompt>"),
+                AgentMessage.System("<session_context>\ndocument_id: doc\n</session_context>"),
+                AgentMessage.System("<turn_context>\n</turn_context>"),
+                AgentMessage.User("привет"),
+                AgentMessage.Assistant("готово"),
+                AgentContextStatus.BuildMessage(1, 0, 1200, 100000, compaction: null)
+            },
+            ConversationId = ConversationId
+        };
+        var plan = AgentProviderCachePolicy.Resolve(
+            "openrouter", request.Model, 0.2, ConversationId);
+
+        var payload = LlmPayloadBuilder.Build(request, plan);
+        var messages = (List<object>)payload["messages"]!;
+        var assistantMsg = (Dictionary<string, object?>)messages[^2];
+        var statusMsg = (Dictionary<string, object?>)messages[^1];
+
+        Assert.Equal("user", statusMsg["role"]);
+        Assert.IsType<string>(statusMsg["content"]);
+        Assert.IsType<List<object>>(assistantMsg["content"]);
+    }
+
+    [Fact]
+    public void Payload_MultimodalUserHistoryGetsMovingCacheBreakpointWithoutTouchingStatus()
+    {
+        var userWithImage = AgentMessage.User(
+            "посмотри",
+            new[]
+            {
+                new AgentAttachment
+                {
+                    FileName = "img.png",
+                    MimeType = "image/png",
+                    Base64Data = "AQID"
+                }
+            });
+        var request = new AgentChatRequest
+        {
+            Model = "anthropic/claude-opus-4.7",
+            Messages = new[]
+            {
+                AgentMessage.System("<static prompt>"),
+                AgentMessage.System("<session_context>\ndocument_id: doc\n</session_context>"),
+                AgentMessage.Assistant("жду изображение"),
+                userWithImage,
+                AgentContextStatus.BuildMessage(2, 0, 1200, 100000, compaction: null)
+            },
+            ConversationId = ConversationId
+        };
+        var plan = AgentProviderCachePolicy.Resolve(
+            "openrouter", request.Model, 0.2, ConversationId);
+
+        var payload = LlmPayloadBuilder.Build(request, plan);
+        var messages = (List<object>)payload["messages"]!;
+        var userMsg = (Dictionary<string, object?>)messages[^2];
+        var parts = Assert.IsType<List<object>>(userMsg["content"]);
+        var lastPart = Assert.IsType<Dictionary<string, object?>>(parts[^1]);
+
+        Assert.True(lastPart.ContainsKey("cache_control"));
+        Assert.IsType<string>(((Dictionary<string, object?>)messages[^1])["content"]);
     }
 
     private static AgentChatRequest Request(string model) =>

@@ -14,7 +14,7 @@ public sealed partial class AgentMainViewModel
         if (_dispatcher.CheckAccess())
             RefreshLocalization();
         else
-            _dispatcher.Invoke(RefreshLocalization);
+            FireAndForget(_dispatcher.InvokeAsync(RefreshLocalization), nameof(OnLanguageChanged));
     }
 
     private void RefreshLocalization()

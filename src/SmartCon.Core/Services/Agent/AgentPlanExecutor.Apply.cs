@@ -74,9 +74,25 @@ public sealed partial class AgentPlanExecutor
             }
 
             // Reference-carrying steps skip the L0 schema check (the reference is
-            // not the final value), so the resolved arguments are validated here.
+            // not the final value), so the resolved arguments are repaired and validated here.
             if (usesReferences)
             {
+                try
+                {
+                    using var parsedArgs = JsonDocument.Parse(
+                        string.IsNullOrWhiteSpace(argumentsJson) ? "{}" : argumentsJson);
+                    var repaired = AgentToolInputRepair.Repair(
+                        tool.Definition.InputSchemaJson,
+                        parsedArgs.RootElement,
+                        dropUnknownProperties: tool.Definition.Risk == AgentToolRisk.Read);
+                    if (repaired.Changed)
+                        argumentsJson = repaired.Arguments.GetRawText();
+                }
+                catch (JsonException)
+                {
+                    // Невалидный JSON отловит валидатор ниже.
+                }
+
                 var schemaErrors = AgentToolSchemaValidator.Validate(
                     tool.Definition.InputSchemaJson, argumentsJson);
                 if (schemaErrors.Count > 0)

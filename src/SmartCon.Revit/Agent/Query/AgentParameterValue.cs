@@ -121,10 +121,10 @@ internal static class AgentParameterValue
         {
             QueryOperator.Eq => NearlyEqual(actual, target),
             QueryOperator.Neq => !NearlyEqual(actual, target),
-            QueryOperator.Gt => actual > target,
-            QueryOperator.Gte => actual >= target,
-            QueryOperator.Lt => actual < target,
-            QueryOperator.Lte => actual <= target,
+            QueryOperator.Gt => actual > target && !NearlyEqual(actual, target),
+            QueryOperator.Gte => actual > target || NearlyEqual(actual, target),
+            QueryOperator.Lt => actual < target && !NearlyEqual(actual, target),
+            QueryOperator.Lte => actual < target || NearlyEqual(actual, target),
             _ => false
         };
     }
@@ -352,9 +352,11 @@ internal static class AgentParameterValue
         double value,
         string? unit)
     {
+        if (!AgentUnitParser.IsFinite(value))
+            throw new ArgumentException("Numeric filter value must be a finite number.");
+
         var requested = unit?.Trim();
-        if (string.Equals(requested, "raw", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(requested, "internal", StringComparison.OrdinalIgnoreCase))
+        if (AgentUnitParser.IsRawOrInternal(requested))
         {
             return value;
         }
@@ -367,8 +369,8 @@ internal static class AgentParameterValue
             if (!TryGetUnit(requested!, out var explicitUnit) || explicitUnit is null)
             {
                 throw new ArgumentException(
-                    "Unknown unit '" + requested + "'. Use mm, cm, m, ft, in, m2, m3 or raw " +
-                    "(raw = Revit internal units).");
+                    "Unknown unit '" + requested + "'. Use " + AgentUnitParser.SupportedUnitsHint +
+                    " (raw = Revit internal units).");
             }
 
             if (!measurable)
@@ -391,8 +393,17 @@ internal static class AgentParameterValue
         if (!measurable)
             return value;
 
-        var projectUnit = doc.GetUnits().GetFormatOptions(dataType).GetUnitTypeId();
-        return UnitUtils.ConvertToInternalUnits(value, projectUnit);
+        try
+        {
+            var projectUnit = doc.GetUnits().GetFormatOptions(dataType).GetUnitTypeId();
+            return UnitUtils.ConvertToInternalUnits(value, projectUnit);
+        }
+        catch (Exception ex)
+        {
+            throw new ArgumentException(
+                "Could not resolve project display units for parameter '" +
+                (parameter.Definition?.Name ?? "?") + "': " + ex.Message);
+        }
     }
 
     /// <summary>Display form of an internal value ("500 мм") for read-back.</summary>
@@ -427,66 +438,19 @@ internal static class AgentParameterValue
         }
     }
 
-    internal static bool TryGetUnit(string unit, out ForgeTypeId? unitTypeId)
-    {
-        switch (unit.Trim().ToLowerInvariant())
-        {
-            case "mm":
-            case "millimeter":
-            case "millimeters":
-                unitTypeId = UnitTypeId.Millimeters;
-                return true;
-            case "cm":
-            case "centimeter":
-            case "centimeters":
-                unitTypeId = UnitTypeId.Centimeters;
-                return true;
-            case "m":
-            case "meter":
-            case "meters":
-                unitTypeId = UnitTypeId.Meters;
-                return true;
-            case "ft":
-            case "foot":
-            case "feet":
-                unitTypeId = UnitTypeId.Feet;
-                return true;
-            case "in":
-            case "inch":
-            case "inches":
-                unitTypeId = UnitTypeId.Inches;
-                return true;
-            case "m2":
-            case "sqm":
-            case "squaremeter":
-            case "squaremeters":
-                unitTypeId = UnitTypeId.SquareMeters;
-                return true;
-            case "m3":
-            case "cubicmeter":
-            case "cubicmeters":
-                unitTypeId = UnitTypeId.CubicMeters;
-                return true;
-            default:
-                unitTypeId = null;
-                return false;
-        }
-    }
+    internal static bool TryGetUnit(string unit, out ForgeTypeId? unitTypeId) =>
+        AgentUnitParser.TryGetUnit(unit, out unitTypeId);
 
     private static bool TryGetNumber(JsonElement value, out double number)
     {
         if (value.ValueKind == JsonValueKind.Number)
         {
             number = value.GetDouble();
-            return true;
+            return AgentUnitParser.IsFinite(number);
         }
 
         if (value.ValueKind == JsonValueKind.String
-            && double.TryParse(
-                value.GetString(),
-                NumberStyles.Float,
-                CultureInfo.InvariantCulture,
-                out number))
+            && AgentUnitParser.TryParseFiniteDouble(value.GetString(), out number))
         {
             return true;
         }
@@ -496,5 +460,7 @@ internal static class AgentParameterValue
     }
 
     private static bool NearlyEqual(double left, double right) =>
-        Math.Abs(left - right) <= Math.Max(1e-9, Math.Abs(right) * 1e-6);
+        AgentUnitParser.IsFinite(left)
+        && AgentUnitParser.IsFinite(right)
+        && Math.Abs(left - right) <= Math.Max(1e-9, Math.Abs(right) * 1e-6);
 }

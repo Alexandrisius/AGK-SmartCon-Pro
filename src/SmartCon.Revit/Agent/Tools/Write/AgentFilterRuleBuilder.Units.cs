@@ -69,23 +69,31 @@ internal static partial class AgentFilterRuleBuilder
         internalValue = 0;
         error = null;
 
-        var rawUnit = string.Equals(unit?.Trim(), "raw", StringComparison.OrdinalIgnoreCase);
+        var rawUnit = AgentUnitParser.IsRawOrInternal(unit);
         var parsedNumber = 0.0;
         if (!rawUnit && !TryParseNumber(valueText, out parsedNumber))
         {
-            error = "Parameter is numeric; '" + valueText + "' is not a number.";
+            error = "Parameter is numeric; '" + valueText + "' is not a finite number.";
             return false;
         }
 
         if (rawUnit)
-            return TryParseNumber(valueText, out internalValue);
+        {
+            if (!TryParseNumber(valueText, out internalValue))
+            {
+                error = "Parameter is numeric; '" + valueText + "' is not a finite number.";
+                return false;
+            }
+
+            return true;
+        }
 
         ForgeTypeId? explicitUnit = null;
         if (!string.IsNullOrWhiteSpace(unit)
-            && (!AgentParameterValue.TryGetUnit(unit!, out explicitUnit) || explicitUnit is null))
+            && (!AgentUnitParser.TryGetUnit(unit!, out explicitUnit) || explicitUnit is null))
         {
-            error = "Unknown unit '" + unit + "'. Use mm, cm, m, ft, in, m2, m3 or raw " +
-                    "(raw = Revit internal units).";
+            error = "Unknown unit '" + unit + "'. Use " + AgentUnitParser.SupportedUnitsHint +
+                    " (raw = Revit internal units).";
             return false;
         }
 
@@ -135,9 +143,18 @@ internal static partial class AgentFilterRuleBuilder
         var number = parsedNumber;
         if (measurable)
         {
-            var projectUnit = doc.GetUnits().GetFormatOptions(dataType!).GetUnitTypeId();
-            internalValue = UnitUtils.ConvertToInternalUnits(number, projectUnit);
-            return true;
+            try
+            {
+                var projectUnit = doc.GetUnits().GetFormatOptions(dataType!).GetUnitTypeId();
+                internalValue = UnitUtils.ConvertToInternalUnits(number, projectUnit);
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = "Could not resolve project display units for parameter '" +
+                        ParameterLabel(parameterId, probe) + "': " + ex.Message;
+                return false;
+            }
         }
 
         internalValue = number;
@@ -148,7 +165,7 @@ internal static partial class AgentFilterRuleBuilder
         probe?.Name ?? parameterId.GetValue().ToString(CultureInfo.InvariantCulture);
 
     internal static bool TryParseNumber(string text, out double value) =>
-        double.TryParse(text.Replace(',', '.'), NumberStyles.Float, CultureInfo.InvariantCulture, out value);
+        AgentUnitParser.TryParseFiniteDouble(text, out value);
 
     /// <summary>
     /// Storage hinted by a spec when no Parameter object is available (project or

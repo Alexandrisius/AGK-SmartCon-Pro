@@ -1,5 +1,6 @@
 ﻿using Autodesk.Revit.DB;
 using SmartCon.Core.Models.Agent.Jobs;
+using SmartCon.Core.Services.Interfaces;
 using SmartCon.Core.Services.Interfaces.Agent;
 
 namespace SmartCon.Revit.Agent.Jobs;
@@ -12,11 +13,16 @@ public sealed class JobReportBuilder
 {
     private readonly IJobStore _store;
     private readonly IReadOnlyDictionary<string, IJobAction> _actions;
+    private readonly IRevitContext? _revitContext;
 
-    public JobReportBuilder(IJobStore store, IEnumerable<IJobAction> actions)
+    public JobReportBuilder(
+        IJobStore store,
+        IEnumerable<IJobAction> actions,
+        IRevitContext? revitContext = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         if (actions is null) throw new ArgumentNullException(nameof(actions));
+        _revitContext = revitContext;
 
         var map = new Dictionary<string, IJobAction>(StringComparer.OrdinalIgnoreCase);
         foreach (var action in actions)
@@ -83,11 +89,12 @@ public sealed class JobReportBuilder
         }
 
         var totals = JobTotals.FromItems(items);
-        var maxSeq = items.Count == 0 ? 0 : items[items.Count - 1].Seq;
-        var unsaved = maxSeq - job.LastSavedCursor;
         var isVolatile = job.Spec.Options.SavePolicy == JobSavePolicy.Never;
-        var saved = !isVolatile && unsaved <= 0 &&
-                    (job.LastSavedCursor > 0 || job.LastSavedAt is not null || totals.Done == 0);
+        // Считаем реально несохранённые применённые юниты по персистентному признаку IsSaved.
+        var unsaved = items.Count(item =>
+            (item.State is JobItemState.Done or JobItemState.Mismatch) && !item.IsSaved);
+        var saved = !isVolatile && unsaved == 0 &&
+                    (job.LastSavedCursor > 0 || job.LastSavedAt is not null || (totals.Done == 0 && totals.Mismatch == 0));
 
         var cancelled = job.CancelRequested;
         var interruptedUnits = cancelled
@@ -246,7 +253,8 @@ public sealed class JobReportBuilder
             DocumentId = job.Spec.DocumentId,
             JobId = job.JobId,
             DryRun = true,
-            SpecJson = job.Spec.SpecJson
+            SpecJson = job.Spec.SpecJson,
+            RevitContext = _revitContext
         };
 
         var updates = new List<JobItemUpdate>();

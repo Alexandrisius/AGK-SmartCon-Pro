@@ -3,6 +3,7 @@ using Xunit;
 using Microsoft.Data.Sqlite;
 using SmartCon.Agent.Services.Storage;
 using SmartCon.Core.Models.Agent;
+using SmartCon.Core.Services.Interfaces.Agent;
 
 namespace SmartCon.Tests.Agent.Storage;
 
@@ -208,6 +209,38 @@ public sealed class SqliteAgentConversationStoreTests
         Assert.True(reader.Read());
         Assert.Equal(1, reader.GetInt32(0));
         Assert.Equal("list_views", reader.GetString(1));
+    }
+
+    [Fact]
+    public async Task ToolState_RoundTripsFrozenToolsAndSentPackSkillsAcrossInstances()
+    {
+        using var fixture = new DatabaseFixture();
+        fixture.Database.Initialize();
+        var writerStore = new SqliteAgentConversationStore(fixture.Database);
+        var conversationId = await writerStore.CreateConversationAsync(
+            Header("doc", "Сессия с паками"), CancellationToken.None);
+
+        // До первого сохранения состояние отсутствует (null), а не пустой список.
+        Assert.Null(await writerStore.GetToolStateAsync(conversationId, CancellationToken.None));
+
+        await writerStore.SaveToolStateAsync(
+            conversationId,
+            new AgentSessionToolState
+            {
+                FrozenToolNames = new[] { "find_tools", "load_tool_pack", "set_view_template" },
+                SentPackSkills = new[] { "views", "sheets" }
+            },
+            CancellationToken.None);
+
+        // Новый экземпляр хранилища имитирует перезапуск Revit.
+        var readerStore = new SqliteAgentConversationStore(fixture.Database);
+        var restored = await readerStore.GetToolStateAsync(conversationId, CancellationToken.None);
+
+        Assert.NotNull(restored);
+        Assert.Equal(
+            new[] { "find_tools", "load_tool_pack", "set_view_template" },
+            restored!.FrozenToolNames);
+        Assert.Equal(new[] { "views", "sheets" }, restored.SentPackSkills);
     }
 
     private static AgentConversationHeader Header(string documentId, string title) => new()

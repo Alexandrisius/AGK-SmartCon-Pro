@@ -222,11 +222,11 @@ internal static partial class AgentParameterWriteHelper
                 if (!ok)
                 {
                     errorCode = "invalid_value";
-                    reason = double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out _)
+                    reason = AgentUnitParser.TryParseFiniteDouble(text, out _)
                         ? "Unit '" + unit + "' is not supported for parameter '" +
                           parameter.Definition?.Name +
-                          "'; use mm, cm, m, ft, m2, m3, or raw for a dimensionless parameter."
-                        : "'" + text + "' is not a valid number for parameter '" +
+                          "'; use " + AgentUnitParser.SupportedUnitsHint + "."
+                        : "'" + text + "' is not a valid finite number for parameter '" +
                           parameter.Definition?.Name + "'.";
                     return false;
                 }
@@ -466,7 +466,7 @@ internal static partial class AgentParameterWriteHelper
 
         if (!AgentParameterValue.TryGetUnit(requested, out var unitId) || unitId is null)
         {
-            error = "Unknown unit '" + requested + "'. Use mm, cm, m, ft, in, m2, m3 or raw.";
+            error = "Unknown unit '" + requested + "'. Use " + AgentUnitParser.SupportedUnitsHint + ".";
             return false;
         }
 
@@ -502,47 +502,16 @@ internal static partial class AgentParameterWriteHelper
 
     private static (double Value, bool Ok) ParseDouble(string text, string? unit)
     {
-        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+        if (!AgentUnitParser.TryParseFiniteDouble(text, out var number))
             return (0, false);
 
-        if (string.IsNullOrWhiteSpace(unit))
+        if (string.IsNullOrWhiteSpace(unit) || AgentUnitParser.IsRawOrInternal(unit))
             return (number, true);
 
-        switch (unit!.Trim().ToLowerInvariant())
-        {
-            case "mm":
-            case "millimeter":
-            case "millimeters":
-                return (UnitUtils.ConvertToInternalUnits(number, UnitTypeId.Millimeters), true);
+        if (!AgentUnitParser.TryGetUnit(unit, out var unitTypeId) || unitTypeId is null)
+            return (0, false);
 
-            case "cm":
-                return (UnitUtils.ConvertToInternalUnits(number, UnitTypeId.Centimeters), true);
-
-            case "m":
-                return (UnitUtils.ConvertToInternalUnits(number, UnitTypeId.Meters), true);
-
-            case "ft":
-            case "foot":
-            case "feet":
-            case "raw":
-            case "internal":
-                return (number, true);
-
-            case "in":
-            case "inch":
-            case "inches":
-                return (UnitUtils.ConvertToInternalUnits(number, UnitTypeId.Inches), true);
-
-            case "m2":
-            case "sqm":
-                return (UnitUtils.ConvertToInternalUnits(number, UnitTypeId.SquareMeters), true);
-
-            case "m3":
-                return (UnitUtils.ConvertToInternalUnits(number, UnitTypeId.CubicMeters), true);
-
-            default:
-                return (0, false);
-        }
+        return (UnitUtils.ConvertToInternalUnits(number, unitTypeId), true);
     }
 
     private static Parameter? FindByGuid(

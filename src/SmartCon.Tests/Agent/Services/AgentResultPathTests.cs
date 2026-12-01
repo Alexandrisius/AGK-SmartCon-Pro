@@ -55,4 +55,29 @@ public sealed class AgentResultPathTests
         Assert.Equal(102, (int)column[1]!);
         Assert.Null(column[2]);
     }
+
+    [Fact]
+    public void Resolve_OutOfBoundsNumericIndex_ReturnsError()
+    {
+        const string json = "{\"data\":{\"rows\":[{\"elementId\":11}]}}";
+
+        var resolved = AgentResultPath.Resolve(json, "data.rows.5", out var error);
+
+        Assert.Null(resolved);
+        Assert.NotNull(error);
+    }
+
+    [Fact]
+    public void Resolve_WildcardSegmentOverArray_ProjectsColumn()
+    {
+        const string json = "{\"data\":{\"rows\":[{\"id\":1},{\"id\":2}]}}";
+
+        var resolved = AgentResultPath.Resolve(json, "data.rows.*.id", out var error);
+
+        Assert.Null(error);
+        var array = Assert.IsType<JsonArray>(resolved);
+        Assert.Equal(2, array.Count);
+        Assert.Equal(1, (int)array[0]!);
+        Assert.Equal(2, (int)array[1]!);
+    }
 }

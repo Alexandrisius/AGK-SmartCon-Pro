@@ -213,4 +213,25 @@ public sealed class LlmResponseAccumulatorTests
         Assert.Equal("set_view_crop", response.Message.ToolCalls[1].Name);
         Assert.Equal("{\"viewId\":1}", response.Message.ToolCalls[1].ArgumentsJson);
     }
+
+    [Fact]
+    public void Append_EmptyReasoningContentFallsBackToThinkingAndMergesChunkedName()
+    {
+        var accumulator = new LlmResponseAccumulator();
+        var output = new List<LlmStreamEvent>();
+
+        accumulator.Append(
+            """{"choices":[{"delta":{"reasoning_content":"","thinking":"шаг 1","tool_calls":[{"index":0,"id":"c1","function":{"name":"list_","arguments":"{\"a"}}]}}]}""",
+            output);
+        accumulator.Append(
+            """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"views","arguments":"\":1}"}}]}}]}""",
+            output);
+
+        var response = accumulator.Build("openrouter", "test-model");
+
+        Assert.Equal("шаг 1", response.Message.ReasoningContent);
+        var call = Assert.Single(response.Message.ToolCalls);
+        Assert.Equal("list_views", call.Name);
+        Assert.Equal("{\"a\":1}", call.ArgumentsJson);
+    }
 }

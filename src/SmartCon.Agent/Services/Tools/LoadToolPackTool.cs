@@ -271,12 +271,17 @@ public sealed partial class LoadToolPackTool : IAgentTool
         // marked as sent here, so a later pack= request or the first write of a
         // pack tool still delivers it once.
         var skillsAvailable = new List<string>();
-        foreach (var name in skillDelivery.Available)
+        foreach (var name in skillDelivery.Available.Distinct(StringComparer.Ordinal))
         {
             if (_sessionContext.SentPackSkills.Contains(name))
-                skillAlreadySent.Add(name);
+            {
+                if (!skillAlreadySent.Contains(name, StringComparer.Ordinal))
+                    skillAlreadySent.Add(name);
+            }
             else
+            {
                 skillsAvailable.Add(name);
+            }
         }
 
         var result = new

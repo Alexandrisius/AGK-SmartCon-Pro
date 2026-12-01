@@ -30,9 +30,8 @@ public sealed class SqliteAgentToolResultBlobStore : IAgentToolResultBlobStore
         var now = DateTime.UtcNow;
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
-            using var transaction = connection.BeginTransaction();
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var prune = connection.CreateCommand())
             {
@@ -74,8 +73,7 @@ VALUES(@handle, @sessionId, @resultJson, @createdAt, @expiresAt);";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT result_json, created_at
@@ -95,10 +93,13 @@ WHERE tool_call_id = @handle
                 ToolCallId = toolCallId,
                 SessionId = sessionId,
                 ResultJson = reader.GetString(0),
-                CreatedAt = DateTime.Parse(
-                    reader.GetString(1),
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.RoundtripKind)
+                CreatedAt = DateTime.TryParse(
+                        reader.GetString(1),
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind,
+                        out var createdAt)
+                    ? createdAt
+                    : DateTime.UtcNow
             });
         }
     }

@@ -56,7 +56,11 @@ public static class AgentCoreRegistration
         services.AddSingleton<IAgentLlmClient>(sp =>
             new OpenAiCompatibleLlmClient(sp.GetRequiredService<AgentLlmSettings>()));
         services.AddSingleton(options.Database);
-        services.AddSingleton<IAgentConversationStore, SqliteAgentConversationStore>();
+        services.AddSingleton<SqliteAgentConversationStore>();
+        services.AddSingleton<IAgentConversationStore>(
+            sp => sp.GetRequiredService<SqliteAgentConversationStore>());
+        services.AddSingleton<IAgentSessionToolStateStore>(
+            sp => sp.GetRequiredService<SqliteAgentConversationStore>());
         services.AddSingleton<IAgentAuditLog, SqliteAgentAuditLog>();
         services.AddSingleton<IAgentChangeSetStore, SqliteAgentChangeSetStore>();
         services.AddSingleton<IAgentToolCallStore, SqliteAgentToolCallStore>();
@@ -95,11 +99,20 @@ public static class AgentCoreRegistration
 
         var decisionsSettings = AgentDecisionsSettings.Load();
         services.AddSingleton(decisionsSettings);
-        services.AddSingleton<DecisionCostTracker>();
+        // Сохраняем накопленную стоимость decision-запросов рядом с конфигурацией и БД агента.
+        var decisionCostPath = System.IO.Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+            "AGK",
+            "SmartCon",
+            "Agent",
+            "decision-cost.json");
+        services.AddSingleton(_ => new DecisionCostTracker(decisionCostPath));
         services.AddSingleton<IAgentDecisionClient>(sp =>
             new HttpDecisionClient(
                 sp.GetRequiredService<AgentDecisionsSettings>(),
-                costTracker: sp.GetRequiredService<DecisionCostTracker>()));
+                costTracker: sp.GetRequiredService<DecisionCostTracker>(),
+                usageStore: sp.GetRequiredService<IAgentUsageStore>(),
+                sessionContext: sp.GetRequiredService<AgentSessionContext>()));
         // One ranker for the whole graph, carrying the per-model question
         // budget (S.49, #534) into classify_types and semantic matching.
         services.AddSingleton(sp => new AgentSemanticRanker(
@@ -111,11 +124,11 @@ public static class AgentCoreRegistration
         });
         services.AddSingleton(sp =>
         {
-            // Always wrapped: the decision router falls back to BM25 when the
-            // decision layer is disabled at startup, and picks the model chosen in
-            // the settings UI immediately (no restart).
+            // Оболочка роутера учитывает флаг UseRouter и мгновенно переключается при изменении настроек.
             return new DecisionsToolRouter(
-                new RuleToolRouter(), sp.GetRequiredService<IAgentDecisionClient>());
+                new RuleToolRouter(),
+                sp.GetRequiredService<IAgentDecisionClient>(),
+                sp.GetRequiredService<AgentDecisionsSettings>());
         });
         services.AddSingleton<IToolRouter>(sp => sp.GetRequiredService<DecisionsToolRouter>());
 
@@ -125,7 +138,8 @@ public static class AgentCoreRegistration
             sp.GetRequiredService<LoadToolPackTool>()));
         services.AddSingleton<IAgentTool>(sp => new SemanticMatchTool(
             sp.GetRequiredService<IAgentDecisionClient>(),
-            sp.GetRequiredService<AgentDecisionsSettings>()));
+            sp.GetRequiredService<AgentDecisionsSettings>(),
+            sp.GetRequiredService<AgentSemanticRanker>()));
         services.AddSingleton<IAgentTool, ReadClassifierTool>();
         services.AddSingleton<IToolExecutor, AgentToolExecutor>();
         services.AddSingleton<AgentPromptBuilder>();

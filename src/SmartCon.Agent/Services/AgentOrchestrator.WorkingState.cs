@@ -79,8 +79,9 @@ public sealed partial class AgentOrchestrator
             return;
         }
 
-        var documentMarker = "document_id: " +
-                             AgentTextSanitizer.Sanitize(projectContext.DocumentId);
+        var expectedLine = string.IsNullOrWhiteSpace(projectContext.DocumentId)
+            ? "document: none"
+            : "document_id: " + AgentTextSanitizer.Sanitize(projectContext.DocumentId);
         var history = await _conversationStore
             .GetMessagesAsync(conversationId, ct)
             .ConfigureAwait(false);
@@ -88,14 +89,7 @@ public sealed partial class AgentOrchestrator
             message.Role == AgentRole.System
             && (message.Content ?? string.Empty).StartsWith(
                 AgentSystemPrompt.SessionContextHeader, StringComparison.Ordinal));
-        var matchesDocument = lastSessionContext is not null
-#if NETFRAMEWORK
-            && (lastSessionContext.Content ?? string.Empty)
-                .IndexOf(documentMarker, StringComparison.Ordinal) >= 0;
-#else
-            && (lastSessionContext.Content ?? string.Empty)
-                .Contains(documentMarker, StringComparison.Ordinal);
-#endif
+        var matchesDocument = HasExactSessionContextLine(lastSessionContext?.Content, expectedLine);
 
         if (!matchesDocument)
         {
@@ -113,5 +107,24 @@ public sealed partial class AgentOrchestrator
         _sessionContext.SessionContextConversationId = conversationId;
         _sessionContext.SessionContextDocumentId = projectContext.DocumentId;
         _sessionContext.SessionContextWritten = true;
+    }
+
+    /// <summary>
+    /// Проверяет точное построчное совпадение строки в &lt;session_context&gt;,
+    /// чтобы префикс одного document_id не срабатывал ложно на другой и корректно
+    /// распознавалось состояние без открытого документа (document: none).
+    /// </summary>
+    private static bool HasExactSessionContextLine(string? content, string expectedLine)
+    {
+        if (string.IsNullOrEmpty(content))
+            return false;
+
+        foreach (var rawLine in content!.Split('\n'))
+        {
+            if (string.Equals(rawLine.TrimEnd('\r'), expectedLine, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
     }
 }

@@ -58,13 +58,47 @@ public sealed class RollbackJobTool : IAgentTool
         }
 
         var dryRun = AgentJson.GetBool(args, "dryRun", true);
+        if (!dryRun && !context.WriteApproved)
+        {
+            return ToolResult.Fail(
+                "confirmation_required",
+                "Rollback requires explicit user confirmation. Call rollback_job with " +
+                "dryRun=true first, then repeat with dryRun=false.");
+        }
 
         JobRollbackResult result;
         try
         {
             result = await context.Revit.RaiseAsync(
-                _ => _recovery.Rollback(_revitContext.GetDocument(), jobId.Value, dryRun),
+                _ =>
+                {
+                    var document = _revitContext.TryGetDocument();
+                    if (document is null)
+                        throw new InvalidOperationException("No Revit project document is open.");
+
+                    if (!string.IsNullOrEmpty(context.DocumentId)
+                        && !string.Equals(
+                            AgentDocumentIdentity.GetDocumentId(document),
+                            context.DocumentId,
+                            StringComparison.Ordinal))
+                    {
+                        return new JobRollbackResult
+                        {
+                            JobId = jobId.Value,
+                            DryRun = dryRun,
+                            ErrorCode = "document_changed",
+                            ErrorDetail = "The active Revit document changed since this turn started; " +
+                                          "switch back to the original document before rolling back."
+                        };
+                    }
+
+                    return _recovery.Rollback(document, jobId.Value, dryRun);
+                },
                 ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {

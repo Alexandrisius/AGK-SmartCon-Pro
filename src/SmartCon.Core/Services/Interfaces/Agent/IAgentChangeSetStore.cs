@@ -11,15 +11,17 @@ public interface IAgentChangeSetStore
     Task MarkAppliedAsync(Guid changeSetId, DateTime appliedAt, CancellationToken ct);
 
     /// <summary>
-    /// Headers of the document's change sets in reverse-chronological order
-    /// (newest first). Implementations cap <paramref name="limit"/>; pass
-    /// <paramref name="offset"/> to read the next page.
+    /// Заголовки сэтов изменений документа в обратном хронологическом порядке
+    /// (сначала новые). Реализации ограничивают <paramref name="limit"/>; передайте
+    /// <paramref name="offset"/> для следующей страницы и <paramref name="appliedOnly"/>
+    /// для выборки только применённых (неоткатанных) сэтов.
     /// </summary>
     Task<IReadOnlyList<ChangeSetHeader>> ListAsync(
         string documentId,
         int limit,
         int offset,
-        CancellationToken ct);
+        CancellationToken ct,
+        bool appliedOnly = false);
 
     Task<ChangeSetDetails?> GetAsync(Guid changeSetId, CancellationToken ct);
 

@@ -212,28 +212,32 @@ public sealed partial class ClassifyTypesTool : IAgentTool
             };
         }
 
-        var warnings = new List<string>
+        var warnings = new List<string>();
+        if (failedNames.Count > 0)
         {
-            "The decision layer failed for " + failedNames.Count + " of " + groups.Count +
-            " families (auto-split into " + chunks.Count + " chunks by the question budget of " +
-            budget + "; estimated " + estimated + " questions): " +
-            string.Join(", ", failedNames.Take(10)) + (failedNames.Count > 10 ? " …" : string.Empty) +
-            ". [Action: re-run classify_types narrowed to these families or pick their codes manually]"
-        };
+            warnings.Add(
+                "The decision layer failed for " + failedNames.Count + " of " + groups.Count +
+                " families (auto-split into " + chunks.Count + " chunks by the question budget of " +
+                budget + "; estimated " + estimated + " questions): " +
+                string.Join(", ", failedNames.Take(10)) + (failedNames.Count > 10 ? " …" : string.Empty) +
+                ". [Action: re-run classify_types narrowed to these families or pick their codes manually]");
+        }
         if (oversizedWarning is not null)
             warnings.Add(oversizedWarning);
+
+        var anyIncomplete = failedNames.Count > 0 || succeeded.Any(chunk => chunk.Incomplete);
         return new ClassifyMatchResult
         {
             Types = succeeded.SelectMany(chunk => chunk.Types).ToArray(),
             Assignments = succeeded.SelectMany(chunk => chunk.Assignments).ToArray(),
             SetParameterBatches = succeeded.SelectMany(chunk => chunk.SetParameterBatches).ToArray(),
-            Incomplete = true,
+            Incomplete = anyIncomplete,
             NotProcessed = succeeded.SelectMany(chunk => chunk.NotProcessed)
                 .Concat(failedNames)
                 .ToArray(),
             Warnings = warnings.Concat(succeeded.SelectMany(chunk => chunk.Warnings)).ToArray(),
             DecisionUsed = succeeded.Any(chunk => chunk.DecisionUsed),
-            DecisionCalls = succeeded.Sum(chunk => chunk.DecisionCalls),
+            DecisionCalls = succeeded.Sum(chunk => chunk.DecisionCalls) + failedCalls,
             FamiliesProcessed = succeeded.Sum(chunk => chunk.FamiliesProcessed),
             AlreadySetItems = succeeded.SelectMany(chunk => chunk.AlreadySetItems).Take(50).ToArray()
         };

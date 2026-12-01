@@ -27,6 +27,7 @@ public sealed partial class AgentOrchestrator
     private readonly IAgentToolResultBlobStore? _toolResultBlobStore;
     private readonly IAgentContextCompactor? _contextCompactor;
     private readonly IAgentCompactionStore? _compactionStore;
+    private readonly IAgentSessionToolStateStore? _sessionToolStateStore;
 
     /// <summary>
     /// Paging-storm guard per conversation (S.45): unlike the per-turn loop
@@ -50,7 +51,8 @@ public sealed partial class AgentOrchestrator
         IAgentWorkingStateStore? workingStateStore = null,
         IAgentToolResultBlobStore? toolResultBlobStore = null,
         IAgentContextCompactor? contextCompactor = null,
-        IAgentCompactionStore? compactionStore = null)
+        IAgentCompactionStore? compactionStore = null,
+        IAgentSessionToolStateStore? sessionToolStateStore = null)
     {
         _llm = llm ?? throw new ArgumentNullException(nameof(llm));
         _toolExecutor = toolExecutor ?? throw new ArgumentNullException(nameof(toolExecutor));
@@ -68,6 +70,8 @@ public sealed partial class AgentOrchestrator
         _toolResultBlobStore = toolResultBlobStore;
         _contextCompactor = contextCompactor;
         _compactionStore = compactionStore;
+        _sessionToolStateStore = sessionToolStateStore
+            ?? (conversationStore as IAgentSessionToolStateStore);
     }
 
     public async Task<AgentTurnResult> RunTurnAsync(
@@ -77,11 +81,6 @@ public sealed partial class AgentOrchestrator
         IProgress<AgentProgress>? progress,
         CancellationToken ct)
     {
-        using var _scope = SmartConLogger.BeginScope("Agent",
-            ("Method", nameof(RunTurnAsync)),
-            ("Session", conversationId.ToString("N")),
-            ("Provider", _llm.ProviderName));
-
         var turnStartedAt = Stopwatch.GetTimestamp();
         var usage = AgentUsage.Empty;
         var estimatedPromptTokens = 0;
@@ -89,6 +88,7 @@ public sealed partial class AgentOrchestrator
         var lastContextLimit = 0;
         string? lastRequestId = null;
         WorkingState? workingState = null;
+        string? persistedToolStateSignature = null;
 
         try
         {
@@ -117,6 +117,11 @@ public sealed partial class AgentOrchestrator
                 // tool set into a different chat.
                 _sessionContext.ResetToolSet();
             }
+
+            if (conversationChanged || !_sessionContext.ToolSetFrozen)
+                await RestoreSessionToolStateAsync(conversationId, ct).ConfigureAwait(false);
+
+            persistedToolStateSignature = BuildSessionToolStateSignature();
 
             var userMessage = AgentMessage.User(userText, attachments);
 
@@ -187,6 +192,9 @@ public sealed partial class AgentOrchestrator
             var staticHash = AgentPromptHash.ComputeStatic(systemMessage.Content ?? string.Empty);
             var definitions = ResolveToolDefinitions(userText, ct);
             SetActiveToolNames(definitions);
+            persistedToolStateSignature = await PersistSessionToolStateIfChangedAsync(
+                    conversationId, persistedToolStateSignature, CancellationToken.None)
+                .ConfigureAwait(false);
             var toolSetHash = AgentPromptHash.ComputeToolSet(definitions);
 
             var lastActualPromptTokens = 0;
@@ -250,6 +258,9 @@ public sealed partial class AgentOrchestrator
                 {
                     var previousHash = toolSetHash;
                     definitions = ApplyPendingToolSet();
+                    persistedToolStateSignature = await PersistSessionToolStateIfChangedAsync(
+                            conversationId, persistedToolStateSignature, CancellationToken.None)
+                        .ConfigureAwait(false);
                     toolSetHash = AgentPromptHash.ComputeToolSet(definitions);
                     SmartConLogger.Info(
                         "Agent tool set changed: " + definitions.Count + " tools, " +
@@ -271,15 +282,13 @@ public sealed partial class AgentOrchestrator
                     if (compaction.Record is not null)
                         lastCompactionId = compaction.Record.Id;
 
-                    // The results the model saw before the compaction are gone
-                    // from its side: to the storm tracker they are no longer
-                    // "already in the conversation".
+                    // Результаты до компакции уже сжаты/удалены из контекста —
+                    // сбрасываем локальный трекер шторма и внутриходовый кэш дублей.
                     storms.ForgetResults();
+                    resultCache.Clear();
 
-                    // The provider-reported prompt_tokens describes the prompt
-                    // before this compaction. Keeping it as the floor for the
-                    // shrunken prompt would make every following round look
-                    // larger than it is.
+                    // Сообщённый провайдером prompt_tokens описывает промпт до
+                    // компакции и больше не задаёт нижнюю границу для сжатого списка.
                     lastActualPromptTokens = 0;
                     lastRequestedWorkingCount = 0;
                 }
@@ -324,8 +333,9 @@ public sealed partial class AgentOrchestrator
                 lastCompaction = null;
 
                 var requestedWorkingCount = working.Count;
+                // Системное сообщение уже лежит в messages[0], повторно не суммируем.
                 var estimatedPrompt = AgentTokenEstimator.EstimateRequest(
-                    systemMessage.Content, messages, definitions);
+                    null, messages, definitions);
                 var calibrated = _sessionContext.TokenCalibration.Apply(estimatedPrompt);
                 estimatedPromptTokens += estimatedPrompt;
                 SmartConLogger.Debug(
@@ -339,20 +349,57 @@ public sealed partial class AgentOrchestrator
                         ? LanguageManager.GetString("Agent_Status_Thinking") ?? "Thinking…"
                         : LanguageManager.GetString("Agent_Status_Continuing") ?? "Continuing…"));
 
-                var roundResult = await RequestRoundCompletionAsync(
-                    messages,
-                    definitions,
-                    conversationId,
-                    round,
-                    elapsedMinutes,
-                    contextTokens,
-                    contextLimit,
-                    roundCompaction,
-                    estimatedPrompt,
-                    staticHash,
-                    toolSetHash,
-                    progress,
-                    ct).ConfigureAwait(false);
+                RoundCompletion roundResult;
+                try
+                {
+                    roundResult = await RequestRoundCompletionAsync(
+                        messages,
+                        definitions,
+                        conversationId,
+                        round,
+                        elapsedMinutes,
+                        contextTokens,
+                        contextLimit,
+                        roundCompaction,
+                        estimatedPrompt,
+                        staticHash,
+                        toolSetHash,
+                        progress,
+                        ct).ConfigureAwait(false);
+                }
+                catch (AgentLlmException ex) when (ex.IsContextLengthExceeded)
+                {
+                    var emergency = await RunEmergencyOverflowCompactionAsync(
+                            working, workingState, conversationId, baseRowId, reserveTokens,
+                            rawHistory, allowCheckpoint, contextTokens, estimatedPrompt, round,
+                            estimator, rawEstimator, ct)
+                        .ConfigureAwait(false);
+                    if (!emergency.Changed)
+                        throw;
+
+                    working = emergency.Messages;
+                    UnmarkSkillPacksOutsideProjection(emergency);
+                    storms.ForgetResults();
+                    resultCache.Clear();
+                    lastActualPromptTokens = 0;
+                    lastRequestedWorkingCount = 0;
+                    if (emergency.CoveredToRowId > baseRowId)
+                        baseRowId = emergency.CoveredToRowId;
+                    if (emergency.Fallback && !emergency.Summarized && emergency.DroppedCount > 0)
+                        allowCheckpoint = false;
+
+                    contextTokens = rawEstimator(working);
+                    lastContextTokens = contextTokens;
+                    messages = new List<AgentMessage>(working.Count + 1) { systemMessage };
+                    messages.AddRange(working);
+                    messages.Add(AgentContextStatus.BuildMessage(round, elapsedMinutes, contextTokens, contextLimit, emergency));
+                    progress?.Report(AgentProgress.ContextUsage(contextTokens, contextLimit, emergency));
+                    estimatedPrompt = AgentTokenEstimator.EstimateRequest(null, messages, definitions);
+
+                    roundResult = await RequestRoundCompletionAsync(
+                        messages, definitions, conversationId, round, elapsedMinutes, contextTokens,
+                        contextLimit, emergency, estimatedPrompt, staticHash, toolSetHash, progress, ct).ConfigureAwait(false);
+                }
 
                 var completion = roundResult.Completion;
                 usage = Add(usage, roundResult.Usage);
@@ -442,31 +489,15 @@ public sealed partial class AgentOrchestrator
                         }
                         else
                         {
-                            var paging = pagination.BeforeCall(toolCall.Name, argumentsJson);
-                            if (paging.Action == PaginationGuardAction.Block)
-                            {
-                                SmartConLogger.Info(
-                                    "Agent pagination guard blocked the tool call: tool=" +
-                                    toolCall.Name + ", sameObjectReads=" + paging.Calls);
-                                result = ToolResult.Fail(
-                                    "pagination_loop",
-                                    paging.Hint!,
-                                    data: JsonSerializer.SerializeToElement(new
-                                    {
-                                        sameObjectReads = paging.Calls
-                                    }));
-                            }
-                            else if (TryServeCachedResult(
-                                         resultCache, toolCall, argumentsJson,
-                                         out var cached))
+                            // Кэш идентичных повторов проверяем ДО PaginationGuard, чтобы дубли
+                            // не накручивали счётчик пагинации и корректно блокировались кэшем.
+                            if (TryServeCachedResult(
+                                    resultCache, toolCall, argumentsJson,
+                                    out var cached))
                             {
                                 cached.Served++;
                                 if (cached.Served >= 2)
                                 {
-                                    // Warnings did not break the observed loops
-                                    // (S.45): the third identical read is refused
-                                    // with an error, so the model must change
-                                    // what it does.
                                     SmartConLogger.Info(
                                         "Agent duplicate-call guard blocked the tool call: tool=" +
                                         toolCall.Name + ", repeats=" + (cached.Served + 1));
@@ -481,9 +512,6 @@ public sealed partial class AgentOrchestrator
                                 }
                                 else
                                 {
-                                    // The first identical repeat is served from the
-                                    // cache: no second Revit execution, no second
-                                    // copy of the payload (S.45).
                                     reuseHandle = string.IsNullOrEmpty(cached.Handle)
                                         ? null
                                         : cached.Handle;
@@ -498,11 +526,28 @@ public sealed partial class AgentOrchestrator
                             }
                             else
                             {
-                                result = await ExecuteObservedToolAsync(
-                                        loopGuard, storms, toolCall, argumentsJson, exempt, round, ct)
-                                    .ConfigureAwait(false);
-                                if (paging.Action == PaginationGuardAction.Warn && result.Success)
-                                    result = result.WithWarnings(new[] { paging.Hint! });
+                                var paging = pagination.BeforeCall(toolCall.Name, argumentsJson);
+                                if (paging.Action == PaginationGuardAction.Block)
+                                {
+                                    SmartConLogger.Info(
+                                        "Agent pagination guard blocked the tool call: tool=" +
+                                        toolCall.Name + ", sameObjectReads=" + paging.Calls);
+                                    result = ToolResult.Fail(
+                                        "pagination_loop",
+                                        paging.Hint!,
+                                        data: JsonSerializer.SerializeToElement(new
+                                        {
+                                            sameObjectReads = paging.Calls
+                                        }));
+                                }
+                                else
+                                {
+                                    result = await ExecuteObservedToolAsync(
+                                            loopGuard, storms, toolCall, argumentsJson, exempt, round, ct)
+                                        .ConfigureAwait(false);
+                                    if (paging.Action == PaginationGuardAction.Warn && result.Success)
+                                        result = result.WithWarnings(new[] { paging.Hint! });
+                                }
                             }
                         }
                     }
@@ -536,6 +581,9 @@ public sealed partial class AgentOrchestrator
                         .AppendMessageAsync(conversationId, toolMessage, CancellationToken.None)
                         .ConfigureAwait(false);
                     MarkPackSkillsSent(result);
+                    persistedToolStateSignature = await PersistSessionToolStateIfChangedAsync(
+                            conversationId, persistedToolStateSignature, CancellationToken.None)
+                        .ConfigureAwait(false);
 
                     await WriteAuditAsync(toolCall, result, projectContext, durationMs, CancellationToken.None)
                         .ConfigureAwait(false);
@@ -555,9 +603,6 @@ public sealed partial class AgentOrchestrator
                         Text = result.Message,
                         Details = AgentToolResultFormatter.Pretty(serializedResult)
                     });
-
-                    if (loopAborted)
-                        break;
                 }
 
                 if (loopAborted)
@@ -609,6 +654,9 @@ public sealed partial class AgentOrchestrator
         }
         finally
         {
+            await PersistSessionToolStateIfChangedAsync(
+                    conversationId, persistedToolStateSignature, CancellationToken.None)
+                .ConfigureAwait(false);
             if (workingState is not null && _workingStateStore is not null)
             {
                 await SaveWorkingStateAsync(conversationId, workingState).ConfigureAwait(false);

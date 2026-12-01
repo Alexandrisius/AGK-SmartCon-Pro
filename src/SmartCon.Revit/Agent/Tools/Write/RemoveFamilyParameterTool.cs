@@ -31,7 +31,7 @@ public sealed class RemoveFamilyParameterTool : AgentFamilyWriteToolBase
             "and listed in the answer. Not reversible by undo_last (undoSupported=false): the " +
             "pre-edit backup .rfa is returned in backupPath for a manual restore. Dry run by " +
             "default.",
-        Risk = AgentToolRisk.Write,
+        Risk = AgentToolRisk.Destructive,
         SupportsDryRun = true,
         SupportsBulk = false,
         InputSchemaJson = @"{""type"":""object"",""properties"":{""familyId"":{""type"":""integer""},""familyUniqueId"":{""type"":""string""},""familyName"":{""type"":""string""},""parameter"":{""type"":""string""},""scope"":{""type"":""string"",""enum"":[""instance"",""type""]},""guid"":{""type"":""string""},""dryRun"":{""type"":""boolean"",""default"":true}},""required"":[""parameter""],""additionalProperties"":false}"

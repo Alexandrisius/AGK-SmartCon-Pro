@@ -50,28 +50,42 @@ internal static class AgentResultPath
             }
             else if (node is JsonArray array)
             {
-                if (!TryParseIndex(segment, array.Count, out var index))
+                if (segment == "*")
                 {
-                    // Column projection: a property name applied to an array maps
-                    // over the elements - data.rows.typeId yields the typeId of
-                    // every row - so a $result argument produces a ready array of
-                    // scalars instead of being limited to one cell (S.47, #532).
-                    // The clone matters: the cells still sit inside the parsed
-                    // document and cannot join another tree.
-                    var mapped = new JsonArray();
-                    foreach (var item in array)
-                    {
-                        if (item is JsonObject row && row.TryGetPropertyValue(segment, out var cell))
-                            mapped.Add(Clone(cell));
-                        else
-                            mapped.Add(null);
-                    }
-
-                    node = mapped;
+                    // Wildcard сохраняет массив; следующий сегмент спроецирует поле по элементам.
                     continue;
                 }
 
-                node = array[index];
+                if (int.TryParse(
+                        segment, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                {
+                    if (!TryParseIndex(segment, array.Count, out var index))
+                    {
+                        error = "Array index '" + segment + "' is out of range (count " +
+                                array.Count + ").";
+                        return null;
+                    }
+
+                    node = array[index];
+                    continue;
+                }
+
+                // Column projection: a property name applied to an array maps
+                // over the elements - data.rows.typeId yields the typeId of
+                // every row - so a $result argument produces a ready array of
+                // scalars instead of being limited to one cell (S.47, #532).
+                // The clone matters: the cells still sit inside the parsed
+                // document and cannot join another tree.
+                var mapped = new JsonArray();
+                foreach (var item in array)
+                {
+                    if (item is JsonObject row && row.TryGetPropertyValue(segment, out var cell))
+                        mapped.Add(Clone(cell));
+                    else
+                        mapped.Add(null);
+                }
+
+                node = mapped;
             }
             else
             {

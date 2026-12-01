@@ -5,19 +5,18 @@ namespace SmartCon.Agent.Services.Tools;
 
 public sealed partial class AgentToolExecutor
 {
+    /// <summary>Массивы целевых идентификаторов и имён, встречающиеся в инструментах изменения и удаления.</summary>
+    private static readonly string[] TargetArrayNames =
+    {
+        "items", "targetViewIds", "viewIds", "sheetIds", "elementIds",
+        "scheduleIds", "typeIds", "filterIds", "familyIds", "familyNames",
+        "levelIds", "viewportIds", "names", "confirmNames"
+    };
+
     private static int CountItems(JsonElement args)
     {
         if (args.ValueKind != JsonValueKind.Object)
             return 0;
-
-        if (args.TryGetProperty("items", out var items) && items.ValueKind == JsonValueKind.Array)
-            return items.GetArrayLength();
-
-        if (args.TryGetProperty("targetViewIds", out var targets)
-            && targets.ValueKind == JsonValueKind.Array)
-        {
-            return targets.GetArrayLength();
-        }
 
         if (args.TryGetProperty("mapping", out var mapping) && mapping.ValueKind == JsonValueKind.Array)
         {
@@ -31,6 +30,12 @@ public sealed partial class AgentToolExecutor
             }
 
             return count;
+        }
+
+        foreach (var arrayName in TargetArrayNames)
+        {
+            if (args.TryGetProperty(arrayName, out var array) && array.ValueKind == JsonValueKind.Array)
+                return array.GetArrayLength();
         }
 
         return 0;

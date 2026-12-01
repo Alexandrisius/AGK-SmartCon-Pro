@@ -118,6 +118,50 @@ public sealed class AgentToolExecutorGateTests
         Assert.Equal("unknown_tool", result.ErrorCode);
     }
 
+    [Fact]
+    public async Task DestructiveDeleteTool_CountsViewIdsAndMarksIrreversible()
+    {
+        var confirmation = new RecordingConfirmation(AgentConfirmationResult.Approved);
+        var tool = new RecordingTool(
+            AgentToolRisk.Destructive,
+            supportsDryRun: true,
+            name: "delete_views",
+            schema: """{"type":"object","properties":{"viewIds":{"type":"array","items":{"type":"integer"}},"dryRun":{"type":"boolean"}},"additionalProperties":false}""");
+        var executor = CreateExecutor(tool, confirmation);
+
+        var result = await executor.ExecuteAsync(
+            "delete_views",
+            Args("""{"viewIds":[10,20,30],"dryRun":false}"""),
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Single(confirmation.Requests);
+        Assert.Equal(3, confirmation.Requests[0].AffectedCount);
+        Assert.False(confirmation.Requests[0].Reversible);
+        Assert.Contains("destructive operation", confirmation.Requests[0].Risks);
+    }
+
+    [Fact]
+    public async Task WriteTool_UnknownFilterProperty_FailsValidationInsteadOfDropping()
+    {
+        var confirmation = new RecordingConfirmation(AgentConfirmationResult.Approved);
+        var tool = new RecordingTool(
+            AgentToolRisk.Destructive,
+            supportsDryRun: true,
+            name: "purge_families",
+            schema: """{"type":"object","properties":{"familyNames":{"type":"array","items":{"type":"string"}},"dryRun":{"type":"boolean"}},"additionalProperties":false}""");
+        var executor = CreateExecutor(tool, confirmation);
+
+        var result = await executor.ExecuteAsync(
+            "purge_families",
+            Args("""{"familyName":"OnlyThis"}"""),
+            CancellationToken.None);
+
+        Assert.False(result.Success);
+        Assert.Equal("invalid_arguments", result.ErrorCode);
+        Assert.False(tool.Executed);
+    }
+
     private static AgentToolExecutor CreateExecutor(IAgentTool tool, IAgentConfirmationService service)
     {
         var registry = new AgentToolRegistry(new[] { tool });
@@ -180,15 +224,19 @@ public sealed class AgentToolExecutorGateTests
 
     private sealed class RecordingTool : IAgentTool
     {
-        public RecordingTool(AgentToolRisk risk, bool supportsDryRun)
+        public RecordingTool(
+            AgentToolRisk risk,
+            bool supportsDryRun,
+            string name = "recording",
+            string schema = "{}")
         {
             Definition = new AgentToolDefinition
             {
-                Name = "recording",
-                Description = "test tool",
+                Name = name,
+                Description = name + " test tool",
                 Risk = risk,
                 SupportsDryRun = supportsDryRun,
-                InputSchemaJson = "{}"
+                InputSchemaJson = schema
             };
         }
 

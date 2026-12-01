@@ -370,7 +370,7 @@ public sealed partial class MapFamilyParametersJobAction
 
                 if (restored > 0)
                 {
-                    var loaded = familyDoc.LoadFamily(context.Document, new FamilyMapLoadOptions());
+                    var loaded = familyDoc.LoadFamily(context.Document, new AgentFamilyLoadOptions());
                     if (loaded is null)
                     {
                         problems.Add("Revit did not load the reverted family back into the project");
@@ -557,7 +557,7 @@ public sealed partial class MapFamilyParametersJobAction
                 AgentFamilyReloadPoke.TryPokeLocal(
                     backupDoc,
                     plan.FamilyName ?? backupFamilyName ?? "family");
-                loaded = backupDoc.LoadFamily(context.Document, new FamilyMapLoadOptions());
+                loaded = backupDoc.LoadFamily(context.Document, new AgentFamilyLoadOptions());
             }
             finally
             {
@@ -643,24 +643,4 @@ public sealed partial class MapFamilyParametersJobAction
 
     private static bool HasBackup(FamilyMapUndoPlan plan) =>
         !string.IsNullOrWhiteSpace(plan.BackupPath) && File.Exists(plan.BackupPath);
-
-    private sealed class FamilyMapLoadOptions : IFamilyLoadOptions
-    {
-        public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = true;
-            return true;
-        }
-
-        public bool OnSharedFamilyFound(
-            RevitFamily sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = true;
-            return true;
-        }
-    }
 }

@@ -26,8 +26,9 @@ public sealed partial class UndoLastTool
 
         if (element is null)
         {
-            return key == "sheet_created"
-                ? (false, null, "The sheet no longer exists — already removed.")
+            // Если созданный лист или видовой экран уже удалён ранее, считаем откат этого элемента выполненным.
+            return key is "sheet_created" or "viewport_created"
+                ? (false, null, "The element no longer exists — already removed.")
                 : (false, "element_not_found", "The element no longer exists in the document.");
         }
 
@@ -256,17 +257,24 @@ public sealed partial class UndoLastTool
         if (pending.Count == 0)
             return;
 
-        var entries = pending
-            .Select(pair => new AgentRenamePlanner.Entry
+        // Используем актуальный ElementId найденного через ResolveElement листа
+        // (UniqueId мог сопоставить лист после пересохранения или переноса id).
+        var pendingById = new Dictionary<long, (ChangeItem Item, ViewSheet Sheet, string Current)>(pending.Count);
+        var entries = new List<AgentRenamePlanner.Entry>(pending.Count);
+        foreach (var pair in pending)
+        {
+            var resolvedId = pair.Sheet.Id.GetValue();
+            pendingById[resolvedId] = pair;
+            entries.Add(new AgentRenamePlanner.Entry
             {
-                Id = pair.Item.ElementId ?? 0,
+                Id = resolvedId,
                 CurrentName = pair.Current,
                 NewName = pair.Item.OldValue ?? string.Empty
-            })
-            .ToList();
+            });
+        }
 
-        // The values held by the batch itself are released by the planner, so
-        // the document list must carry every sheet, including the pending ones.
+        // Значения, удерживаемые самим батчем, освобождаются планировщиком,
+        // поэтому список документа должен содержать все листы модели.
         var documentValues = new List<string>();
         foreach (var sheet in AgentSheetReader.Collect(doc, excludePlaceholders: false))
             documentValues.Add(getter(sheet));
@@ -282,7 +290,7 @@ public sealed partial class UndoLastTool
 
         foreach (var entry in plan.Order)
         {
-            var pair = pending.First(candidate => (candidate.Item.ElementId ?? 0) == entry.Id);
+            var pair = pendingById[entry.Id];
             var report = CreateReport(pair.Item);
             if (doc.GetElement(ElementIdCompat.Create(entry.Id)) is not ViewSheet sheet)
             {
@@ -308,7 +316,7 @@ public sealed partial class UndoLastTool
         }
 
         var planned = new HashSet<long>(plan.Order.Select(entry => entry.Id));
-        foreach (var pair in pending.Where(pair => !planned.Contains(pair.Item.ElementId ?? 0)))
+        foreach (var pair in pending.Where(pair => !planned.Contains(pair.Sheet.Id.GetValue())))
         {
             var report = CreateReport(pair.Item);
             report.ErrorCode = "undo_conflict";
@@ -330,7 +338,7 @@ public sealed partial class UndoLastTool
             if (!current.StartsWith(AgentRenamePlanner.TempPrefix, StringComparison.Ordinal))
                 continue;
 
-            var pair = pending.First(candidate => (candidate.Item.ElementId ?? 0) == entry.Id);
+            var pair = pendingById[entry.Id];
             try
             {
                 setter(sheet, pair.Current);

@@ -19,19 +19,21 @@ internal sealed partial class AgentFamilySession : IDisposable
     private readonly List<SectionReport> _sections = new();
     private readonly List<FamilyReadBackExpectation> _expectations = new();
     private readonly List<FamilyUndoOperation> _undoOperations = new();
+    private readonly SmartCon.Core.Services.Interfaces.IRevitContext? _revitContext;
     private AgentFamilyFailuresSuppressor? _failures;
     private bool _disposed;
 
-    private AgentFamilySession(Document projectDoc, RevitFamily family, Document familyDoc)
+    private AgentFamilySession(
+        Document projectDoc,
+        RevitFamily family,
+        Document familyDoc,
+        SmartCon.Core.Services.Interfaces.IRevitContext? revitContext)
     {
         ProjectDoc = projectDoc;
         FamilyDoc = familyDoc;
         FamilyName = family.Name;
-        // Known benign failure prompts («the family no longer matches the
-        // properties for the System…») block the write path exactly like the
-        // dialogs do; failures never reach DialogBoxShowing, so they get their
-        // own scope over every transaction of this session, load-back included
-        // (live v18 — a migration job waited minutes for the owner's click).
+        _revitContext = revitContext;
+        // Подавляем известные безопасные предупреждения при загрузке/редактировании семейства.
         _failures = AgentFamilyFailuresSuppressor.Begin(projectDoc);
     }
 
@@ -91,60 +93,25 @@ internal sealed partial class AgentFamilySession : IDisposable
         return familyDoc;
     }
 
-    public static AgentFamilySession? Open(
+    /// <summary>
+    /// Открывает документ семейства через EditFamily с подавлением модальных диалогов
+    /// и самовосстановлением от зависших сиротских документов семейств.
+    /// </summary>
+    internal static Document? OpenFamilyDocumentWithSelfHeal(
         Document projectDoc,
         RevitFamily family,
         WriteOutcome outcome,
-        SmartCon.Core.Services.Interfaces.IRevitContext? revitContext = null)
+        SmartCon.Core.Services.Interfaces.IRevitContext? revitContext)
     {
-        if (!TryEnterEditableProject(projectDoc, family.Name, outcome))
-        {
-            return null;
-        }
-
-        if (family.IsInPlace)
-        {
-            Fail(
-                outcome,
-                "in_place_not_supported",
-                "The family '" + family.Name + "' is an in-place family. In-place families have " +
-                "no family document and cannot be edited by SmartCon.",
-                "Edit the in-place family manually in the Family Editor.");
-            return null;
-        }
-
-        if (!family.IsEditable)
-        {
-            Fail(
-                outcome,
-                "family_not_editable",
-                "The family '" + family.Name + "' is not editable.",
-                "Use list_families and pick a loadable, editable family.");
-            return null;
-        }
-
         Document? familyDoc;
         try
         {
-            // Family-open dialogs (dependency behaviour warnings, upgrade
-            // prompts) hang the write path until a human clicks OK — dismiss
-            // and report (live v17, P0 1.1; ShareProjectCommand pattern).
-            // The guard keeps RevitAPIUI out of UI-less hosts (integration
-            // tests): OpenWithDialogSuppression is only JIT-ed when called
-            // (#153 pattern — a FileLoadException here killed the suite).
             familyDoc = revitContext is SmartCon.Revit.Context.IRevitUIContext
                 ? OpenWithDialogSuppression(projectDoc, family, revitContext, outcome)
                 : projectDoc.EditFamily(family);
         }
         catch (Autodesk.Revit.Exceptions.InvalidOperationException ex)
         {
-            // Live v18: after a dead agent session Revit can keep the family
-            // documents of PREVIOUS edits open; every following EditFamily
-            // then refuses with this error and nothing self-heals ("close the
-            // Family Editor" is impossible for an API — the docs are invisible
-            // in the UI). Orphan = pathless family document: a doc a human has
-            // open in the Family Editor always carries its .rfa path and is
-            // never touched. One healing attempt, then the honest refusal.
             var healed = AgentFamilyDocCloser.CloseOrphanFamilyDocuments(projectDoc);
             if (healed > 0)
             {
@@ -214,7 +181,48 @@ internal sealed partial class AgentFamilySession : IDisposable
             return null;
         }
 
-        var session = new AgentFamilySession(projectDoc, family, familyDoc);
+        return familyDoc;
+    }
+
+    public static AgentFamilySession? Open(
+        Document projectDoc,
+        RevitFamily family,
+        WriteOutcome outcome,
+        SmartCon.Core.Services.Interfaces.IRevitContext? revitContext = null)
+    {
+        if (!TryEnterEditableProject(projectDoc, family.Name, outcome))
+        {
+            return null;
+        }
+
+        if (family.IsInPlace)
+        {
+            Fail(
+                outcome,
+                "in_place_not_supported",
+                "The family '" + family.Name + "' is an in-place family. In-place families have " +
+                "no family document and cannot be edited by SmartCon.",
+                "Edit the in-place family manually in the Family Editor.");
+            return null;
+        }
+
+        if (!family.IsEditable)
+        {
+            Fail(
+                outcome,
+                "family_not_editable",
+                "The family '" + family.Name + "' is not editable.",
+                "Use list_families and pick a loadable, editable family.");
+            return null;
+        }
+
+        var familyDoc = OpenFamilyDocumentWithSelfHeal(projectDoc, family, outcome, revitContext);
+        if (familyDoc is null)
+        {
+            return null;
+        }
+
+        var session = new AgentFamilySession(projectDoc, family, familyDoc, revitContext);
         session.AddSection("open", "ok", "family document opened in the background");
         return session;
     }
@@ -268,15 +276,35 @@ internal sealed partial class AgentFamilySession : IDisposable
             AddSection("backup", "ok", "backup: " + backupPath);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static RevitFamily? LoadWithDialogSuppression(
+        Document familyDoc,
+        Document projectDoc,
+        SmartCon.Core.Services.Interfaces.IRevitContext revitContext,
+        WriteOutcome outcome)
+    {
+        using var dialogs = AgentFamilyDialogSuppressor.Begin(revitContext);
+        var loaded = familyDoc.LoadFamily(projectDoc, new AgentFamilyLoadOptions());
+        foreach (var dialog in dialogs.Suppressed)
+        {
+            outcome.Warnings.Add(
+                "Revit dialog auto-dismissed while loading the family: '" +
+                dialog.DialogId + "' (" + dialog.Answer + ").");
+        }
+
+        return loaded;
+    }
+
     /// <summary>
-    /// Loads the edited family document back into the project. Revit runs its own
-    /// transaction here, so the project document must not be modifiable.
+    /// Загружает отредактированное семейство обратно в проект с подавлением модальных диалогов.
     /// </summary>
     public bool TryLoadBack(WriteOutcome outcome)
     {
         try
         {
-            var loaded = FamilyDoc.LoadFamily(ProjectDoc, new AgentFamilyLoadOptions());
+            var loaded = _revitContext is SmartCon.Revit.Context.IRevitUIContext
+                ? LoadWithDialogSuppression(FamilyDoc, ProjectDoc, _revitContext, outcome)
+                : FamilyDoc.LoadFamily(ProjectDoc, new AgentFamilyLoadOptions());
             if (loaded is null)
             {
                 Fail(
@@ -506,32 +534,21 @@ internal sealed partial class AgentFamilySession : IDisposable
     }
 
     /// <summary>
-    /// Waits (bounded) for a project that accepts edits again and reports the
-    /// refusal with its real cause when it does not.
+    /// Проверяет, готов ли проект к изменениям без Thread.Sleep на однопоточном Revit API:
+    /// ожидание на главном потоке не может освободить чужую транзакцию.
     /// </summary>
     private static bool TryEnterEditableProject(
         Document projectDoc,
         string familyName,
         WriteOutcome outcome)
     {
-        var deadline = DateTime.UtcNow + EditableWait;
-        while (true)
-        {
-            var inOtherTransaction = projectDoc.IsModifiable;
-            var readOnly = projectDoc.IsReadOnly;
-            if (!inOtherTransaction && !readOnly)
-            {
-                return true;
-            }
+        var inOtherTransaction = projectDoc.IsModifiable;
+        var readOnly = projectDoc.IsReadOnly;
+        if (!inOtherTransaction && !readOnly)
+            return true;
 
-            if (DateTime.UtcNow >= deadline)
-            {
-                FailProjectRefusal(inOtherTransaction, familyName, outcome);
-                return false;
-            }
-
-            Thread.Sleep(50);
-        }
+        FailProjectRefusal(inOtherTransaction, familyName, outcome);
+        return false;
     }
 
     private static void FailProjectRefusal(
@@ -567,25 +584,5 @@ internal sealed partial class AgentFamilySession : IDisposable
         outcome.Success = false;
         outcome.ErrorCode = errorCode;
         outcome.Message = string.IsNullOrEmpty(hint) ? message : message + " " + hint;
-    }
-
-    private sealed class AgentFamilyLoadOptions : IFamilyLoadOptions
-    {
-        public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = true;
-            return true;
-        }
-
-        public bool OnSharedFamilyFound(
-            RevitFamily sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = true;
-            return true;
-        }
     }
 }

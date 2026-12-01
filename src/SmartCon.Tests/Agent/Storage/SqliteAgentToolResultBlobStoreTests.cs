@@ -54,6 +54,24 @@ public sealed class SqliteAgentToolResultBlobStoreTests
     }
 
     [Fact]
+    public async Task Save_SameHandleInDifferentConversations_DoesNotOverwrite()
+    {
+        using var fixture = new DatabaseFixture();
+        fixture.Database.Initialize();
+        var store = new SqliteAgentToolResultBlobStore(fixture.Database);
+        var firstSession = Guid.NewGuid();
+        var secondSession = Guid.NewGuid();
+
+        await store.SaveAsync(firstSession, "call_1", "first", CancellationToken.None);
+        await store.SaveAsync(secondSession, "call_1", "second", CancellationToken.None);
+
+        var loadedFirst = await store.GetAsync(firstSession, "call_1", CancellationToken.None);
+        var loadedSecond = await store.GetAsync(secondSession, "call_1", CancellationToken.None);
+        Assert.Equal("first", loadedFirst!.ResultJson);
+        Assert.Equal("second", loadedSecond!.ResultJson);
+    }
+
+    [Fact]
     public async Task Get_UnknownHandle_ReturnsNull()
     {
         using var fixture = new DatabaseFixture();

@@ -4,6 +4,11 @@ namespace SmartCon.Agent.Services.Tools;
 
 public sealed class AgentSessionContext
 {
+    /// <summary>
+    /// Мягкий предел замороженного набора инструментов в контексте беседы для контроля размера схем при 200+ тулах.
+    /// </summary>
+    public const int MaxFrozenTools = 64;
+
     public string DocumentId { get; set; } = string.Empty;
 
     public Guid ConversationId { get; set; }
@@ -37,7 +42,11 @@ public sealed class AgentSessionContext
     /// </summary>
     public bool ToolSetFrozen { get; set; }
 
-    public bool FreezeTool(string name)
+    /// <summary>
+    /// Фиксирует инструмент в замороженном наборе беседы. При превышении <see cref="MaxFrozenTools"/>
+    /// вытесняет по LRU наименее недавно использованный незащищённый инструмент.
+    /// </summary>
+    public bool FreezeTool(string name, Func<string, bool>? isProtected = null)
     {
         if (string.IsNullOrEmpty(name))
             return false;
@@ -46,7 +55,50 @@ public sealed class AgentSessionContext
             return false;
 
         FrozenToolNames.Add(name);
+        EnforceFrozenLimit(name, isProtected);
         return true;
+    }
+
+    /// <summary>
+    /// Удерживает размер замороженного каталога инструментов в пределах <see cref="MaxFrozenTools"/>,
+    /// вытесняя по LRU наименее недавно использованные незащищённые инструменты.
+    /// </summary>
+    private void EnforceFrozenLimit(string justAddedName, Func<string, bool>? isProtected)
+    {
+        while (FrozenToolNames.Count > MaxFrozenTools)
+        {
+            var victimIndex = -1;
+            var bestLruRank = int.MaxValue;
+
+            for (var index = 0; index < FrozenToolNames.Count; index++)
+            {
+                var candidate = FrozenToolNames[index];
+                if (string.Equals(candidate, justAddedName, StringComparison.Ordinal))
+                    continue;
+                if (isProtected is not null && isProtected(candidate))
+                    continue;
+
+                // Чем меньше индекс в LoadedToolNames, тем раньше инструмент использовался (-1 — ни разу не вызывался/давно).
+                var rank = LoadedToolNames.FindIndex(
+                    loaded => string.Equals(loaded, candidate, StringComparison.Ordinal));
+                if (rank < bestLruRank)
+                {
+                    bestLruRank = rank;
+                    victimIndex = index;
+                    if (rank < 0)
+                        break;
+                }
+            }
+
+            if (victimIndex < 0)
+                break;
+
+            var removed = FrozenToolNames[victimIndex];
+            FrozenToolNames.RemoveAt(victimIndex);
+            // Убираем вытесненный инструмент и из LoadedToolNames, чтобы load_tool_pack честно ставил его снова при повторном запросе.
+            LoadedToolNames.RemoveAll(
+                candidate => string.Equals(candidate, removed, StringComparison.Ordinal));
+        }
     }
 
     /// <summary>
@@ -106,6 +158,33 @@ public sealed class AgentSessionContext
     /// by the orchestrator only when <c>SMARTCON_AGENT_WORKING_STATE</c> is on.
     /// </summary>
     public WorkingState? WorkingState { get; set; }
+
+    /// <summary>Восстанавливает замороженный набор инструментов и отправленные инструкции пакетов из БД.</summary>
+    public void RestoreToolState(
+        IEnumerable<string> frozenToolNames,
+        IEnumerable<string> sentPackSkills,
+        Func<string, bool>? isAlwaysAvailable = null)
+    {
+        ResetToolSet();
+
+        foreach (var name in frozenToolNames)
+        {
+            if (string.IsNullOrEmpty(name) || FrozenToolNames.Contains(name, StringComparer.Ordinal))
+                continue;
+
+            FrozenToolNames.Add(name);
+            if (isAlwaysAvailable is null || !isAlwaysAvailable(name))
+                LoadedToolNames.Add(name);
+        }
+
+        ToolSetFrozen = true;
+
+        foreach (var pack in sentPackSkills)
+        {
+            if (!string.IsNullOrEmpty(pack))
+                SentPackSkills.Add(pack);
+        }
+    }
 
     /// <summary>Clears the tools loaded for a different conversation.</summary>
     public void ResetToolSet()

@@ -222,7 +222,8 @@ public static class AgentToolRegistration
         services.AddSingleton<IJobRecovery>(jobRunner);
         services.AddSingleton(sp => new JobReportBuilder(
             sp.GetRequiredService<IJobStore>(),
-            jobActions));
+            jobActions,
+            revitContext));
 
         services.AddSingleton<IAgentTool>(sp => new StartJobTool(
             sp.GetRequiredService<IJobScheduler>(),

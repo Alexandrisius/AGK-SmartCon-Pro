@@ -180,6 +180,16 @@ FROM token_usage;";
         await usageStore.RecordAsync(
             new AgentUsageRecord
             {
+                SessionId = sessionId.ToString("D"),
+                Provider = "openrouter",
+                Model = "perplexity/pplx-decider-v1.3:free",
+                Usage = new AgentUsage { CostUsd = 0.0005m },
+                Status = "decision"
+            },
+            CancellationToken.None);
+        await usageStore.RecordAsync(
+            new AgentUsageRecord
+            {
                 SessionId = otherId.ToString("D"),
                 Provider = "openrouter",
                 Model = "model-x",
@@ -230,7 +240,8 @@ FROM token_usage;";
         Assert.Equal(50, metrics.CompletionTokens);
         Assert.Equal(5, metrics.ReasoningTokens);
         Assert.Equal(40, metrics.CachedTokens);
-        Assert.Equal(0.003m, metrics.CostUsd);
+        Assert.Equal(0.0035m, metrics.CostUsd);
+        Assert.Equal(0.0035m, await usageStore.GetSessionCostAsync(sessionId, CancellationToken.None));
         Assert.Equal(500, metrics.LlmLatencyMs);
         Assert.Equal(200, metrics.ToolDurationMs);
     }

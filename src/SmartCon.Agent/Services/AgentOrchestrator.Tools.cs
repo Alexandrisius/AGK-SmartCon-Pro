@@ -4,6 +4,7 @@ using SmartCon.Agent.Services.Tools;
 using SmartCon.Core.Logging;
 using SmartCon.Core.Models.Agent;
 using SmartCon.Core.Services.Agent;
+using SmartCon.Core.Services.Interfaces.Agent;
 
 namespace SmartCon.Agent.Services;
 
@@ -271,7 +272,7 @@ public sealed partial class AgentOrchestrator
         foreach (var name in _sessionContext.PendingToolNames)
         {
             _sessionContext.TouchTool(name);
-            _sessionContext.FreezeTool(name);
+            _sessionContext.FreezeTool(name, IsAlwaysAvailableV2);
         }
 
         _sessionContext.PendingToolNames.Clear();
@@ -301,7 +302,7 @@ public sealed partial class AgentOrchestrator
         if (!_sessionContext.ToolSetFrozen)
         {
             foreach (var name in SelectInitialToolNames())
-                _sessionContext.FreezeTool(name);
+                _sessionContext.FreezeTool(name, IsAlwaysAvailableV2);
             _sessionContext.ToolSetFrozen = true;
 
             SmartConLogger.Info(
@@ -380,4 +381,122 @@ public sealed partial class AgentOrchestrator
 
     private static bool IsAlwaysAvailableV2(string name) =>
         AgentToolPacks.IsAlwaysAvailable(name);
+
+    /// <summary>
+    /// Загружает из хранилища замороженные инструменты и выданные инструкции пакетов
+    /// для активной беседы (восстанавливает контекст после смены сессии или перезапуска Revit).
+    /// </summary>
+    private async Task RestoreSessionToolStateAsync(Guid conversationId, CancellationToken ct)
+    {
+        if (_sessionToolStateStore is null || conversationId == Guid.Empty)
+            return;
+
+        try
+        {
+            var stored = await _sessionToolStateStore
+                .GetToolStateAsync(conversationId, ct)
+                .ConfigureAwait(false);
+            if (stored is null)
+                return;
+
+            _sessionContext.RestoreToolState(
+                stored.FrozenToolNames,
+                stored.SentPackSkills,
+                IsAlwaysAvailableV2);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            SmartConLogger.Warn(
+                "Failed to restore session tool state for conversation '" + conversationId + "': " +
+                ex.Message + " [Action: starting turn with fresh tool selection]");
+        }
+    }
+
+    /// <summary>
+    /// Возвращает объединённый снимок <c>FrozenToolNames</c> и ещё не применённых <c>PendingToolNames</c>
+    /// для согласованного сохранения в БД вместе с <c>SentPackSkills</c> (исключает рассинхрон при отмене хода).
+    /// </summary>
+    private List<string> BuildPersistableFrozenTools()
+    {
+        var list = new List<string>(_sessionContext.FrozenToolNames.Count + _sessionContext.PendingToolNames.Count);
+        foreach (var name in _sessionContext.FrozenToolNames)
+        {
+            if (!string.IsNullOrEmpty(name) && !list.Contains(name, StringComparer.Ordinal))
+                list.Add(name);
+        }
+
+        foreach (var name in _sessionContext.PendingToolNames.OrderBy(n => n, StringComparer.Ordinal))
+        {
+            if (!string.IsNullOrEmpty(name) && !list.Contains(name, StringComparer.Ordinal))
+                list.Add(name);
+        }
+
+        return list;
+    }
+
+    /// <summary>
+    /// Возвращает строковую сигнатуру текущего состояния инструментов и паков для обнаружения изменений.
+    /// </summary>
+    private string? BuildSessionToolStateSignature()
+    {
+        if (!_sessionContext.ToolSetFrozen
+            && _sessionContext.SentPackSkills.Count == 0
+            && _sessionContext.PendingToolNames.Count == 0)
+        {
+            return null;
+        }
+
+        var skills = string.Join(",", _sessionContext.SentPackSkills.OrderBy(s => s, StringComparer.Ordinal));
+        var frozen = string.Join(",", BuildPersistableFrozenTools());
+        return "F:" + frozen + "|S:" + skills;
+    }
+
+    /// <summary>
+    /// Сохраняет обновлённый снимок <c>FrozenToolNames</c> и <c>SentPackSkills</c>, если он изменился.
+    /// </summary>
+    private async Task<string?> PersistSessionToolStateIfChangedAsync(
+        Guid conversationId,
+        string? previousSignature,
+        CancellationToken ct)
+    {
+        var currentSignature = BuildSessionToolStateSignature();
+        if (currentSignature is null
+            || string.Equals(currentSignature, previousSignature, StringComparison.Ordinal))
+        {
+            return previousSignature;
+        }
+
+        if (_sessionToolStateStore is null || conversationId == Guid.Empty)
+            return currentSignature;
+
+        try
+        {
+            var state = new AgentSessionToolState
+            {
+                FrozenToolNames = BuildPersistableFrozenTools(),
+                SentPackSkills = _sessionContext.SentPackSkills
+                    .OrderBy(name => name, StringComparer.Ordinal)
+                    .ToList()
+            };
+            await _sessionToolStateStore
+                .SaveToolStateAsync(conversationId, state, ct)
+                .ConfigureAwait(false);
+            return currentSignature;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            SmartConLogger.Warn(
+                "Failed to persist session tool state for conversation '" + conversationId + "': " +
+                ex.Message + " [Action: check agent.db write access]");
+            return previousSignature;
+        }
+    }
 }

@@ -380,6 +380,49 @@ public sealed class AgentToolInputRepairTests
         Assert.Equal("5", result.Arguments.GetProperty("viewId").GetString());
     }
 
+    [Fact]
+    public void DropUnknownPropertiesFalse_KeepsUnknownPropertyForValidation()
+    {
+        const string schema =
+            """{"type":"object","properties":{"familyNames":{"type":"array","items":{"type":"string"}}},"additionalProperties":false}""";
+
+        using var document = JsonDocument.Parse("""{"familyName":"Valve"}""");
+        var result = AgentToolInputRepair.Repair(
+            schema, document.RootElement, dropUnknownProperties: false);
+
+        Assert.True(result.Arguments.TryGetProperty("familyName", out _));
+        var errors = Validate(schema, result.Arguments);
+        Assert.Contains(errors, error => error.Contains("unknown property") && error.Contains("familyNames"));
+    }
+
+    [Fact]
+    public void DocumentIdSnakeCase_IsPreservedAndRejectedByValidator()
+    {
+        const string schema =
+            """{"type":"object","properties":{"name":{"type":"string"}},"additionalProperties":false}""";
+
+        using var document = JsonDocument.Parse("""{"name":"v1","document_id":"bg-1"}""");
+        var result = AgentToolInputRepair.Repair(
+            schema, document.RootElement, dropUnknownProperties: true);
+
+        Assert.True(result.Arguments.TryGetProperty("document_id", out _));
+        var errors = Validate(schema, result.Arguments);
+        Assert.Contains(errors, error => error.Contains("document_id") && error.Contains("does not accept documentId"));
+    }
+
+    [Fact]
+    public void CommaProtectedField_DoesNotSplitRevitNameWithComma()
+    {
+        const string schema =
+            """{"type":"object","properties":{"familyNames":{"type":"array","items":{"type":"string"}}}}""";
+
+        var result = Repair(schema, """{"familyNames":"Клапан, Ду50"}""");
+
+        var items = result.Arguments.GetProperty("familyNames");
+        Assert.Equal(1, items.GetArrayLength());
+        Assert.Equal("Клапан, Ду50", items[0].GetString());
+    }
+
     private static AgentToolRepairResult Repair(string schemaJson, string argumentsJson)
     {
         using var document = JsonDocument.Parse(argumentsJson);

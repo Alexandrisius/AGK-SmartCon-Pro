@@ -331,30 +331,21 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
         if (string.IsNullOrWhiteSpace(unit))
         {
             reason = "Numeric value '" + text + "' for parameter '" + name + "' needs an explicit unit " +
-                     Hint("pass mm, cm, m, ft, m2, m3, or raw for a dimensionless parameter");
+                     Hint("pass " + AgentUnitParser.SupportedUnitsHint);
             return false;
         }
-        if (!double.TryParse(text, NumberStyles.Float, CultureInfo.InvariantCulture, out var number))
+        if (!AgentUnitParser.TryParseFiniteDouble(text, out var number))
         {
-            reason = "'" + text + "' is not a valid number for parameter '" + name + "' " + Hint("pass a number");
+            reason = "'" + text + "' is not a valid finite number for parameter '" + name + "' " + Hint("pass a finite number");
             return false;
         }
-        var normalized = unit!.Trim().ToLowerInvariant();
-        var unitType = normalized switch
-        {
-            "mm" or "millimeter" or "millimeters" => UnitTypeId.Millimeters,
-            "cm" => UnitTypeId.Centimeters,
-            "m" => UnitTypeId.Meters,
-            "ft" or "foot" or "feet" => UnitTypeId.Feet,
-            "in" or "inch" or "inches" => UnitTypeId.Inches,
-            "m2" or "sqm" => UnitTypeId.SquareMeters,
-            "m3" => UnitTypeId.CubicMeters,
-            _ => null
-        };
-        if (unitType is null && normalized is not ("raw" or "internal"))
+
+        var rawRequested = AgentUnitParser.IsRawOrInternal(unit);
+        ForgeTypeId? unitType = null;
+        if (!rawRequested && (!AgentUnitParser.TryGetUnit(unit, out unitType) || unitType is null))
         {
             reason = "Unit '" + unit + "' is not supported for parameter '" + name + "' " +
-                     Hint("pass mm, cm, m, ft, in, m2, m3 or raw");
+                     Hint("pass " + AgentUnitParser.SupportedUnitsHint);
             return false;
         }
 

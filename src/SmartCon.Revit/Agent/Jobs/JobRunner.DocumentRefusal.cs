@@ -116,8 +116,6 @@ public sealed partial class JobRunner
 
     private JobError? SaveNow(JobRecord job, Document document, int cursor)
     {
-        using var _scope = SmartConLogger.BeginScope("AgentJob", ("Method", "SaveNow"));
-
         if (job.Spec.Options.SavePolicy == JobSavePolicy.Never)
         {
             return null;

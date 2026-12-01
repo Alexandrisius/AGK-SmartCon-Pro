@@ -34,13 +34,16 @@ public sealed partial class AgentMainViewModel
             foreach (var item in hidden)
                 item.IsVisible = false;
 
+            if (final is not null && final.HasReasoning)
+                final.IsReasoningVisible = false;
+
             var toolCalls = hidden.Count(item => item.IsTool);
             var summary = CreateWorkSummary(
                 hidden,
                 toolCalls,
                 TimeSpan.Zero,
                 stopped: false,
-                reasoningOwner: null,
+                reasoningOwner: final is not null && final.HasReasoning ? final : null,
                 history: true);
             var inserted = false;
             foreach (var item in segment)

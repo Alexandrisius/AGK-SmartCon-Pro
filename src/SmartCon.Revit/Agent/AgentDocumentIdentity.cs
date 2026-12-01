@@ -8,7 +8,17 @@ internal static class AgentDocumentIdentity
     internal static string GetDocumentId(Document doc)
     {
         var location = string.IsNullOrWhiteSpace(doc.PathName) ? doc.Title : doc.PathName;
-        var projectUniqueId = doc.ProjectInformation?.UniqueId ?? string.Empty;
+        string projectUniqueId;
+        try
+        {
+            // Для некоторых семейств или служебных документов чтение ProjectInformation может бросить исключение.
+            projectUniqueId = doc.ProjectInformation?.UniqueId ?? string.Empty;
+        }
+        catch (Exception)
+        {
+            projectUniqueId = string.Empty;
+        }
+
         var centralGuid = TryGetCentralGuid(doc);
         return string.IsNullOrEmpty(centralGuid)
             ? location + "|" + projectUniqueId

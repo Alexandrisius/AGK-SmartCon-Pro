@@ -142,6 +142,10 @@ internal static class AgentDeleteHelper
                     Reason = "Revit refused to delete '" + target.Name + "': " + ex.Message
                 });
             }
+
+            outcome.Data["deletedCount"] = 0;
+            outcome.Data["dependentsDeleted"] = 0;
+            return 0;
         }
 
         var deletedCount = 0;

@@ -285,6 +285,26 @@
                 </Setter>
             </Style>
 
+            <!-- Контейнер сообщения чата без рамки фокуса и подсветки выделения (сохраняет выделение текста внутри). -->
+            <Style x:Key="ChatListBoxItemStyle" TargetType="ListBoxItem">
+                <Setter Property="Focusable" Value="False"/>
+                <Setter Property="HorizontalContentAlignment" Value="Stretch"/>
+                <Setter Property="Background" Value="Transparent"/>
+                <Setter Property="BorderThickness" Value="0"/>
+                <Setter Property="Padding" Value="0"/>
+                <Setter Property="Margin" Value="0"/>
+                <Setter Property="Template">
+                    <Setter.Value>
+                        <ControlTemplate TargetType="ListBoxItem">
+                            <ContentPresenter Content="{TemplateBinding Content}"
+                                              ContentTemplate="{TemplateBinding ContentTemplate}"
+                                              ContentTemplateSelector="{TemplateBinding ContentTemplateSelector}"
+                                              HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}"/>
+                        </ControlTemplate>
+                    </Setter.Value>
+                </Setter>
+            </Style>
+
             <DataTemplate x:Key="AgentChatItemTemplate">
                 <Grid Margin="0,4"
                       Visibility="{Binding IsVisible, Converter={StaticResource BoolToVis}}">
@@ -866,15 +886,22 @@
             </Border>
         </StackPanel>
 
-        <!-- Chat transcript -->
+        <!-- Chat transcript (виртуализированный ListBox с попиксельной прокруткой) -->
         <Grid Grid.Row="3">
-            <ScrollViewer VerticalScrollBarVisibility="Auto"
-                          HorizontalScrollBarVisibility="Disabled"
-                          Padding="2,0"
-                          behaviors:ChatAutoScrollBehavior.ItemsSource="{Binding Messages}">
-                <ItemsControl ItemsSource="{Binding Messages}" Focusable="False"
-                              ItemTemplate="{StaticResource AgentChatItemTemplate}"/>
-            </ScrollViewer>
+            <ListBox ItemsSource="{Binding Messages}"
+                     ItemTemplate="{StaticResource AgentChatItemTemplate}"
+                     ItemContainerStyle="{StaticResource ChatListBoxItemStyle}"
+                     Background="Transparent"
+                     BorderThickness="0"
+                     Padding="2,0"
+                     Focusable="False"
+                     ScrollViewer.VerticalScrollBarVisibility="Auto"
+                     ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                     ScrollViewer.CanContentScroll="True"
+                     VirtualizingPanel.IsVirtualizing="True"
+                     VirtualizingPanel.VirtualizationMode="Standard"
+                     VirtualizingPanel.ScrollUnit="Pixel"
+                     behaviors:ChatAutoScrollBehavior.ItemsSource="{Binding Messages}"/>
 
             <StackPanel Panel.ZIndex="500"
                         IsHitTestVisible="False"

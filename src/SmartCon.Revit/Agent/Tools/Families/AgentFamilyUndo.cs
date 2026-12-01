@@ -5,27 +5,46 @@ using RevitFamilyManager = Autodesk.Revit.DB.FamilyManager;
 
 namespace SmartCon.Revit.Agent.Tools.Families;
 
-/// <summary>One reversible family operation recorded in a change set.</summary>
+/// <summary>Результат проверки состояния параметра семейства перед откатом.</summary>
+internal enum FamilyUndoCheckState
+{
+    Apply,
+    AlreadyRestored,
+    Conflict
+}
+
+/// <summary>Одна обратимая операция над параметром семейства, сохраняемая в change set.</summary>
 internal sealed class FamilyUndoOperation
 {
-    /// <summary>add | rename | value | formula</summary>
+    /// <summary>Тип операции: <c>add | rename | value | formula</c>.</summary>
     public string? Kind { get; set; }
 
+    /// <summary>Имя параметра (для переименования — исходное имя до изменения).</summary>
     public string? Parameter { get; set; }
 
+    /// <summary>Область действия параметра: <c>instance | type</c>.</summary>
     public string? Scope { get; set; }
 
-    /// <summary>Old name for a rename.</summary>
+    /// <summary>Новое имя параметра для операции <c>rename</c>.</summary>
     public string? NewName { get; set; }
 
+    /// <summary>Имя типоразмера семейства для операции <c>value</c>.</summary>
     public string? TypeName { get; set; }
 
-    /// <summary>double | integer | string | elementId</summary>
+    /// <summary>Тип хранения значения: <c>double | integer | string | elementId</c>.</summary>
     public string? Storage { get; set; }
 
+    /// <summary>Исходное значение до изменения для отката <c>value</c>.</summary>
     public string? Value { get; set; }
 
+    /// <summary>Ожидаемое значение после операции (для обнаружения конфликтов при <c>!force</c>).</summary>
+    public string? ExpectedValue { get; set; }
+
+    /// <summary>Исходная формула до изменения для отката <c>formula</c>.</summary>
     public string? Formula { get; set; }
+
+    /// <summary>Ожидаемая формула после операции (<c>""</c> — очищена; <c>null</c> — не отслеживается).</summary>
+    public string? ExpectedFormula { get; set; }
 }
 
 /// <summary>
@@ -155,5 +174,99 @@ internal static class AgentFamilyUndo
             default:
                 return false;
         }
+    }
+
+    /// <summary>Нормализует формулу к сравнению, приводя пустые значения к пустой строке.</summary>
+    internal static string NormalizeFormula(string? formula) =>
+        string.IsNullOrWhiteSpace(formula) ? string.Empty : formula!.Trim();
+
+    /// <summary>
+    /// Сравнивает два строковых представления значения параметра с учётом типа хранения
+    /// и числового допуска для <c>double</c>.
+    /// </summary>
+    internal static bool RawValueEquals(string? left, string? right, string? storage)
+    {
+        if (string.Equals(storage, "double", StringComparison.OrdinalIgnoreCase)
+            && double.TryParse(
+                left,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var leftNum)
+            && double.TryParse(
+                right,
+                System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var rightNum))
+        {
+            var tolerance = Math.Max(1e-9, Math.Abs(rightNum) * 1e-9);
+            return Math.Abs(leftNum - rightNum) <= tolerance;
+        }
+
+        if ((string.Equals(storage, "integer", StringComparison.OrdinalIgnoreCase)
+             || string.Equals(storage, "elementId", StringComparison.OrdinalIgnoreCase))
+            && long.TryParse(
+                left,
+                System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var leftInt)
+            && long.TryParse(
+                right,
+                System.Globalization.NumberStyles.Integer,
+                System.Globalization.CultureInfo.InvariantCulture,
+                out var rightInt))
+        {
+            return leftInt == rightInt;
+        }
+
+        return string.Equals(left ?? string.Empty, right ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Проверяет, соответствует ли текущее значение параметра ожидаемому состоянию для отката
+    /// и не возник ли конфликт после выполнения исходного инструмента (если <paramref name="force"/> выключен).
+    /// </summary>
+    internal static FamilyUndoCheckState CheckValueState(
+        string? currentRaw,
+        FamilyUndoOperation operation,
+        bool force)
+    {
+        if (operation.Value is not null
+            && RawValueEquals(currentRaw, operation.Value, operation.Storage))
+        {
+            return FamilyUndoCheckState.AlreadyRestored;
+        }
+
+        if (!force
+            && operation.ExpectedValue is not null
+            && !RawValueEquals(currentRaw, operation.ExpectedValue, operation.Storage))
+        {
+            return FamilyUndoCheckState.Conflict;
+        }
+
+        return FamilyUndoCheckState.Apply;
+    }
+
+    /// <summary>
+    /// Проверяет состояние формулы параметра перед откатом на идемпотентность и конфликт
+    /// ручной правки (при <paramref name="force"/> равном <c>false</c>).
+    /// </summary>
+    internal static FamilyUndoCheckState CheckFormulaState(
+        string? currentFormula,
+        FamilyUndoOperation operation,
+        bool force)
+    {
+        var current = NormalizeFormula(currentFormula);
+        var targetOld = NormalizeFormula(operation.Formula);
+        if (string.Equals(current, targetOld, StringComparison.Ordinal))
+            return FamilyUndoCheckState.AlreadyRestored;
+
+        if (!force && operation.ExpectedFormula is not null)
+        {
+            var expected = NormalizeFormula(operation.ExpectedFormula);
+            if (!string.Equals(current, expected, StringComparison.Ordinal))
+                return FamilyUndoCheckState.Conflict;
+        }
+
+        return FamilyUndoCheckState.Apply;
     }
 }

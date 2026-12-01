@@ -107,7 +107,9 @@ public sealed partial class AgentOrchestrator
     {
         if (result.Success && !IsReadTool(toolCall.Name))
         {
-            cache.Clear();
+            // Пробный dryRun не меняет модель в Revit, поэтому не должен сбрасывать кэш чтения.
+            if (!IsDryRunCall(toolCall.ArgumentsJson))
+                cache.Clear();
             return;
         }
 
@@ -152,4 +154,22 @@ public sealed partial class AgentOrchestrator
         result.Data is { ValueKind: System.Text.Json.JsonValueKind.Object } data
         && data.TryGetProperty("skills", out var skills)
         && skills.ValueKind == System.Text.Json.JsonValueKind.Array;
+
+    private static bool IsDryRunCall(string? argumentsJson)
+    {
+        if (string.IsNullOrWhiteSpace(argumentsJson))
+            return false;
+
+        try
+        {
+            using var document = System.Text.Json.JsonDocument.Parse(argumentsJson!);
+            return document.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object
+                && document.RootElement.TryGetProperty("dryRun", out var dryRun)
+                && dryRun.ValueKind == System.Text.Json.JsonValueKind.True;
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            return false;
+        }
+    }
 }

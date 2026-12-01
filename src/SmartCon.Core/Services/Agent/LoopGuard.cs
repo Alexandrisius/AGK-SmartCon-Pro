@@ -145,15 +145,23 @@ public sealed class LoopGuard
 
     internal static string Hash(string toolName, string? argumentsJson)
     {
-        var normalized = (argumentsJson ?? string.Empty).Trim();
+        // Канонизируем JSON-аргументы, чтобы разный порядок ключей и пробелы не обходили LoopGuard.
+        var input = CanonicalOrTrimmed(toolName, argumentsJson);
         using var sha = SHA256.Create();
-        var bytes = Encoding.UTF8.GetBytes((toolName ?? string.Empty) + "\n" + normalized);
+        var bytes = Encoding.UTF8.GetBytes(input);
         var hash = sha.ComputeHash(bytes);
         var builder = new StringBuilder(hash.Length * 2);
         foreach (var value in hash)
             builder.Append(value.ToString("x2"));
 
         return builder.ToString();
+    }
+
+    private static string CanonicalOrTrimmed(string toolName, string? argumentsJson)
+    {
+        var name = toolName ?? string.Empty;
+        return ToolCallIdentity.Canonical(name, argumentsJson)
+            ?? (name + "\n" + (argumentsJson ?? string.Empty).Trim());
     }
 
     private Entry GetOrCreate(string key)

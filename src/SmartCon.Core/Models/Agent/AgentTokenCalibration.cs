@@ -37,6 +37,16 @@ public sealed class AgentTokenCalibration
         return calibrated < 0 ? 0 : calibrated;
     }
 
+    /// <summary>
+    /// Сбрасывает калибровку при смене провайдера или модели, чтобы старый
+    /// коэффициент не искажал оценку контекста новой модели.
+    /// </summary>
+    public void Reset()
+    {
+        Factor = 1.0;
+        Samples = 0;
+    }
+
     private static double Clamp(double value)
     {
         if (value < MinFactor)

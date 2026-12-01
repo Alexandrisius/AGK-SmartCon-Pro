@@ -272,16 +272,16 @@ public sealed class StartJobTool : IAgentTool
         var dryRun = AgentJson.GetBool(args, "dryRun", true);
         var action = AgentJson.GetString(args, "action") ?? string.Empty;
         var applyDigest = AgentJson.GetString(args, "previewDigest");
-        // An apply may omit the action: the runner resolves it from the stored
-        // preview by digest (live v18: a forgotten action failed invalid_arguments
-        // halfway through the case, with no rollback available).
-        if (string.IsNullOrWhiteSpace(action) && !(!dryRun && !string.IsNullOrWhiteSpace(applyDigest)))
+        var resumeText = AgentJson.GetString(args, "resumeJobId");
+        // Разрешаем опускать action при apply (по previewDigest) и при resume (по resumeJobId).
+        if (string.IsNullOrWhiteSpace(action)
+            && !(!dryRun && !string.IsNullOrWhiteSpace(applyDigest))
+            && string.IsNullOrWhiteSpace(resumeText))
         {
             return ToolResult.Fail("invalid_arguments", "action is required");
         }
 
         Guid? resumeId = null;
-        var resumeText = AgentJson.GetString(args, "resumeJobId");
         if (!string.IsNullOrWhiteSpace(resumeText))
         {
             if (!Guid.TryParse(resumeText, out var parsed))

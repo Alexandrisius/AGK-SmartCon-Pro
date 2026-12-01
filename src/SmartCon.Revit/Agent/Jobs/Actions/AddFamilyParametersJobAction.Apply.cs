@@ -110,6 +110,12 @@ public sealed partial class AddFamilyParametersJobAction
         IReadOnlyList<AddFamilyParameterRequest> parameters)
     {
         var plan = new AddFamilyPlan();
+        var knownNames = new List<string>();
+        foreach (FamilyParameter candidate in manager.GetParameters())
+        {
+            knownNames.Add(candidate.Definition.Name);
+        }
+
         foreach (var request in parameters)
         {
             var name = request.Name!.Trim();
@@ -178,14 +184,8 @@ public sealed partial class AddFamilyParametersJobAction
                 // dropped the whole parameter while the unit stayed "done"
                 // (live run 5: 39 families silently lost a hyphenated
                 // customer duplicate and burned two recovery jobs).
-                var familyNames = new List<string>();
-                foreach (FamilyParameter candidate in manager.GetParameters())
-                {
-                    familyNames.Add(candidate.Definition.Name);
-                }
-
                 formula = AgentFormulaRepointer.WrapBracketedReferences(
-                    formula!, familyNames, out var wrapped);
+                    formula!, knownNames, out var wrapped);
                 if (wrapped.Count > 0)
                 {
                     plan.Warnings.Add(
@@ -194,6 +194,8 @@ public sealed partial class AddFamilyParametersJobAction
                         "name as arithmetic unless the name is bracketed.");
                 }
             }
+
+            knownNames.Add(name);
 
             plan.Entries.Add(new AddFamilyPlanEntry
             {
@@ -286,7 +288,8 @@ public sealed partial class AddFamilyParametersJobAction
                     family,
                     outcome,
                     out var backupPath,
-                    out var sourceBackupPath))
+                    out var sourceBackupPath,
+                    context.RevitContext))
             {
                 return ApplyFail(FamilyJobOutcome.CodeOf(outcome), FamilyJobOutcome.Describe(outcome));
             }
@@ -334,6 +337,7 @@ public sealed partial class AddFamilyParametersJobAction
             // J-04: the crash anchor (backup path) must be durable before the first write.
             persistUndo?.Invoke(Json(undo));
 
+            var removedByFormula = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
             using var transaction = new Transaction(session.FamilyDoc, "SmartCon job: add_family_parameter");
             var started = false;
             try
@@ -341,7 +345,7 @@ public sealed partial class AddFamilyParametersJobAction
                 transaction.Start();
                 started = true;
 
-                var applyError = ApplyAdds(session, plan, context.CancellationToken);
+                var applyError = ApplyAdds(session, plan, removedByFormula, context.CancellationToken);
                 if (applyError is not null)
                 {
                     if (transaction.HasStarted())
@@ -349,6 +353,20 @@ public sealed partial class AddFamilyParametersJobAction
 
                     started = false;
                     return ApplyFail(applyError.Value.Code, applyError.Value.Detail);
+                }
+
+                var remainingCount = plan.Entries.Count(entry =>
+                    string.Equals(entry.Action, "add", StringComparison.Ordinal)
+                    && !removedByFormula.Contains(entry.Name));
+                if (remainingCount == 0 && removedByFormula.Count > 0)
+                {
+                    if (transaction.HasStarted())
+                        transaction.RollBack();
+
+                    started = false;
+                    return ApplyFail(
+                        FamilyAddInvalid,
+                        string.Join(" ", plan.Warnings));
                 }
 
                 var commitStatus = transaction.Commit();
@@ -399,10 +417,26 @@ public sealed partial class AddFamilyParametersJobAction
                 // The change is already loaded back; the family-name fallback keeps undo working.
             }
 
+            // Исключаем параметры, удалённые из-за ошибки формулы, из ExpectedJson,
+            // чтобы Verify не переводил успешно добавленные остальные параметры в Mismatch.
+            var expectedEntries = plan.Entries
+                .Where(entry => string.Equals(entry.Action, "add", StringComparison.Ordinal)
+                                && !removedByFormula.Contains(entry.Name))
+                .Select(entry => new AddFamilyEntryState
+                {
+                    Name = entry.Name,
+                    Scope = entry.IsInstance ? "instance" : "type",
+                    Formula = entry.Formula
+                })
+                .ToList();
+            var effectiveExpectedJson = removedByFormula.Count > 0
+                ? Json(expectedEntries)
+                : preview.ExpectedJson;
+
             return new JobUnitApply
             {
                 Success = true,
-                ExpectedJson = preview.ExpectedJson,
+                ExpectedJson = effectiveExpectedJson,
                 UndoJson = finalJson,
                 // plan.Warnings plus the benign failures auto-resolved on the
                 // write path (live v18).
@@ -429,6 +463,7 @@ public sealed partial class AddFamilyParametersJobAction
     private static (string Code, string Detail)? ApplyAdds(
         AgentFamilySession session,
         AddFamilyPlan plan,
+        HashSet<string> removedByFormula,
         CancellationToken ct)
     {
         var manager = session.FamilyDoc.FamilyManager;
@@ -526,6 +561,7 @@ public sealed partial class AddFamilyParametersJobAction
                                 removeEx.Message + "). [Action: run the preview again]");
                         }
 
+                        removedByFormula.Add(name);
                         plan.Warnings.Add(
                             "parameter '" + name + "': Revit rejected the formula — '" +
                             formulaEx.Message + "'. The created parameter was removed; the other " +

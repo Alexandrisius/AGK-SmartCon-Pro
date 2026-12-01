@@ -355,6 +355,70 @@ public sealed class SemanticMatchToolTests
         Assert.Equal("30.20.10.10", match.GetProperty("id").GetString());
     }
 
+    [Fact]
+    public async Task Match_BatchQueries_PacksIntoRankQueriesCall()
+    {
+        var batchClient = new BatchDecisionClient();
+        var tool = new SemanticMatchTool(batchClient, new AgentDecisionsSettings());
+
+        var result = await tool.ExecuteAsync(
+            Context(),
+            Parse(new
+            {
+                items = new[]
+                {
+                    new { id = "c1", text = "Насосы циркуляционные" },
+                    new { id = "c2", text = "Клапаны обратные" }
+                },
+                queries = new[]
+                {
+                    new { id = "pump", query = "насос циркуляционный" },
+                    new { id = "valve", query = "клапан обратный" }
+                },
+                topK = 1
+            }),
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Single(batchClient.Requests);
+        var questionKeys = batchClient.Requests[0].Questions.Keys.OrderBy(k => k).ToArray();
+        Assert.Equal(new[] { "q0", "q1" }, questionKeys);
+        var results = result.Data!.Value.GetProperty("results").EnumerateArray().ToList();
+        Assert.Equal(2, results.Count);
+        Assert.Equal("pump", results[0].GetProperty("id").GetString());
+        Assert.Equal("c1", results[0].GetProperty("matches").GetProperty("matches")[0].GetProperty("id").GetString());
+        Assert.Equal("valve", results[1].GetProperty("id").GetString());
+        Assert.Equal("c2", results[1].GetProperty("matches").GetProperty("matches")[0].GetProperty("id").GetString());
+    }
+
+    private sealed class BatchDecisionClient : IAgentDecisionClient
+    {
+        public List<(string State, IReadOnlyDictionary<string, AgentDecisionQuestion> Questions)> Requests { get; } = new();
+
+        public string ProviderName => "typesafe";
+
+        public string Model => "jev-test";
+
+        public bool IsEnabled => true;
+
+        public Task<IReadOnlyDictionary<string, AgentDecisionAnswer>> AskAsync(
+            string state,
+            IReadOnlyDictionary<string, AgentDecisionQuestion> questions,
+            CancellationToken ct)
+        {
+            Requests.Add((state, questions));
+            var answers = new Dictionary<string, AgentDecisionAnswer>(StringComparer.Ordinal);
+            foreach (var pair in questions)
+            {
+                answers[pair.Key] = pair.Key == "q0"
+                    ? ChoiceAnswer(new Dictionary<string, double> { ["c1"] = 0.92 })
+                    : ChoiceAnswer(new Dictionary<string, double> { ["c2"] = 0.88 });
+            }
+
+            return Task.FromResult<IReadOnlyDictionary<string, AgentDecisionAnswer>>(answers);
+        }
+    }
+
     /// <summary>Writes the classifier to a temp file and removes it after the body ran.</summary>
     private static async Task<ToolResult> WithClassifier(string content, Func<string, Task<ToolResult>> body)
     {

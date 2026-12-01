@@ -33,7 +33,7 @@ public sealed partial class AgentMainViewModel
         if (_dispatcher.CheckAccess())
             hide();
         else
-            _ = _dispatcher.InvokeAsync(hide);
+            FireAndForget(_dispatcher.InvokeAsync(hide), nameof(OnConfirmationFinished));
     }
 
     [ObservableProperty]
@@ -77,7 +77,7 @@ public sealed partial class AgentMainViewModel
         if (_dispatcher.CheckAccess())
             show();
         else
-            _ = _dispatcher.InvokeAsync(show);
+            FireAndForget(_dispatcher.InvokeAsync(show), nameof(OnConfirmationRequested));
     }
 
     [RelayCommand]

@@ -1,4 +1,5 @@
 ﻿using System.Globalization;
+using System.Text;
 using CommunityToolkit.Mvvm.Input;
 using SmartCon.Agent.Services;
 using SmartCon.Core.Logging;
@@ -13,6 +14,13 @@ namespace SmartCon.Agent.ViewModels;
 
 public sealed partial class AgentMainViewModel
 {
+    private const int StreamFlushIntervalMs = 40;
+    private readonly StringBuilder _pendingTextDelta = new();
+    private readonly StringBuilder _pendingReasoningDelta = new();
+    private readonly object _streamDeltaLock = new();
+    private int _lastStreamFlushTick;
+    private bool _streamFlushScheduled;
+
     private bool CanSend() =>
         !IsBusy
         && HasDocument
@@ -71,8 +79,13 @@ public sealed partial class AgentMainViewModel
 
             if (_currentAssistant is not null)
             {
+                FlushStreamDeltas();
                 FinalizeReasoning(_currentAssistant);
                 _currentAssistant.IsStreaming = false;
+            }
+            else
+            {
+                FlushStreamDeltas();
             }
 
             AddTurnCost(result.Usage);
@@ -84,6 +97,7 @@ public sealed partial class AgentMainViewModel
         }
         catch (OperationCanceledException)
         {
+            FlushStreamDeltas();
             if (_currentAssistant is not null)
             {
                 FinalizeReasoning(_currentAssistant);
@@ -98,6 +112,7 @@ public sealed partial class AgentMainViewModel
         }
         catch (Exception ex)
         {
+            FlushStreamDeltas();
             AddError(ex.Message);
             HasError = true;
             FinishTurn(null, session.Id);
@@ -105,6 +120,7 @@ public sealed partial class AgentMainViewModel
         }
         finally
         {
+            ClearPendingStreamDeltas();
             HideConfirmation();
 
             if (_currentAssistant is not null)
@@ -201,11 +217,11 @@ public sealed partial class AgentMainViewModel
     private bool CanPrimaryAction() => IsBusy || CanSend();
 
     /// <summary>
-    /// One composer action: while a turn is running the primary button is Stop;
-    /// when idle it is Send. When steer lands, a non-empty input during a turn
-    /// will switch this back to Send.
+    /// Единое действие кнопки отправки: во время активного хода останавливает выполнение,
+    /// в режиме ожидания отправляет сообщение. AllowConcurrentExecutions разрешает
+    /// нажатие «Стоп», даже когда ход запущен кликом по этой же кнопке.
     /// </summary>
-    [RelayCommand(CanExecute = nameof(CanPrimaryAction))]
+    [RelayCommand(CanExecute = nameof(CanPrimaryAction), AllowConcurrentExecutions = true)]
     private async Task PrimaryActionAsync()
     {
         if (IsBusy)
@@ -230,20 +246,16 @@ public sealed partial class AgentMainViewModel
                 break;
 
             case AgentProgressKind.TextDelta:
-                var textItem = EnsureAssistant();
-                if (textItem.IsReasoningStreaming)
-                    FinalizeReasoning(textItem);
-
-                textItem.Text += progress.Text ?? string.Empty;
-                _lastAssistantWithText = textItem;
+                EnqueueStreamDelta(isReasoning: false, progress.Text);
                 break;
 
             case AgentProgressKind.ReasoningDelta:
-                AppendReasoning(progress.Text);
+                EnqueueStreamDelta(isReasoning: true, progress.Text);
                 StatusText = S("Agent_Status_Thinking", "Думаю…");
                 break;
 
             case AgentProgressKind.ToolStarted:
+                FlushStreamDeltas();
                 if (_currentAssistant is not null)
                 {
                     FinalizeReasoning(_currentAssistant);
@@ -297,6 +309,7 @@ public sealed partial class AgentMainViewModel
                 break;
 
             case AgentProgressKind.TurnCompleted:
+                FlushStreamDeltas();
                 if (_currentAssistant is not null)
                 {
                     FinalizeReasoning(_currentAssistant);
@@ -326,10 +339,86 @@ public sealed partial class AgentMainViewModel
                 break;
 
             case AgentProgressKind.Error:
+                FlushStreamDeltas();
                 AddError(progress.Error ?? S("Agent_Status_Error", "Ошибка"));
                 HasError = true;
                 StatusText = S("Agent_Status_Error", "Ошибка");
                 break;
+        }
+    }
+
+    private void EnqueueStreamDelta(bool isReasoning, string? delta)
+    {
+        if (string.IsNullOrEmpty(delta))
+            return;
+
+        var flushNow = false;
+        lock (_streamDeltaLock)
+        {
+            if (isReasoning)
+                _pendingReasoningDelta.Append(delta);
+            else
+                _pendingTextDelta.Append(delta);
+
+            var elapsedMs = unchecked(Environment.TickCount - _lastStreamFlushTick);
+            if (_currentAssistant is null || elapsedMs >= StreamFlushIntervalMs)
+                flushNow = true;
+            else if (!_streamFlushScheduled)
+            {
+                _streamFlushScheduled = true;
+                FireAndForget(FlushStreamDeltasDelayedAsync(), nameof(FlushStreamDeltasDelayedAsync));
+            }
+        }
+
+        if (flushNow)
+            FlushStreamDeltas();
+    }
+
+    private async Task FlushStreamDeltasDelayedAsync()
+    {
+        await Task.Delay(StreamFlushIntervalMs).ConfigureAwait(true);
+        FlushStreamDeltas();
+    }
+
+    private void FlushStreamDeltas()
+    {
+        string? reasoningChunk;
+        string? textChunk;
+        lock (_streamDeltaLock)
+        {
+            _streamFlushScheduled = false;
+            if (_pendingReasoningDelta.Length == 0 && _pendingTextDelta.Length == 0)
+                return;
+
+            reasoningChunk = _pendingReasoningDelta.Length > 0 ? _pendingReasoningDelta.ToString() : null;
+            textChunk = _pendingTextDelta.Length > 0 ? _pendingTextDelta.ToString() : null;
+            _pendingReasoningDelta.Clear();
+            _pendingTextDelta.Clear();
+            _lastStreamFlushTick = Environment.TickCount;
+        }
+
+        // Батчим обновление стримингового пузыря до ~25 FPS, снижая нагрузку на WPF layout.
+        if (!string.IsNullOrEmpty(reasoningChunk))
+            AppendReasoning(reasoningChunk);
+
+        if (!string.IsNullOrEmpty(textChunk))
+        {
+            var textItem = EnsureAssistant();
+            if (textItem.IsReasoningStreaming)
+                FinalizeReasoning(textItem);
+
+            textItem.Text += textChunk;
+            _lastAssistantWithText = textItem;
+        }
+    }
+
+    private void ClearPendingStreamDeltas()
+    {
+        lock (_streamDeltaLock)
+        {
+            _streamFlushScheduled = false;
+            _pendingReasoningDelta.Clear();
+            _pendingTextDelta.Clear();
         }
     }
 

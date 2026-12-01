@@ -1,13 +1,14 @@
 using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
+using SmartCon.Core.Logging;
 using SmartCon.Core.Models.Agent;
 using SmartCon.Core.Services.Agent;
 using SmartCon.Core.Services.Interfaces.Agent;
 
 namespace SmartCon.Agent.Services.Storage;
 
-public sealed class SqliteAgentConversationStore : IAgentConversationStore
+public sealed class SqliteAgentConversationStore : IAgentConversationStore, IAgentSessionToolStateStore
 {
     private readonly AgentDatabase _database;
 
@@ -25,8 +26,7 @@ public sealed class SqliteAgentConversationStore : IAgentConversationStore
         var now = DateTime.UtcNow;
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 INSERT INTO sessions(id, document_id, title, document_path, revit_version,
@@ -57,8 +57,7 @@ VALUES(@id, @documentId, @title, @documentPath, @revitVersion, @createdAt, @upda
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id, document_id, title, document_path, revit_version, created_at, updated_at, token_count
@@ -85,8 +84,7 @@ LIMIT @limit;";
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id, document_id, title, document_path, revit_version, created_at, updated_at, token_count
@@ -104,9 +102,8 @@ FROM sessions WHERE id = @id;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
-            using var transaction = connection.BeginTransaction();
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var command = connection.CreateCommand())
             {
@@ -154,8 +151,7 @@ WHERE id = @id;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT role, content, reasoning_content, tool_calls_json, tool_call_id, attachments_json,
@@ -180,8 +176,7 @@ ORDER BY rowid;";
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE sessions SET title = @title, updated_at = @updatedAt WHERE id = @id;";
             command.Parameters.AddWithValue("@title", title);
@@ -198,9 +193,8 @@ ORDER BY rowid;";
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
-            using var transaction = connection.BeginTransaction();
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(deferred: false);
 
             Execute(connection, transaction, "DELETE FROM messages WHERE session_id = @id;", conversationId);
             Execute(connection, transaction, "DELETE FROM tool_calls WHERE session_id = @id;", conversationId);
@@ -214,6 +208,94 @@ ORDER BY rowid;";
         }
 
         return Task.CompletedTask;
+    }
+
+    /// <summary>
+    /// Читает сохранённое состояние замороженных инструментов и выданных паков-скиллов для сессии.
+    /// </summary>
+    public Task<AgentSessionToolState?> GetToolStateAsync(Guid conversationId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        lock (_database.WriteLock)
+        {
+            using var connection = _database.OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = @"
+SELECT frozen_tools_json, sent_skills_json
+FROM sessions
+WHERE id = @id;";
+            command.Parameters.AddWithValue("@id", conversationId.ToString("D"));
+
+            using var reader = command.ExecuteReader();
+            if (!reader.Read())
+                return Task.FromResult<AgentSessionToolState?>(null);
+
+            if (reader.IsDBNull(0) && reader.IsDBNull(1))
+                return Task.FromResult<AgentSessionToolState?>(null);
+
+            var frozen = DeserializeStringList(
+                reader.IsDBNull(0) ? null : reader.GetString(0),
+                "frozen_tools_json");
+            var skills = DeserializeStringList(
+                reader.IsDBNull(1) ? null : reader.GetString(1),
+                "sent_skills_json");
+
+            return Task.FromResult<AgentSessionToolState?>(new AgentSessionToolState
+            {
+                FrozenToolNames = frozen,
+                SentPackSkills = skills
+            });
+        }
+    }
+
+    /// <summary>
+    /// Сохраняет замороженный набор инструментов и выданные паки-скиллы в строку таблицы <c>sessions</c>.
+    /// </summary>
+    public Task SaveToolStateAsync(
+        Guid conversationId,
+        AgentSessionToolState state,
+        CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        if (state is null) throw new ArgumentNullException(nameof(state));
+
+        var frozenJson = JsonSerializer.Serialize(state.FrozenToolNames);
+        var skillsJson = JsonSerializer.Serialize(state.SentPackSkills);
+
+        lock (_database.WriteLock)
+        {
+            using var connection = _database.OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = @"
+UPDATE sessions
+SET frozen_tools_json = @frozenToolsJson,
+    sent_skills_json = @sentSkillsJson
+WHERE id = @id;";
+            command.Parameters.AddWithValue("@frozenToolsJson", frozenJson);
+            command.Parameters.AddWithValue("@sentSkillsJson", skillsJson);
+            command.Parameters.AddWithValue("@id", conversationId.ToString("D"));
+            command.ExecuteNonQuery();
+        }
+
+        return Task.CompletedTask;
+    }
+
+    private static IReadOnlyList<string> DeserializeStringList(string? json, string columnName)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return Array.Empty<string>();
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(json!) ?? new List<string>();
+        }
+        catch (JsonException ex)
+        {
+            SmartConLogger.Warn(
+                "Agent conversation store: corrupted " + columnName + " ignored: " + ex.Message +
+                " [Action: session will re-freeze tools and re-deliver pack skills as needed]");
+            return Array.Empty<string>();
+        }
     }
 
     private static void Execute(
@@ -318,7 +400,18 @@ ORDER BY rowid LIMIT 1;";
     {
         if (string.IsNullOrWhiteSpace(json))
             return Array.Empty<AgentToolCall>();
-        return JsonSerializer.Deserialize<List<AgentToolCall>>(json!) ?? new List<AgentToolCall>();
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<AgentToolCall>>(json!) ?? new List<AgentToolCall>();
+        }
+        catch (JsonException ex)
+        {
+            SmartConLogger.Warn(
+                "Agent conversation store: corrupted tool_calls_json ignored: " + ex.Message +
+                " [Action: conversation history continues without the malformed tool call list]");
+            return Array.Empty<AgentToolCall>();
+        }
     }
 
     private static string? SerializeAttachments(IReadOnlyList<AgentAttachment> attachments) =>
@@ -328,7 +421,18 @@ ORDER BY rowid LIMIT 1;";
     {
         if (string.IsNullOrWhiteSpace(json))
             return Array.Empty<AgentAttachment>();
-        return JsonSerializer.Deserialize<List<AgentAttachment>>(json!) ?? new List<AgentAttachment>();
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<AgentAttachment>>(json!) ?? new List<AgentAttachment>();
+        }
+        catch (JsonException ex)
+        {
+            SmartConLogger.Warn(
+                "Agent conversation store: corrupted attachments_json ignored: " + ex.Message +
+                " [Action: conversation history continues without the malformed attachments]");
+            return Array.Empty<AgentAttachment>();
+        }
     }
 
     private static string Format(DateTime value) =>

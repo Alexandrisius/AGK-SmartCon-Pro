@@ -87,8 +87,6 @@ public sealed partial class JobRunner
 
     private void TryFail(JobRecord job, string code, string detail)
     {
-        using var _scope = SmartConLogger.BeginScope("AgentJob", ("Method", "TryFail"));
-
         try
         {
             var latest = Sync(_store.GetAsync(job.JobId, CancellationToken.None));
@@ -100,6 +98,8 @@ public sealed partial class JobRunner
             lock (_gate)
             {
                 _previewWarnings.Remove(job.JobId);
+                _finalVerifiedSeqs.Remove(job.JobId);
+                _retryCursorSeqs.Remove(job.JobId);
             }
 
             Sync(_store.MarkFinishedAsync(job.JobId, JobState.Failed, code, detail, CancellationToken.None));

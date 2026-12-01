@@ -189,6 +189,14 @@ public abstract partial class AgentWriteToolBase : IAgentTool, IAgentToolPreflig
                     "Start a new request in the current document.");
             }
 
+            // Ранняя проверка режима только для чтения до старта транзакции или worksharing-подготовки.
+            if (document.IsReadOnly)
+            {
+                return WriteOutcome.Fail(
+                    "document_read_only",
+                    "The active document is read-only and cannot be modified.");
+            }
+
             var outcome = new WriteOutcome
             {
                 DocumentPath = document.PathName,
@@ -196,34 +204,39 @@ public abstract partial class AgentWriteToolBase : IAgentTool, IAgentToolPreflig
                 DocumentVersion = AgentDocumentState.Capture(document)
             };
 
-            if (document.IsWorkshared)
+            WorksharingScope = AgentWorksharingScope.None;
+            try
             {
-                // A local copy is a normal editable document. The only difference
-                // is ownership: an element owned by another user, an out-of-date
-                // element or a non-editable workset rolls the whole transaction
-                // back, so the batch takes ownership first and skips what stayed
-                // unavailable. A detached copy has no central to borrow from.
-                WorksharingScope = AgentWorksharingScope.Create(document);
-                var worksharingFailure =
-                    PrepareWorksharing(document, args, outcome, dryRun, ct);
-                if (worksharingFailure is not null)
-                    return worksharingFailure;
-            }
-            else
-            {
-                WorksharingScope = AgentWorksharingScope.None;
-                outcome.Data["worksharing"] = WorksharingScope.ToPayload();
-            }
+                if (document.IsWorkshared)
+                {
+                    // Локальная копия является обычным редактируемым документом, но требует
+                    // захвата владения или проверки заблокированных рабочих наборов заранее.
+                    WorksharingScope = AgentWorksharingScope.Create(document);
+                    var worksharingFailure =
+                        PrepareWorksharing(document, args, outcome, dryRun, ct);
+                    if (worksharingFailure is not null)
+                        return worksharingFailure;
+                }
+                else
+                {
+                    outcome.Data["worksharing"] = WorksharingScope.ToPayload();
+                }
 
-            if (ManagesOwnTransactions)
-            {
-                ExecuteOutsideTransaction(document, args, dryRun, outcome, ct);
+                if (ManagesOwnTransactions)
+                {
+                    ExecuteOutsideTransaction(document, args, dryRun, outcome, ct);
+                    return outcome;
+                }
+
+                ExecuteInTransaction(document, args, dryRun, outcome, ct);
+                AfterTransaction(document, args, dryRun, outcome, ct);
                 return outcome;
             }
-
-            ExecuteInTransaction(document, args, dryRun, outcome, ct);
-            AfterTransaction(document, args, dryRun, outcome, ct);
-            return outcome;
+            finally
+            {
+                // Гарантированно очищаем scope рабочего документа на выходе из транзакционного контура.
+                WorksharingScope = AgentWorksharingScope.None;
+            }
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -238,7 +251,7 @@ public abstract partial class AgentWriteToolBase : IAgentTool, IAgentToolPreflig
         }
     }
 
-    private void ExecuteInTransaction(
+    private protected void ExecuteInTransaction(
         Document document,
         JsonElement args,
         bool dryRun,

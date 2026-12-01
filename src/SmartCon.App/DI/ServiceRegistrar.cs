@@ -434,7 +434,8 @@ public static partial class ServiceRegistrar
         var jobPumpEvent = ExternalEvent.Create(jobPumpHandler);
         jobPumpHandler.Attach(jobPumpEvent);
         jobRunner.Initialize(() => jobPumpEvent.Raise());
-        services.AddSingleton(jobPumpHandler);
+        // Регистрируем через фабрику, чтобы DI-контейнер вызвал Dispose() при завершении Revit.
+        services.AddSingleton(_ => jobPumpHandler);
 
         services.AddSingleton<IAgentSelectionProvider, RevitAgentSelectionProvider>();
         services.AddRevitAgentTools();

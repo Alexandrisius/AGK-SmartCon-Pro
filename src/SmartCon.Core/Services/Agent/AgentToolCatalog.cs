@@ -775,7 +775,12 @@ public static class AgentToolCatalog
             Synonyms = card?.Synonyms ?? Array.Empty<string>(),
             NegativeExamples = card?.NegativeExamples ?? Array.Empty<string>(),
             Idempotent = card?.Idempotent ?? false,
-            TimeoutMs = card?.TimeoutMs ?? 30000,
+            AlwaysStoreResult = definition.AlwaysStoreResult,
+            // Дефолт AgentToolDefinition.TimeoutMs равен 30_000: если тул сам поднял таймаут выше
+            // (например classify_types = 600_000), карточка не должна его урезать.
+            TimeoutMs = definition.TimeoutMs > 30000
+                ? System.Math.Max(definition.TimeoutMs, card?.TimeoutMs ?? 0)
+                : (card?.TimeoutMs ?? (definition.TimeoutMs > 0 ? definition.TimeoutMs : 30000)),
             RequiredContext = card?.RequiredContext,
             BatchAnalogue = card?.BatchAnalogue
         };

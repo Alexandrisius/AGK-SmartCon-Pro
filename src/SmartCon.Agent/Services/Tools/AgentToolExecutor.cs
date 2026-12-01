@@ -245,6 +245,19 @@ public sealed partial class AgentToolExecutor : IToolExecutor
         return true;
     }
 
+    /// <summary>Инструменты записи, изменения которых не откатываются через undo_last.</summary>
+    private static readonly HashSet<string> IrreversibleWriteTools =
+        new(StringComparer.Ordinal)
+        {
+            "set_filter_rules",
+            "merge_duplicate_filters",
+            "remove_project_parameter",
+            "remove_family_parameter",
+            "discard_change_set",
+            "save_document",
+            "set_shared_parameter_file"
+        };
+
     private async Task<AgentConfirmationResult> RequestConfirmationAsync(
         AgentToolDefinition definition,
         JsonElement args,
@@ -258,8 +271,9 @@ public sealed partial class AgentToolExecutor : IToolExecutor
         if (definition.Risk == AgentToolRisk.Destructive)
             risks.Add("destructive operation");
 
-        if (string.Equals(definition.Name, "execute_plan", StringComparison.Ordinal)
-            && !TryGetPlanRisk(args, out _, out _))
+        var isExecutePlan = string.Equals(definition.Name, "execute_plan", StringComparison.Ordinal);
+        var planHasIrreversibleStep = isExecutePlan && PlanContainsIrreversibleStep(args);
+        if (isExecutePlan && !TryGetPlanRisk(args, out _, out _))
         {
             risks.Add("plan contains a destructive, nested or unknown step");
         }
@@ -267,8 +281,7 @@ public sealed partial class AgentToolExecutor : IToolExecutor
         if (string.Equals(definition.Name, "discard_change_set", StringComparison.Ordinal))
             risks.Add("closing the change set removes the undo path");
 
-        // #400: the rule tree is not restorable through the change set, so the
-        // overlay must carry the same line the dry-run warnings have.
+        // #400: правила фильтра не восстанавливаются через change set — предупреждаем в диалоге.
         var rulesNotUndoable =
             string.Equals(definition.Name, "set_filter_rules", StringComparison.Ordinal);
         if (rulesNotUndoable)
@@ -278,6 +291,10 @@ public sealed partial class AgentToolExecutor : IToolExecutor
                 "set_filter_rules с previousRules/previousCategories из dry-run");
         }
 
+        var reversible = definition.Risk != AgentToolRisk.Destructive
+                         && !IrreversibleWriteTools.Contains(definition.Name)
+                         && !planHasIrreversibleStep;
+
         var request = new AgentConfirmationRequest
         {
             ToolName = definition.Name,
@@ -286,11 +303,44 @@ public sealed partial class AgentToolExecutor : IToolExecutor
             Digest = digest,
             ArgumentsJson = rawArgs,
             AffectedCount = CountAffected(definition, args),
-            Reversible = !rulesNotUndoable,
+            Reversible = reversible,
             Risks = risks
         };
 
         return await _confirmation.RequestAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private bool PlanContainsIrreversibleStep(JsonElement args)
+    {
+        if (args.ValueKind != JsonValueKind.Object
+            || !args.TryGetProperty("steps", out var steps)
+            || steps.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        foreach (var step in steps.EnumerateArray())
+        {
+            if (step.ValueKind != JsonValueKind.Object
+                || !step.TryGetProperty("toolName", out var nameElement)
+                || nameElement.ValueKind != JsonValueKind.String)
+            {
+                continue;
+            }
+
+            var stepToolName = nameElement.GetString() ?? string.Empty;
+            if (IrreversibleWriteTools.Contains(stepToolName))
+                return true;
+
+            if (_registry.TryGet(stepToolName, out var stepTool)
+                && stepTool is not null
+                && stepTool.Definition.Risk == AgentToolRisk.Destructive)
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     private async Task WriteAuditAsync(

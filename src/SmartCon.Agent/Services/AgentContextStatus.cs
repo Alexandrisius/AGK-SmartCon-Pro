@@ -4,23 +4,25 @@ using SmartCon.Core.Models.Agent;
 namespace SmartCon.Agent.Services;
 
 /// <summary>
-/// Ephemeral status block appended to every request so the model sees the
-/// current context usage and any compaction that happened in this round. It is
-/// not persisted and is not part of the conversation history.
+/// Эфемерный блок статуса контекста, добавляемый в конец запроса только на лету:
+/// сообщает модели текущий раунд, расход контекстного окна и выполненную компакцию.
+/// Не сохраняется в историю диалога и передаётся с ролью <c>user</c>, чтобы не ломать KV-кэш провайдеров.
 /// </summary>
 public static class AgentContextStatus
 {
+    /// <summary>Оценочный резерв токенов на сериализацию блока статуса.</summary>
     public const int EstimatedTokens = 96;
 
     /// <summary>
-    /// Reminder appended after the tag when the previous answer of this round
-    /// was discarded because the provider stopped at the output token limit.
+    /// Напоминание о лимите вывода, добавляемое после тега, когда предыдущий ответ раунда
+    /// был отброшен из-за обрыва по <c>max_tokens</c>.
     /// </summary>
     private const string OutputCutReminder =
         "Your previous reply was cut off by the output token limit before it was complete " +
         "(reasoning tokens count toward the limit). Send it again: at most 3 tool calls, " +
         "compact arguments, do not restate tool results.";
 
+    /// <summary>Формирует текстовое содержимое XML-тега <c>&lt;context_status ... /&gt;</c>.</summary>
     public static string Build(
         int round,
         int elapsedMinutes,
@@ -69,6 +71,10 @@ public static class AgentContextStatus
         return builder.ToString();
     }
 
+    /// <summary>
+    /// Собирает эфемерное сообщение статуса с ролью <see cref="AgentRole.User"/>
+    /// вместо <c>system</c>, чтобы не инвалидировать KV-кэш системного префикса.
+    /// </summary>
     public static AgentMessage BuildMessage(
         int round,
         int elapsedMinutes,
@@ -76,6 +82,6 @@ public static class AgentContextStatus
         int contextLimit,
         AgentCompactionResult? compaction,
         int outputCut = 0) =>
-        AgentMessage.System(Build(
+        AgentMessage.User(Build(
             round, elapsedMinutes, contextTokens, contextLimit, compaction, outputCut));
 }

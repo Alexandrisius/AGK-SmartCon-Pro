@@ -138,8 +138,8 @@ internal static class AgentViewSelector
                 // case 3 feedback — the section was guessed from view names).
                 errorCode = "section_parameter_missing";
                 message = "No view in the document has a project parameter '" +
-                          AgentViewSection.ParameterName + "'. Create it with " +
-                          "add_project_shared_parameter (name '" +
+                          AgentViewSection.ParameterName + "' (or 'Раздел проекта' / 'Section'). " +
+                          "Create it with add_project_shared_parameter (name '" +
                           AgentViewSection.ParameterName + "', spec 'text', categories " +
                           "[views]), set it per view with set_parameters, or filter with " +
                           "nameContains.";

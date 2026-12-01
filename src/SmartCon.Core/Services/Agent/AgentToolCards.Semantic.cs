@@ -231,7 +231,7 @@ public static partial class AgentToolCards
                     "Запиши код, который назвал пользователь, без проверки по таблице"
                 },
                 Idempotent = true,
-                TimeoutMs = 300000,
+                TimeoutMs = 600000,
                 Bulk = true
             }
         };

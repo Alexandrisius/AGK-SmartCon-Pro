@@ -266,7 +266,8 @@ public sealed class SetFamilyParameterValuesTool : AgentFamilyWriteToolBase
                     Scope = parameter.IsInstance ? "instance" : "type",
                     TypeName = type.Name,
                     Storage = AgentFamilySpecs.StorageTypeName(oldValue.StorageType),
-                    Value = oldValue.ToRaw()
+                    Value = oldValue.ToRaw(),
+                    ExpectedValue = actual.ToRaw()
                 });
 
                 session.AddExpectations(type.Name, parameter, actual);

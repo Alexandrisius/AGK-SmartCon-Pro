@@ -141,4 +141,13 @@ public sealed class LoopGuardTests
         Assert.Equal(first, second);
         Assert.NotEqual(first, otherTool);
     }
+
+    [Fact]
+    public void Hash_IgnoresPropertyOrder()
+    {
+        var first = LoopGuard.Hash("query_elements", "{\"b\":2,\"a\":1}");
+        var second = LoopGuard.Hash("query_elements", "{\"a\":1,\"b\":2}");
+
+        Assert.Equal(first, second);
+    }
 }

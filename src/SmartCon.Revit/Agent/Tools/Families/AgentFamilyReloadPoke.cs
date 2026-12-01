@@ -74,19 +74,31 @@ internal static class AgentFamilyReloadPoke
     {
         try
         {
+            var existingNames = new HashSet<string>(
+                sourceDoc.FamilyManager.GetParameters().Select(p => p.Definition.Name),
+                StringComparer.OrdinalIgnoreCase);
             var pokeName = "__SmartConPoke__";
+            for (var i = 1; existingNames.Contains(pokeName); i++)
+                pokeName = "__SmartConPoke" + i + "__";
+
             using (var add = new Transaction(sourceDoc, "SmartCon Agent: Reload Poke (add)"))
             {
-                add.Start();
+                if (add.Start() != TransactionStatus.Started)
+                    return false;
+
                 AddScratchParameter(sourceDoc, pokeName);
-                add.Commit();
+                if (add.Commit() != TransactionStatus.Committed)
+                    return false;
             }
 
             using (var remove = new Transaction(sourceDoc, "SmartCon Agent: Reload Poke (remove)"))
             {
-                remove.Start();
+                if (remove.Start() != TransactionStatus.Started)
+                    return false;
+
                 RemoveScratchParameter(sourceDoc, pokeName);
-                remove.Commit();
+                if (remove.Commit() != TransactionStatus.Committed)
+                    return false;
             }
 
             SmartConLogger.Info(

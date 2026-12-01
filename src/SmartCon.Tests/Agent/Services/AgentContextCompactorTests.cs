@@ -469,6 +469,33 @@ public sealed partial class AgentContextCompactorTests
         "\"skills\":[{\"pack\":\"" + pack + "\",\"markdown\":\"## Пак " + pack +
         " — manual body\"}]}";
 
+    [Fact]
+    public async Task Masking_OldLoadToolPackResult_IsMaskedAndSkillPacksAreReportedForResend()
+    {
+        var summarizer = new FakeSummarizer();
+        var compactor = new AgentContextCompactor(summarizer);
+        var small = LargeToolPayload(50);
+        var messages = new List<AgentMessage>
+        {
+            AssistantCall("lp", "load_tool_pack"),
+            AgentMessage.ToolResult("lp", LoadToolPackResultWithSkill("filters"))
+        };
+        for (var index = 0; index < 4; index++)
+        {
+            messages.Add(AssistantCall("call_" + index, "get_test"));
+            messages.Add(AgentMessage.ToolResult("call_" + index, LargeToolPayload(3000)));
+        }
+        messages.Add(AssistantCall("recent", "get_test"));
+        messages.Add(AgentMessage.ToolResult("recent", small));
+
+        var result = await compactor.CompactAsync(
+            Request(messages, keepRecentToolResults: 1), CancellationToken.None);
+
+        var lpMessage = Assert.Single(result.Messages, m => m.ToolCallId == "lp");
+        Assert.DoesNotContain("## Пак filters", lpMessage.Content!, StringComparison.Ordinal);
+        Assert.Contains("filters", result.SkillPacksToResend);
+    }
+
     internal sealed class FakeSummarizer : IAgentSummarizer
     {
         public List<string> Inputs { get; } = new();

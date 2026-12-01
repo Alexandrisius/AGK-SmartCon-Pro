@@ -130,6 +130,16 @@ public sealed partial class App : AppBase
 
     private static void OnShutdownCore()
     {
+#if REVIT2023_OR_GREATER
+        try
+        {
+            SmartCon.Revit.Agent.AgentBackgroundDocuments.CloseAllOpenedByAgent();
+        }
+        catch
+        {
+            // Очистка фоновых документов при закрытии Revit не должна срывать shutdown.
+        }
+#endif
         TryLaunchUpdater();
         ServiceLocator.Dispose();
     }

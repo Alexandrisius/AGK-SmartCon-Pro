@@ -200,7 +200,8 @@ public sealed partial class ToolStormTracker
         int round,
         List<string> hints)
     {
-        var key = toolName + "\n" + argumentsJson.Trim();
+        var key = ToolCallIdentity.Canonical(toolName, argumentsJson)
+            ?? (toolName + "\n" + argumentsJson.Trim());
         if (!_identicalCalls.TryGetValue(key, out var call))
         {
             call = new IdenticalCall();

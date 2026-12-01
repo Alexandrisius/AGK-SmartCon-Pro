@@ -3,19 +3,24 @@ using System.Collections.Specialized;
 using System.ComponentModel;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Media;
 using System.Windows.Threading;
 
 namespace SmartCon.UI.Behaviors;
 
 /// <summary>
-/// Keeps a chat transcript pinned to the live tail: a new item and streamed
-/// text inside the existing items both scroll the list to the end. A reader
-/// who scrolled away from the tail is left alone until a new item arrives.
+/// Удерживает список сообщений чата прокрученным к актуальному хвосту: появление нового
+/// элемента или дозапись потокового текста прокручивает контейнер вниз, если пользователь
+/// не открутил историю вверх вручную. Поддерживает как <see cref="ScrollViewer"/>,
+/// так и виртуализуемые <see cref="ItemsControl"/> / <see cref="ListBox"/>.
 /// </summary>
 public static class ChatAutoScrollBehavior
 {
     private const double TailTolerance = 2.0;
 
+    /// <summary>
+    /// Коллекция сообщений, за изменениями которой следит поведение автопрокрутки.
+    /// </summary>
     public static readonly DependencyProperty ItemsSourceProperty =
         DependencyProperty.RegisterAttached(
             "ItemsSource",
@@ -40,7 +45,7 @@ public static class ChatAutoScrollBehavior
     private static readonly DependencyProperty TrackedItemsProperty =
         DependencyProperty.RegisterAttached(
             "TrackedItems",
-            typeof(List<INotifyPropertyChanged>),
+            typeof(HashSet<INotifyPropertyChanged>),
             typeof(ChatAutoScrollBehavior),
             new PropertyMetadata(null));
 
@@ -51,71 +56,165 @@ public static class ChatAutoScrollBehavior
             typeof(ChatAutoScrollBehavior),
             new PropertyMetadata(false));
 
+    private static readonly DependencyProperty LoadedHandlerProperty =
+        DependencyProperty.RegisterAttached(
+            "LoadedHandler",
+            typeof(RoutedEventHandler),
+            typeof(ChatAutoScrollBehavior),
+            new PropertyMetadata(null));
+
+    /// <summary>Назначает коллекцию сообщений для автопрокрутки элемента.</summary>
     public static void SetItemsSource(DependencyObject element, IEnumerable? value) =>
         element.SetValue(ItemsSourceProperty, value);
 
+    /// <summary>Возвращает коллекцию сообщений, привязанную к элементу.</summary>
     public static IEnumerable? GetItemsSource(DependencyObject element) =>
         (IEnumerable?)element.GetValue(ItemsSourceProperty);
 
+    /// <summary>
+    /// Переподписывает обработчики коллекции, элементов и события загрузки при смене источника.
+    /// </summary>
     private static void OnItemsSourceChanged(DependencyObject d, DependencyPropertyChangedEventArgs e)
     {
-        if (d is not ScrollViewer scrollViewer)
+        if (d is not ScrollViewer && d is not ItemsControl)
             return;
 
         if (e.OldValue is INotifyCollectionChanged oldSource
-            && scrollViewer.GetValue(CollectionHandlerProperty) is NotifyCollectionChangedEventHandler oldHandler)
+            && d.GetValue(CollectionHandlerProperty) is NotifyCollectionChangedEventHandler oldHandler)
         {
             oldSource.CollectionChanged -= oldHandler;
-            scrollViewer.ClearValue(CollectionHandlerProperty);
+            d.ClearValue(CollectionHandlerProperty);
         }
-        DetachItems(scrollViewer);
+        DetachLoadedHandler(d);
+        DetachItems(d);
 
         if (e.NewValue is not IEnumerable newSource || e.NewValue is not INotifyCollectionChanged newNotifier)
             return;
 
-        NotifyCollectionChangedEventHandler collectionHandler = (_, _) =>
+        // Инкрементально обновляем подписки только для затронутых элементов (O(1) на Add/Remove),
+        // чтобы не делать O(N²) переподписку всего списка на каждый чанк.
+        NotifyCollectionChangedEventHandler collectionHandler = (_, args) =>
         {
-            AttachItems(scrollViewer, newSource);
-            ScheduleScroll(scrollViewer, force: true);
+            ApplyCollectionChange(d, newSource, args);
+            // При Reset (загрузка/смена сессии) прокручиваем безусловно; при дозаписи — только если лента уже внизу.
+            ScheduleScroll(d, force: args.Action == NotifyCollectionChangedAction.Reset);
         };
         newNotifier.CollectionChanged += collectionHandler;
-        scrollViewer.SetValue(CollectionHandlerProperty, collectionHandler);
+        d.SetValue(CollectionHandlerProperty, collectionHandler);
 
-        // The item type lives in a module the UI library does not reference, so the
-        // streamed properties are matched by name.
+        // Элемент модели представления находится в другом модуле без прямой ссылки из UI-библиотеки,
+        // поэтому потоковые свойства отслеживаются по именам.
         PropertyChangedEventHandler itemHandler = (_, args) =>
         {
             if (args.PropertyName is "Text" or "ReasoningText")
-                ScheduleScroll(scrollViewer, force: false);
+                ScheduleScroll(d, force: false);
         };
-        scrollViewer.SetValue(ItemHandlerProperty, itemHandler);
-        AttachItems(scrollViewer, newSource);
+        d.SetValue(ItemHandlerProperty, itemHandler);
+        AttachItems(d, newSource);
+
+        // Внутренний ScrollViewer у ListBox появляется только после применения шаблона при Loaded.
+        if (d is ItemsControl && d is FrameworkElement fe)
+        {
+            if (fe.IsLoaded)
+            {
+                ScheduleScroll(d, force: true);
+            }
+            else
+            {
+                RoutedEventHandler? loadedHandler = null;
+                loadedHandler = (_, _) =>
+                {
+                    fe.Loaded -= loadedHandler;
+                    d.ClearValue(LoadedHandlerProperty);
+                    ScheduleScroll(d, force: true);
+                };
+                fe.Loaded += loadedHandler;
+                d.SetValue(LoadedHandlerProperty, loadedHandler);
+            }
+        }
     }
 
-    private static void AttachItems(ScrollViewer scrollViewer, IEnumerable source)
+    /// <summary>Снимает отложенный обработчик загрузки шаблона, если он был зарегистрирован.</summary>
+    private static void DetachLoadedHandler(DependencyObject target)
     {
-        DetachItems(scrollViewer);
-        if (scrollViewer.GetValue(ItemHandlerProperty) is not PropertyChangedEventHandler handler)
+        if (target is FrameworkElement fe
+            && target.GetValue(LoadedHandlerProperty) is RoutedEventHandler oldLoaded)
+        {
+            fe.Loaded -= oldLoaded;
+            target.ClearValue(LoadedHandlerProperty);
+        }
+    }
+
+    /// <summary>Инкрементально обновляет подписки на PropertyChanged изменённых сообщений.</summary>
+    private static void ApplyCollectionChange(
+        DependencyObject target,
+        IEnumerable source,
+        NotifyCollectionChangedEventArgs args)
+    {
+        if (args.Action == NotifyCollectionChangedAction.Move)
             return;
 
-        var tracked = new List<INotifyPropertyChanged>();
+        if (args.Action == NotifyCollectionChangedAction.Reset)
+        {
+            AttachItems(target, source);
+            return;
+        }
+
+        if (target.GetValue(ItemHandlerProperty) is not PropertyChangedEventHandler handler)
+            return;
+
+        var tracked = target.GetValue(TrackedItemsProperty) as HashSet<INotifyPropertyChanged>;
+        if (tracked is null)
+        {
+            tracked = new HashSet<INotifyPropertyChanged>();
+            target.SetValue(TrackedItemsProperty, tracked);
+        }
+
+        if (args.OldItems is not null)
+        {
+            foreach (var oldItem in args.OldItems)
+            {
+                if (oldItem is INotifyPropertyChanged notifier && tracked.Remove(notifier))
+                    notifier.PropertyChanged -= handler;
+            }
+        }
+
+        if (args.NewItems is not null)
+        {
+            foreach (var newItem in args.NewItems)
+            {
+                if (newItem is INotifyPropertyChanged notifier && tracked.Add(notifier))
+                    notifier.PropertyChanged += handler;
+            }
+        }
+    }
+
+    /// <summary>Полностью переподписывает элементы текущей коллекции при инициализации или Reset.</summary>
+    private static void AttachItems(DependencyObject target, IEnumerable source)
+    {
+        DetachItems(target);
+        if (target.GetValue(ItemHandlerProperty) is not PropertyChangedEventHandler handler)
+            return;
+
+        var tracked = new HashSet<INotifyPropertyChanged>();
         foreach (var item in source)
         {
             if (item is not INotifyPropertyChanged notifier)
                 continue;
 
-            notifier.PropertyChanged += handler;
-            tracked.Add(notifier);
+            if (tracked.Add(notifier))
+                notifier.PropertyChanged += handler;
         }
-        scrollViewer.SetValue(TrackedItemsProperty, tracked);
+        target.SetValue(TrackedItemsProperty, tracked);
     }
 
-    private static void DetachItems(ScrollViewer scrollViewer)
+    /// <summary>Отписывает все ранее отслеживаемые сообщения.</summary>
+    private static void DetachItems(DependencyObject target)
     {
-        if (scrollViewer.GetValue(TrackedItemsProperty) is not List<INotifyPropertyChanged> tracked)
+        if (target.GetValue(TrackedItemsProperty) is not HashSet<INotifyPropertyChanged> tracked)
             return;
 
-        if (scrollViewer.GetValue(ItemHandlerProperty) is PropertyChangedEventHandler handler)
+        if (target.GetValue(ItemHandlerProperty) is PropertyChangedEventHandler handler)
         {
             foreach (var item in tracked)
                 item.PropertyChanged -= handler;
@@ -123,24 +222,53 @@ public static class ChatAutoScrollBehavior
         tracked.Clear();
     }
 
-    private static void ScheduleScroll(ScrollViewer scrollViewer, bool force)
+    /// <summary>Планирует асинхронную прокрутку в конец ленты с приоритетом Background.</summary>
+    private static void ScheduleScroll(DependencyObject target, bool force)
     {
+        var scrollViewer = ResolveScrollViewer(target);
+        if (scrollViewer is null)
+            return;
+
         if (!force && !IsAtTail(scrollViewer))
             return;
 
-        if (scrollViewer.GetValue(ScrollScheduledProperty) is true)
+        if (target.GetValue(ScrollScheduledProperty) is true)
             return;
 
-        scrollViewer.SetValue(ScrollScheduledProperty, true);
-        scrollViewer.Dispatcher.BeginInvoke(
+        target.SetValue(ScrollScheduledProperty, true);
+        target.Dispatcher.BeginInvoke(
             new Action(() =>
             {
-                scrollViewer.ClearValue(ScrollScheduledProperty);
-                scrollViewer.ScrollToEnd();
+                target.ClearValue(ScrollScheduledProperty);
+                var currentViewer = ResolveScrollViewer(target);
+                currentViewer?.ScrollToEnd();
             }),
             DispatcherPriority.Background);
     }
 
+    /// <summary>Возвращает сам ScrollViewer или находит его внутри визуального дерева ListBox.</summary>
+    private static ScrollViewer? ResolveScrollViewer(DependencyObject target) =>
+        target as ScrollViewer ?? FindVisualChild<ScrollViewer>(target);
+
+    /// <summary>Рекурсивно ищет первый дочерний элемент заданного типа в визуальном дереве.</summary>
+    private static T? FindVisualChild<T>(DependencyObject root) where T : DependencyObject
+    {
+        var count = VisualTreeHelper.GetChildrenCount(root);
+        for (var i = 0; i < count; i++)
+        {
+            var child = VisualTreeHelper.GetChild(root, i);
+            if (child is T match)
+                return match;
+
+            var nested = FindVisualChild<T>(child);
+            if (nested is not null)
+                return nested;
+        }
+
+        return null;
+    }
+
+    /// <summary>Проверяет, находится ли область прокрутки вблизи нижнего края списка.</summary>
     private static bool IsAtTail(ScrollViewer scrollViewer) =>
         scrollViewer.ScrollableHeight <= 0
         || scrollViewer.VerticalOffset >= scrollViewer.ScrollableHeight - TailTolerance;

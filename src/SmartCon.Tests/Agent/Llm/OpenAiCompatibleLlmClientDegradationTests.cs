@@ -169,6 +169,27 @@ public sealed class OpenAiCompatibleLlmClientDegradationTests
         Assert.Equal(3, handler.Calls);
     }
 
+    [Fact]
+    public async Task SettingsChanged_ResetsRememberedProviderDegradation()
+    {
+        var settings = ZaiSettings();
+        var handler = new ScriptedHandler();
+        handler.QueueBadRequest(
+            """{"error":{"code":"400","message":"Invalid parameter: reasoning_effort value \"max\" is not supported"}}""");
+        using var client = new OpenAiCompatibleLlmClient(settings, handler);
+
+        await DrainAsync(client);
+        Assert.Contains("\"reasoning_effort\":\"xhigh\"", handler.Bodies[1], StringComparison.Ordinal);
+
+        // Переключаем провайдера в настройках: деградация старого провайдера должна сброситься,
+        // а новый запрос пойти с настройками нового провайдера.
+        settings.Apply("openrouter", "deepseek/deepseek-v4.1-flash-1017", "sk-or-new");
+        handler.QueueSuccess();
+        await DrainAsync(client);
+
+        Assert.Contains("\"reasoning\":{\"effort\":\"max\"}", handler.Bodies[2], StringComparison.Ordinal);
+    }
+
     /// <summary>Handler with a queue of HTTP outcomes that records every body.</summary>
     private sealed class ScriptedHandler : HttpMessageHandler
     {

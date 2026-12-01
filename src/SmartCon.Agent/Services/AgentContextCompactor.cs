@@ -16,6 +16,7 @@ namespace SmartCon.Agent.Services;
 public sealed partial class AgentContextCompactor : IAgentContextCompactor
 {
     private const int CircuitBreakerThreshold = 3;
+    private static readonly TimeSpan CircuitBreakerCooldown = TimeSpan.FromMinutes(5);
 
     /// <summary>
     /// Turn-start projection only runs once the raw history reaches the compaction
@@ -31,6 +32,7 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
     private readonly int _summaryMaxOutputTokens;
 
     private int _consecutiveFailures;
+    private DateTime _circuitOpenedAtUtc;
 
     public AgentContextCompactor(
         IAgentSummarizer summarizer,
@@ -97,7 +99,17 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
         var masked = MaskOldToolResults(
             messages, request.KeepRecentToolResults, out var maskedCount);
         var maskedTokens = Estimate(request, masked, afterCompaction: true);
-        if (maskedTokens <= limit)
+        var effectiveMaskedTokens = maskedTokens;
+        if (maskedCount > 0 && request.Estimator is not null && request.PostEstimator is not null)
+        {
+            // При завышенной нижней границе от prompt_tokens провайдера учитываем только реальную
+            // экономию от маскирования, чтобы не пропустить шаги 2/3 при переполнении контекста.
+            var rawBefore = Estimate(request, messages, afterCompaction: true);
+            var saving = Math.Max(0, rawBefore - maskedTokens);
+            effectiveMaskedTokens = Math.Max(maskedTokens, tokensBefore - saving);
+        }
+
+        if (maskedCount > 0 && effectiveMaskedTokens <= limit)
         {
             SmartConLogger.Info(
                 "Agent context: masking only, " + maskedCount + " tool result(s), " +
@@ -134,11 +146,37 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
             };
         }
 
+        if (_consecutiveFailures >= CircuitBreakerThreshold
+            && DateTime.UtcNow - _circuitOpenedAtUtc >= CircuitBreakerCooldown)
+        {
+            // После паузы переводим circuit breaker в half-open на одну пробную попытку суммаризации.
+            _consecutiveFailures = CircuitBreakerThreshold - 1;
+            SmartConLogger.Info(
+                "Agent context: summarizer circuit breaker half-open after cooldown, retrying summary");
+        }
+
         if (_consecutiveFailures < CircuitBreakerThreshold)
         {
             try
             {
                 var cut = ComputeCut(masked, request);
+                if (cut == 1
+                    && masked[0].SessionIndex == 0
+                    && (masked[0].Content ?? string.Empty).StartsWith(
+                        "<conversation_checkpoint>", StringComparison.Ordinal))
+                {
+                    // Не пересуммаризируем одиночный синтетический чекпоинт без SessionIndex вхолостую.
+                    var expanded = AlignCut(masked, Math.Min(masked.Count - 1, 2));
+                    if (expanded <= 1 || expanded >= masked.Count)
+                    {
+                        return NothingToSummarize(
+                            masked, tokensBefore, maskedTokens, maskedCount,
+                            CollectSkillPacksToResend(messages, masked));
+                    }
+
+                    cut = expanded;
+                }
+
                 if (cut <= 0 || cut >= masked.Count)
                     return NothingToSummarize(
                         masked, tokensBefore, maskedTokens, maskedCount,
@@ -234,6 +272,7 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
 
                 if (_consecutiveFailures >= CircuitBreakerThreshold)
                 {
+                    _circuitOpenedAtUtc = DateTime.UtcNow;
                     SmartConLogger.Warn(
                         "Agent context: summarizer circuit breaker opened after " +
                         CircuitBreakerThreshold + " failures [Action: check the summary model " +
@@ -335,13 +374,23 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
         var preserved = new List<AgentMessage>();
         for (var index = 0; index < cut; index++)
         {
-            if (messages[index].Role == AgentRole.System)
+            if (messages[index].Role == AgentRole.System
+                && IsEssentialSystemContext(messages[index].Content))
+            {
                 preserved.Add(messages[index]);
+            }
         }
 
+        // Возвращаем фактическое число отброшенных сообщений с учётом сохранённого baseline/checkpoint.
+        var dropped = cut - preserved.Count;
         preserved.AddRange(messages.Skip(cut));
-        return (preserved, cut);
+        return (preserved, dropped);
     }
+
+    private static bool IsEssentialSystemContext(string? content) =>
+        !string.IsNullOrEmpty(content)
+        && (content!.StartsWith(AgentSystemPrompt.SessionContextHeader, StringComparison.Ordinal)
+            || content.StartsWith("<conversation_checkpoint>", StringComparison.Ordinal));
 
     /// <summary>
     /// Chooses the first message of the verbatim tail. The tail is bounded by

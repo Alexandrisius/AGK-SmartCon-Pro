@@ -3,26 +3,145 @@ using System.Text.Json;
 using Autodesk.Revit.DB;
 using SmartCon.Core.Compatibility;
 using SmartCon.Core.Models.Agent;
+using SmartCon.Core.Models.Agent.Jobs;
+using SmartCon.Core.Services.Interfaces.Agent;
 using SmartCon.Core.Threading;
 
 namespace SmartCon.Revit.Agent.Tools.Write;
 
 /// <summary>
-/// Core helpers shared by every undo zone: the exception-safe revert wrapper,
-/// the change-item report factory, element resolution (UniqueId first, then
-/// ElementId) and the generic instance:/type: parameter restore.
+/// Базовые помощники для всех зон отката: безопасная обёртка реверта, фабрика отчётов,
+/// резолв элемента (сначала UniqueId, затем ElementId) и восстановление instance/type параметров.
 /// </summary>
 public sealed partial class UndoLastTool
 {
     /// <summary>
-    /// The rollback_job redirect when the newest write of the document is an
-    /// applied job, not a change set (S.47, #532). With <paramref name="after"/>
-    /// only jobs finished after that timestamp count. Null when the newest job
-    /// wrote nothing or there is none.
+    /// Выполняет предпросмотр (dry-run) одного сэта в общей транзакции отката <c>undo_until</c>
+    /// с использованием предзагруженных деталей, без обращений к БД на потоке Revit.
+    /// </summary>
+    internal void ApplyChainSetForDryRun(
+        Document doc,
+        ChangeSetDetails details,
+        WriteOutcome outcome,
+        bool force,
+        CancellationToken ct,
+        AgentWorksharingScope worksharing)
+    {
+        var args = AgentJson.Serialize(new
+        {
+            changeSetId = details.Header.Id.ToString("D"),
+            force,
+            dryRun = true
+        });
+
+        _chainDetails = details;
+        try
+        {
+            UseWorksharingScope(worksharing);
+            Apply(doc, args, outcome, dryRun: true, ct);
+            // Для сэтов семейств откат и его dry-run план формируются в AfterTransaction.
+            AfterTransaction(doc, args, dryRun: true, outcome, ct);
+        }
+        finally
+        {
+            _chainDetails = null;
+            UseWorksharingScope(AgentWorksharingScope.None);
+        }
+    }
+
+    /// <summary>
+    /// Выполняет откат одного сэта цепочки <c>undo_until</c> на потоке Revit в собственной транзакции
+    /// без вложенного вызова тестового seam и синхронной блокировки сохранения.
+    /// </summary>
+    internal (WriteOutcome Outcome, ToolResult Result) ExecuteChainSetOnRevitThread(
+        Document document,
+        string expectedDocumentId,
+        ChangeSetDetails details,
+        bool force,
+        AgentWorksharingScope worksharing,
+        CancellationToken ct)
+    {
+        if (!string.IsNullOrEmpty(expectedDocumentId)
+            && !string.Equals(
+                AgentDocumentIdentity.GetDocumentId(document),
+                expectedDocumentId,
+                StringComparison.Ordinal))
+        {
+            var mismatch = WriteOutcome.Fail(
+                "document_changed",
+                "The active document changed while the request was running. " +
+                "Start a new request in the current document.");
+            return (mismatch, BuildResult(mismatch, dryRun: false));
+        }
+
+        if (document.IsReadOnly)
+        {
+            var readOnly = WriteOutcome.Fail(
+                "document_read_only",
+                "The active document is read-only and cannot be modified.");
+            return (readOnly, BuildResult(readOnly, dryRun: false));
+        }
+
+        var args = AgentJson.Serialize(new
+        {
+            changeSetId = details.Header.Id.ToString("D"),
+            force,
+            dryRun = false
+        });
+
+        var outcome = new WriteOutcome
+        {
+            DocumentPath = document.PathName,
+            RevitVersion = document.Application.VersionNumber,
+            DocumentVersion = AgentDocumentState.Capture(document)
+        };
+
+        _chainDetails = details;
+        try
+        {
+            UseWorksharingScope(worksharing);
+            outcome.Data["worksharing"] = worksharing.ToPayload();
+            ExecuteInTransaction(document, args, dryRun: false, outcome, ct);
+            AfterTransaction(document, args, dryRun: false, outcome, ct);
+            return (outcome, BuildResult(outcome, dryRun: false));
+        }
+        finally
+        {
+            _chainDetails = null;
+            UseWorksharingScope(AgentWorksharingScope.None);
+        }
+    }
+
+    /// <summary>
+    /// Возвращает подсказку перенаправления на <c>rollback_job</c>, если последняя запись
+    /// в документ выполнена через job-движок (асинхронная проверка до выхода на поток Revit).
+    /// </summary>
+    internal static async Task<string?> TryGetAppliedJobRedirectAsync(
+        IJobStore? jobs,
+        string documentId,
+        CancellationToken ct,
+        DateTime? after = null)
+    {
+        IReadOnlyList<JobRecord>? recent = null;
+        try
+        {
+            if (jobs is not null)
+                recent = await jobs.ListRecentAsync(documentId, 5, ct).ConfigureAwait(false);
+        }
+        catch (Exception)
+        {
+            // При недоступности хранилища задач продолжаем обычный путь отката сэтов.
+        }
+
+        return FormatJobRedirect(recent, after);
+    }
+
+    /// <summary>
+    /// Синхронный fallback проверки <c>rollback_job</c> для вызова внутри <c>Apply</c>.
     /// </summary>
     private string? LastAppliedJobRedirect(string documentId, CancellationToken ct, DateTime? after = null)
     {
-        IReadOnlyList<SmartCon.Core.Models.Agent.Jobs.JobRecord>? recent = null;
+        IReadOnlyList<JobRecord>? recent = null;
         try
         {
             if (_jobs is not null)
@@ -30,18 +149,23 @@ public sealed partial class UndoLastTool
         }
         catch (Exception)
         {
-            // The store is unavailable: fall through to the plain undo path.
+            // При недоступности хранилища задач продолжаем обычный путь отката сэтов.
         }
 
+        return FormatJobRedirect(recent, after);
+    }
+
+    private static string? FormatJobRedirect(IReadOnlyList<JobRecord>? recent, DateTime? after)
+    {
         if (recent is null || recent.Count == 0)
             return null;
 
         foreach (var job in recent)
         {
-            if (job.State is not (SmartCon.Core.Models.Agent.Jobs.JobState.Completed
-                or SmartCon.Core.Models.Agent.Jobs.JobState.CompletedWithFailures
-                or SmartCon.Core.Models.Agent.Jobs.JobState.CompletedUnverified
-                or SmartCon.Core.Models.Agent.Jobs.JobState.Interrupted))
+            if (job.State is not (JobState.Completed
+                or JobState.CompletedWithFailures
+                or JobState.CompletedUnverified
+                or JobState.Interrupted))
             {
                 continue;
             }
@@ -50,8 +174,7 @@ public sealed partial class UndoLastTool
             if (after.HasValue && finished <= after.Value)
                 continue;
 
-            var totals = SmartCon.Core.Models.Agent.Jobs.JobJson
-                .Deserialize<SmartCon.Core.Models.Agent.Jobs.JobTotals>(job.TotalsJson);
+            var totals = JobJson.Deserialize<JobTotals>(job.TotalsJson);
             var applied = (totals?.Done ?? 0) + (totals?.Mismatch ?? 0);
             if (applied <= 0)
                 continue;

@@ -58,12 +58,45 @@ public sealed class RetryFailedItemsTool : IAgentTool
                 "No job found for this document. [Action: call get_job_status to list recent jobs]");
         }
 
+        if (!context.WriteApproved)
+        {
+            return ToolResult.Fail(
+                "confirmation_required",
+                "Retrying failed job items modifies the model and requires user confirmation.");
+        }
+
         JobRetryResult result;
         try
         {
             result = await context.Revit.RaiseAsync(
-                _ => _recovery.RetryFailed(_revitContext.GetDocument(), jobId.Value),
+                _ =>
+                {
+                    var document = _revitContext.TryGetDocument();
+                    if (document is null)
+                        throw new InvalidOperationException("No Revit project document is open.");
+
+                    if (!string.IsNullOrEmpty(context.DocumentId)
+                        && !string.Equals(
+                            AgentDocumentIdentity.GetDocumentId(document),
+                            context.DocumentId,
+                            StringComparison.Ordinal))
+                    {
+                        return new JobRetryResult
+                        {
+                            JobId = jobId.Value,
+                            ErrorCode = "document_changed",
+                            ErrorDetail = "The active Revit document changed since this turn started; " +
+                                          "switch back to the original document before retrying."
+                        };
+                    }
+
+                    return _recovery.RetryFailed(document, jobId.Value);
+                },
                 ct).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch (Exception ex)
         {
@@ -80,6 +113,7 @@ public sealed class RetryFailedItemsTool : IAgentTool
             reset = result.Reset,
             totalFailed = result.TotalFailed,
             stillFailed = result.StillFailed,
+            truncatedByBudget = result.TruncatedByBudget,
             state = result.State.ToString(),
             totals = result.Totals,
             errorCode = result.ErrorCode,
@@ -96,11 +130,23 @@ public sealed class RetryFailedItemsTool : IAgentTool
                 data: JobToolPayloads.Serialize(payload));
         }
 
+        if (result.Reset == 0 && result.TruncatedByBudget)
+        {
+            return ToolResult.Ok(
+                JobToolPayloads.Serialize(payload),
+                "Checked " + result.Attempted + " of " + result.TotalFailed +
+                " failed unit(s) before the 15s slice budget elapsed (" + result.StillFailed +
+                " still failing). Call retry_failed_items again to continue from the next failed unit.",
+                affectedCount: 0);
+        }
+
         return ToolResult.Ok(
             JobToolPayloads.Serialize(payload),
             "Retried " + result.Attempted + " failed unit(s): " + result.Reset +
             " queued, " + result.StillFailed + " still failing; state " + result.State +
-            ". Call get_job_status to follow progress.",
+            (result.TruncatedByBudget
+                ? " (stopped at 15s budget; call retry_failed_items again later for remaining failed units)."
+                : ". Call get_job_status to follow progress."),
             affectedCount: result.Reset);
     }
 }

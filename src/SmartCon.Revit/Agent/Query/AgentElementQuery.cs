@@ -150,26 +150,25 @@ internal sealed class AgentElementQuery
         if (element is not FamilyInstance instance)
             return false;
 
-        // FamilyInstance.Room must not be used for doors and windows: they sit on
-        // the boundary, so it is null for most of them (Autodesk docs). FromRoom
-        // and ToRoom are the documented properties for openings.
-        var categoryValue = instance.Category?.Id.GetValue();
-        var isOpening = categoryValue == (long)(int)BuiltInCategory.OST_Doors
-                        || categoryValue == (long)(int)BuiltInCategory.OST_Windows;
-        if (isOpening)
+        // Обращение к Room/FromRoom/ToRoom на элементах с проблемной геометрией или стадиями
+        // может выбрасывать исключение Revit API; защищаем весь блок чтобы не падал весь запрос.
+        try
         {
-            try
+            var categoryValue = instance.Category?.Id.GetValue();
+            var isOpening = categoryValue == (long)(int)BuiltInCategory.OST_Doors
+                            || categoryValue == (long)(int)BuiltInCategory.OST_Windows;
+            if (isOpening)
             {
                 return instance.FromRoom is { } from && from.Id.GetValue() == roomId.Value
                        || instance.ToRoom is { } to && to.Id.GetValue() == roomId.Value;
             }
-            catch (InvalidOperationException)
-            {
-                return false;
-            }
-        }
 
-        return instance.Room is { } room && room.Id.GetValue() == roomId.Value;
+            return instance.Room is { } room && room.Id.GetValue() == roomId.Value;
+        }
+        catch (Exception)
+        {
+            return false;
+        }
     }
 
     private bool MatchesConditions(

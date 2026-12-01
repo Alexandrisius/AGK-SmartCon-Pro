@@ -338,6 +338,41 @@ public sealed partial class AgentPlanExecutorTests
     }
 
     [Fact]
+    public async Task AutoApproveSession_PlanWithDestructiveTool_StillAsksConfirmation()
+    {
+        var deleteTool = new ScriptedTool(
+            "delete_views", AgentToolRisk.Destructive, supportsDryRun: false);
+        var readTool = ReadTool();
+        var confirmation = new RecordingConfirmation();
+        var registry = new AgentToolRegistry(new IAgentTool[] { deleteTool, readTool });
+        var executor = new AgentPlanExecutor(
+            registry,
+            new ImmediateAwaitableEvent(),
+            confirmation,
+            new RecordingAuditLog());
+        var step = new AgentPlanStep
+        {
+            StepId = "s1",
+            ToolName = "delete_views",
+            ArgumentsJson = "{}"
+        };
+
+        var result = await executor.ExecuteAsync(
+            new AgentPlan
+            {
+                Goal = "delete views",
+                AllowDestructive = true,
+                Steps = new[] { step }
+            },
+            Context(AgentApprovalMode.AutoApproveSession),
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        Assert.Single(confirmation.Requests);
+        Assert.Single(deleteTool.Executions);
+    }
+
+    [Fact]
     public async Task DryRunFailure_StopsBeforeApproval()
     {
         var writeTool = new ScriptedTool(

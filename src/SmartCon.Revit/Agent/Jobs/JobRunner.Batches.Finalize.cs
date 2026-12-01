@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Autodesk.Revit.DB;
 using SmartCon.Core.Logging;
 using SmartCon.Core.Models.Agent.Jobs;
@@ -5,30 +6,61 @@ using SmartCon.Core.Services.Interfaces.Agent;
 
 namespace SmartCon.Revit.Agent.Jobs;
 
-/// <summary>Batch finalization and verification of the job runner.</summary>
+/// <summary>Финализация и пошаговая read-back верификация результатов фоновой задачи.</summary>
 public sealed partial class JobRunner
 {
+    private const double MinFinalizeBudgetMs = 5_000.0;
+
+    /// <summary>
+    /// Выполняет финальную read-back верификацию выполненных юнитов с учётом временного бюджета тика
+    /// и переводит задачу в итоговое состояние после проверки всех юнитов.
+    /// </summary>
     private JobSliceResult FinalizeJob(
         JobRecord job,
         Document document,
         IJobAction action,
-        int processed)
+        int processed,
+        TimeSpan budget,
+        long sliceStarted)
     {
         var context = CreateContext(document, job.Spec.DocumentId, job.JobId, job.Spec, dryRun: false);
         var items = Sync(_store.LoadAllItemsAsync(job.JobId, CancellationToken.None));
+        var verifyBudget = TimeSpan.FromMilliseconds(Math.Max(budget.TotalMilliseconds, MinFinalizeBudgetMs));
+        var verifiedSeqs = GetOrCreateFinalVerifiedSeqs(job.JobId);
 
-        // False-done guard: every unit that claims done/skipped is read back
-        // independently one more time before the job may become completed.
-        // A worksharing skip carries an ErrorDetail (the element was not written),
-        // so it is not a false-done claim and is not re-verified.
+        // Защита от ложного завершения: каждый Done/Skipped юнит без ошибки перечитывается
+        // повторно перед финализацией, но с ограничением по времени тика (H-22), чтобы UI Revit не подвисал.
         var corrections = new List<JobItemUpdate>();
+        var verifiedThisSlice = 0;
+        var hitBudget = false;
+        var cancelRequested = false;
         foreach (var item in items.Where(item =>
                      item.State is JobItemState.Done or JobItemState.Skipped
                      && string.IsNullOrEmpty(item.ErrorDetail)))
         {
+            if (verifiedSeqs.Contains(item.Seq))
+                continue;
+
+            if (verifiedThisSlice > 0 && IsOverBudget(sliceStarted, verifyBudget))
+            {
+                hitBudget = true;
+                break;
+            }
+
+            if (verifiedThisSlice > 0 && verifiedThisSlice % 16 == 0)
+            {
+                var latestState = Sync(_store.GetAsync(job.JobId, CancellationToken.None));
+                if (latestState?.CancelRequested == true)
+                {
+                    cancelRequested = true;
+                    break;
+                }
+            }
+
             var preview = JobJson.Deserialize<JobUnitPreview>(item.PreviewJson);
             if (preview is null)
             {
+                verifiedSeqs.Add(item.Seq);
                 continue;
             }
 
@@ -45,6 +77,9 @@ public sealed partial class JobRunner
                     MismatchReason = ex.GetType().Name + ": " + ex.Message
                 };
             }
+
+            verifiedSeqs.Add(item.Seq);
+            verifiedThisSlice++;
 
             if (verification.Verified)
             {
@@ -95,8 +130,34 @@ public sealed partial class JobRunner
         if (corrections.Count > 0)
         {
             Sync(_store.UpdateItemsAsync(job.JobId, corrections, CancellationToken.None));
-            items = Sync(_store.LoadAllItemsAsync(job.JobId, CancellationToken.None));
+            if (!hitBudget && !cancelRequested)
+                items = Sync(_store.LoadAllItemsAsync(job.JobId, CancellationToken.None));
         }
+
+        if (hitBudget || cancelRequested)
+        {
+            if (cancelRequested)
+                ClearFinalVerifiedSeqs(job.JobId);
+            else
+                // Обновляем updated_at задачи, чтобы WarnWhenStalled не срабатывал на длинной верификации.
+                Sync(_store.RenewLeaseAsync(job.JobId, DateTime.UtcNow.AddSeconds(60), CancellationToken.None));
+
+            var currentJob = Sync(_store.GetAsync(job.JobId, CancellationToken.None));
+            if (currentJob?.CancelRequested == true)
+                ClearFinalVerifiedSeqs(job.JobId);
+
+            return new JobSliceResult
+            {
+                JobId = job.JobId,
+                State = cancelRequested || currentJob?.CancelRequested == true
+                    ? JobState.Cancelling
+                    : JobState.Running,
+                HasMoreWork = true,
+                ProcessedThisSlice = processed + verifiedThisSlice
+            };
+        }
+
+        ClearFinalVerifiedSeqs(job.JobId);
 
         var changed = items.Any(item => item.State is JobItemState.Done or JobItemState.Mismatch);
         if (changed)
@@ -196,5 +257,29 @@ public sealed partial class JobRunner
             HasMoreWork = false,
             ProcessedThisSlice = processed
         };
+    }
+
+    /// <summary>Возвращает или создаёт набор номеров юнитов, уже прошедших финальную верификацию.</summary>
+    private HashSet<int> GetOrCreateFinalVerifiedSeqs(Guid jobId)
+    {
+        lock (_gate)
+        {
+            if (!_finalVerifiedSeqs.TryGetValue(jobId, out var set))
+            {
+                set = new HashSet<int>();
+                _finalVerifiedSeqs[jobId] = set;
+            }
+
+            return set;
+        }
+    }
+
+    /// <summary>Удаляет кэш номеров финальной верификации после завершения или отмены задачи.</summary>
+    private void ClearFinalVerifiedSeqs(Guid jobId)
+    {
+        lock (_gate)
+        {
+            _finalVerifiedSeqs.Remove(jobId);
+        }
     }
 }

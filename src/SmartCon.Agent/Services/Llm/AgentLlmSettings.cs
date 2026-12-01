@@ -16,8 +16,24 @@ public enum AgentReasoningFormat
     ReasoningObject = 2
 }
 
+/// <summary>
+/// Иммутабельный снимок настроек LLM на один запрос/ход, исключающий гонки
+/// чтения при сохранении настроек из UI во время активного стриминга.
+/// </summary>
+public sealed record AgentLlmSnapshot(
+    string Provider,
+    string Model,
+    string BaseUrl,
+    string ApiKey,
+    bool IsOpenCodeGo,
+    int TimeoutSeconds,
+    int MaxRequestSeconds,
+    string ReasoningEffort,
+    AgentReasoningFormat EffectiveReasoningFormat);
+
 public sealed class AgentLlmSettings
 {
+    private readonly object _sync = new();
     public const string DefaultOpenRouterBaseUrl = "https://openrouter.ai/api/v1";
     public const string DefaultOpenCodeGoBaseUrl = "https://opencode.ai/inference/go/openai/v1";
     public const string DefaultZaiBaseUrl = "https://api.z.ai/api/coding/paas/v4";
@@ -210,7 +226,35 @@ public sealed class AgentLlmSettings
         : IsZaiProvider(provider) ? "SMARTCON_ZAI_API_KEY"
         : "SMARTCON_OPENROUTER_API_KEY";
 
-    public bool HasApiKey => !string.IsNullOrWhiteSpace(ApiKey);
+    public bool HasApiKey
+    {
+        get
+        {
+            lock (_sync)
+                return !string.IsNullOrWhiteSpace(ApiKey);
+        }
+    }
+
+    /// <summary>
+    /// Возвращает согласованный снимок текущих настроек провайдера, URL, ключа,
+    /// таймаутов и параметров reasoning под блокировкой.
+    /// </summary>
+    public AgentLlmSnapshot CaptureSnapshot()
+    {
+        lock (_sync)
+        {
+            return new AgentLlmSnapshot(
+                Provider,
+                Model,
+                BaseUrl,
+                ApiKey,
+                IsOpenCodeGo,
+                TimeoutSeconds,
+                MaxRequestSeconds,
+                NormalizeReasoningEffort(ReasoningEffort),
+                EffectiveReasoningFormat);
+        }
+    }
 
     public static AgentLlmSettings Load()
     {
@@ -266,24 +310,26 @@ public sealed class AgentLlmSettings
 
     public void Apply(string provider, string model, string apiKey)
     {
-        var targetProvider = string.IsNullOrWhiteSpace(provider) ? "openrouter" : provider.Trim();
-        var providerChanged = !string.Equals(Provider, targetProvider, StringComparison.OrdinalIgnoreCase);
-
-        Provider = targetProvider;
-        Model = string.IsNullOrWhiteSpace(model) ? DefaultModelFor(targetProvider) : model.Trim();
-
-        if (providerChanged || string.IsNullOrWhiteSpace(BaseUrl))
-            BaseUrl = DefaultBaseUrlFor(targetProvider);
-
-        if (!string.IsNullOrWhiteSpace(apiKey))
+        lock (_sync)
         {
-            ApiKey = apiKey.Trim();
-        }
-        else if (providerChanged)
-        {
-            // Never carry the previous provider's key over to another provider: load the
-            // key stored for the target provider, or clear it so the UI asks for one.
-            ApiKey = GetStoredKeyFor(targetProvider);
+            var targetProvider = string.IsNullOrWhiteSpace(provider) ? "openrouter" : provider.Trim();
+            var providerChanged = !string.Equals(Provider, targetProvider, StringComparison.OrdinalIgnoreCase);
+
+            Provider = targetProvider;
+            Model = string.IsNullOrWhiteSpace(model) ? DefaultModelFor(targetProvider) : model.Trim();
+
+            if (providerChanged || string.IsNullOrWhiteSpace(BaseUrl))
+                BaseUrl = DefaultBaseUrlFor(targetProvider);
+
+            if (!string.IsNullOrWhiteSpace(apiKey))
+            {
+                ApiKey = apiKey.Trim();
+            }
+            else if (providerChanged)
+            {
+                // Никогда не переносим ключ старого провайдера на новый: берём сохранённый или очищаем.
+                ApiKey = GetStoredKeyFor(targetProvider);
+            }
         }
     }
 
@@ -322,7 +368,10 @@ public sealed class AgentLlmSettings
 
     public bool Save()
     {
-        return AgentEnvFile.Save(BuildSaveValues());
+        IReadOnlyDictionary<string, string> values;
+        lock (_sync)
+            values = BuildSaveValues();
+        return AgentEnvFile.Save(values);
     }
 
     /// <summary>The env-file entries of this settings instance (test seam).</summary>

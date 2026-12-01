@@ -27,7 +27,10 @@ public sealed partial class AgentToolExecutor
         if (errors.Count == 0)
             return new PreparedArguments { Arguments = args };
 
-        var repaired = AgentToolInputRepair.Repair(definition.InputSchemaJson, args);
+        // Для Write/Destructive инструментов не удаляем неизвестные свойства молча,
+        // чтобы опечатка фильтра не сняла ограничение (fail-closed -> invalid_arguments).
+        var dropUnknown = definition.Risk == AgentToolRisk.Read;
+        var repaired = AgentToolInputRepair.Repair(definition.InputSchemaJson, args, dropUnknown);
         if (repaired.Changed)
         {
             var repairedRaw = repaired.Arguments.ValueKind == JsonValueKind.Undefined

@@ -55,6 +55,36 @@ public sealed class AgentAwaitableEventTests
     }
 
     [Fact]
+    public async Task RaiseAsync_CancelledWhileExecuting_WaitsForCallbackCompletion()
+    {
+        var awaitable = new AgentAwaitableEvent();
+        awaitable.Initialize(() => { });
+        using var cts = new CancellationTokenSource();
+        var started = new ManualResetEventSlim(false);
+        var finish = new ManualResetEventSlim(false);
+
+        var task = awaitable.RaiseAsync<int>(_ =>
+        {
+            started.Set();
+            finish.Wait();
+            return 99;
+        }, cts.Token);
+
+        var pumpTask = Task.Run(() => awaitable.ProcessQueue(new object()));
+        Assert.True(started.Wait(TimeSpan.FromSeconds(5)));
+
+        // Отменяем токен, пока делегат уже синхронно выполняется на потоке Revit:
+        // задача не должна обрываться досрочно (C-03).
+        cts.Cancel();
+        await Task.Delay(50);
+        Assert.False(task.IsCompleted);
+
+        finish.Set();
+        await pumpTask;
+        Assert.Equal(99, await task);
+    }
+
+    [Fact]
     public void ProcessQueue_UpdatesRevitContext()
     {
         var writer = new CapturingContextWriter();

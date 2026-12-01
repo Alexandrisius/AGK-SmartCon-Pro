@@ -80,10 +80,13 @@ internal sealed class InMemoryAgentChangeSetStore : IAgentChangeSetStore
         string documentId,
         int limit,
         int offset,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool appliedOnly = false)
     {
+        // При запросе только активной истории отсеиваем откатанные и закрытые сэты.
         var headers = _sets.Values
-            .Where(set => set.Header.DocumentId == documentId)
+            .Where(set => set.Header.DocumentId == documentId
+                          && (!appliedOnly || set.Header.AppliedAt.HasValue))
             .OrderByDescending(set => set.Header.CreatedAt)
             .Skip(Math.Max(0, offset))
             .Take(Math.Max(1, limit))

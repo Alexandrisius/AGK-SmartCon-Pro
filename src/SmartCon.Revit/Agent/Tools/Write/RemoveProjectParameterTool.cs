@@ -18,7 +18,7 @@ namespace SmartCon.Revit.Agent.Tools.Write;
 /// says what breaks. Values are lost in every case and undo_last cannot
 /// restore a removed binding — the report says both.
 /// </summary>
-public sealed class RemoveProjectParameterTool : AgentWriteToolBase
+public sealed partial class RemoveProjectParameterTool : AgentWriteToolBase
 {
     private const int MaxValueScanElements = 5000;
     private const int MaxUsageNames = 20;
@@ -45,10 +45,33 @@ public sealed class RemoveProjectParameterTool : AgentWriteToolBase
             "GUID (not auditable from the project) — that is why deleteDefinition requires " +
             "force:true, and any non-empty values or schedule/filter usage require force too. " +
             "The shared parameter FILE entry is not touched. Dry run by default.",
-        Risk = AgentToolRisk.Write,
+        Risk = AgentToolRisk.Destructive,
         SupportsDryRun = true,
         InputSchemaJson = @"{""type"":""object"",""properties"":{""name"":{""type"":""string"",""description"":""Parameter name (list_project_parameters shows name + guid)""},""guid"":{""type"":""string"",""description"":""Shared parameter GUID — the safe key when several same-name bindings exist""},""deleteDefinition"":{""type"":""boolean"",""default"":false,""description"":""Also delete the parameter element from the document (shared: SharedParameterElement, project: ParameterElement). Requires force:true""},""force"":{""type"":""boolean"",""default"":false,""description"":""Proceed despite non-empty values, schedule/filter usage or deleteDefinition""},""dryRun"":{""type"":""boolean"",""default"":true}},""required"":[],""additionalProperties"":false}"
     };
+
+    protected override bool ManagesOwnTransactions => false;
+
+    /// <summary>
+    /// Возвращает элемент определения параметра для захвата в workshared-модели при deleteDefinition=true.
+    /// </summary>
+    protected override IEnumerable<ElementId> CollectWriteTargets(
+        Document document,
+        JsonElement args)
+    {
+        if (document.IsFamilyDocument || !AgentJson.GetBool(args, "deleteDefinition", false))
+            yield break;
+
+        var name = AgentJson.GetString(args, "name")?.Trim();
+        var guidText = AgentJson.GetString(args, "guid")?.Trim();
+        Guid? guid = Guid.TryParse(guidText, out var parsed) ? parsed : null;
+        if (string.IsNullOrWhiteSpace(name) && guid is null)
+            yield break;
+
+        var row = FindRow(document, name, guid);
+        if (row is not null)
+            yield return ElementIdCompat.Create(row.DefinitionId);
+    }
 
     protected override void Apply(
         Document doc,
@@ -144,6 +167,8 @@ public sealed class RemoveProjectParameterTool : AgentWriteToolBase
 
         if (dryRun)
         {
+            outcome.AffectedCount = 1;
+            outcome.Data["requiresForce"] = blocked && !force;
             outcome.Batch.Changed.Add(new WriteItemReport
             {
                 Name = row.Name,
@@ -248,18 +273,27 @@ public sealed class RemoveProjectParameterTool : AgentWriteToolBase
             var element = doc.GetElement(ElementIdCompat.Create(row.DefinitionId));
             if (element is ParameterElement parameterElement)
             {
-                try
+                if (WorksharingScope.TryGetBlock(parameterElement.Id, out var ownershipBlock))
                 {
-                    doc.Delete(parameterElement.Id);
-                }
-                catch (Exception ex)
-                {
-                    // The binding is already gone; the leftover definition is
-                    // reported, not fatal.
+                    // Не удаляем определение в workshared-модели, если элемент занят другим пользователем.
                     outcome.Warnings.Add(
-                        "The binding was removed but the definition element could not be " +
-                        "deleted: " + ex.Message + " [Action: check remaining usage with " +
-                        "list_project_parameters]");
+                        "The binding was removed, but the definition element could not be deleted " +
+                        "because of worksharing: " + ownershipBlock.Reason);
+                }
+                else
+                {
+                    try
+                    {
+                        doc.Delete(parameterElement.Id);
+                    }
+                    catch (Exception ex)
+                    {
+                        // Связь уже удалена; оставшееся определение сообщаем предупреждением.
+                        outcome.Warnings.Add(
+                            "The binding was removed but the definition element could not be " +
+                            "deleted: " + ex.Message + " [Action: check remaining usage with " +
+                            "list_project_parameters]");
+                    }
                 }
             }
             else
@@ -316,250 +350,6 @@ public sealed class RemoveProjectParameterTool : AgentWriteToolBase
         }
 
         return null;
-    }
-
-    private static int CountElements(
-        Document doc,
-        IReadOnlyList<string> categories,
-        CancellationToken ct)
-    {
-        var total = 0;
-        foreach (var categoryName in categories)
-        {
-            ct.ThrowIfCancellationRequested();
-            var category = CategoryOfName(doc, categoryName);
-            if (category is null)
-                continue;
-
-            total += new FilteredElementCollector(doc)
-                .WhereElementIsNotElementType()
-                .OfCategoryId(category.Id)
-                .GetElementCount();
-        }
-
-        return total;
-    }
-
-    /// <summary>
-    /// Non-empty values on the binding's own owners: type binding → element
-    /// types, instance binding → instances. Capped at MaxValueScanElements;
-    /// truncation is reported so a big model does not read as "all empty".
-    /// </summary>
-    private static int CountNonEmptyValues(
-        Document doc,
-        AgentProjectParameterReader.ProjectParameterRow row,
-        CancellationToken ct,
-        out int scanned,
-        out bool truncated)
-    {
-        scanned = 0;
-        truncated = false;
-        var nonEmpty = 0;
-        var typeBinding = string.Equals(row.BindingType, "type", StringComparison.OrdinalIgnoreCase);
-
-        foreach (var categoryName in row.Categories)
-        {
-            ct.ThrowIfCancellationRequested();
-            var category = CategoryOfName(doc, categoryName);
-            if (category is null)
-                continue;
-
-            var collector = new FilteredElementCollector(doc)
-                .OfCategoryId(category.Id);
-            collector = typeBinding
-                ? collector.WhereElementIsElementType()
-                : collector.WhereElementIsNotElementType();
-
-            foreach (var element in collector)
-            {
-                if (scanned >= MaxValueScanElements)
-                {
-                    truncated = true;
-                    return nonEmpty;
-                }
-
-                scanned++;
-                if (HasNonEmptyValue(element, row))
-                    nonEmpty++;
-            }
-        }
-
-        return nonEmpty;
-    }
-
-    private static bool HasNonEmptyValue(
-        Element element,
-        AgentProjectParameterReader.ProjectParameterRow row)
-    {
-        try
-        {
-            foreach (Parameter parameter in element.Parameters)
-            {
-                var parameterName = parameter.Definition?.Name;
-                if (parameterName is null
-                    || !string.Equals(parameterName, row.Name, StringComparison.OrdinalIgnoreCase))
-                {
-                    continue;
-                }
-
-                if (row.Guid is not null && parameter.IsShared && parameter.GUID != row.Guid.Value)
-                    continue;
-
-                if (!parameter.HasValue)
-                    continue;
-
-                var text = parameter.AsValueString() ?? parameter.AsString();
-                return !string.IsNullOrWhiteSpace(text);
-            }
-        }
-        catch (Exception)
-        {
-            // An unreadable element must not fail the audit.
-        }
-
-        return false;
-    }
-
-    private static List<string> FindSchedulesUsing(
-        Document doc,
-        AgentProjectParameterReader.ProjectParameterRow row)
-    {
-        var names = new List<string>();
-        try
-        {
-            foreach (var element in new FilteredElementCollector(doc).OfClass(typeof(ViewSchedule)))
-            {
-                if (element is not ViewSchedule schedule || schedule.IsTemplate)
-                    continue;
-
-                var definition = schedule.Definition;
-                for (var index = 0; index < definition.GetFieldCount(); index++)
-                {
-                    ScheduleField? field;
-                    try
-                    {
-                        field = definition.GetField(index);
-                    }
-                    catch (Exception)
-                    {
-                        continue;
-                    }
-
-                    if (field is null)
-                        continue;
-
-                    var parameterId = field.ParameterId;
-                    var byId = parameterId is not null
-                               && parameterId != ElementId.InvalidElementId
-                               && parameterId.GetValue() == row.DefinitionId;
-                    var byName = !byId && string.Equals(
-                        field.ColumnHeading, row.Name, StringComparison.OrdinalIgnoreCase);
-                    if (!byId && !byName)
-                        continue;
-
-                    AddUsageName(names, schedule.Name);
-                    break;
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // A schedule pass failure must not block the removal; the audit
-            // simply reports what it could read.
-        }
-
-        return names;
-    }
-
-    private static List<string> FindFiltersUsing(
-        Document doc,
-        AgentProjectParameterReader.ProjectParameterRow row)
-    {
-        var names = new List<string>();
-        try
-        {
-            foreach (var element in new FilteredElementCollector(doc)
-                         .OfClass(typeof(ParameterFilterElement)))
-            {
-                if (element is not ParameterFilterElement filter)
-                    continue;
-
-                if (!FilterUsesParameter(filter.GetElementFilter(), doc, row))
-                    continue;
-
-                AddUsageName(names, filter.Name);
-            }
-        }
-        catch (Exception)
-        {
-            // Same as schedules: report what was readable.
-        }
-
-        return names;
-    }
-
-    private static void AddUsageName(List<string> names, string name)
-    {
-        if (names.Count < MaxUsageNames)
-        {
-            names.Add(name);
-            return;
-        }
-
-        // One truncation marker, not one per hidden name (validator note).
-        const string more = "(+more)";
-        if (!names.Contains(more))
-            names.Add(more);
-    }
-
-    private static bool FilterUsesParameter(
-        ElementFilter? filter,
-        Document doc,
-        AgentProjectParameterReader.ProjectParameterRow row)
-    {
-        if (filter is null)
-            return false;
-
-        if (filter is ElementLogicalFilter logical)
-        {
-            foreach (var child in logical.GetFilters())
-            {
-                if (FilterUsesParameter(child, doc, row))
-                    return true;
-            }
-
-            return false;
-        }
-
-        if (filter is not ElementParameterFilter parameterFilter)
-            return false;
-
-        foreach (var rule in parameterFilter.GetRules())
-        {
-            try
-            {
-                var parameterId = rule.GetRuleParameter();
-                if (parameterId is null || parameterId == ElementId.InvalidElementId)
-                    continue;
-
-                if (parameterId.GetValue() == row.DefinitionId)
-                    return true;
-
-                if (doc.GetElement(parameterId) is ParameterElement ruleParameter
-                    && string.Equals(
-                        ruleParameter.GetDefinition().Name, row.Name,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    return true;
-                }
-            }
-            catch (Exception)
-            {
-                // Skip unreadable rules.
-            }
-        }
-
-        return false;
     }
 
     private static Category? CategoryOfName(Document doc, string categoryName)

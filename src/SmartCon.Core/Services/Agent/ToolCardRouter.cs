@@ -1,3 +1,4 @@
+using System.Runtime.CompilerServices;
 using System.Text;
 using SmartCon.Core.Models.Agent;
 
@@ -15,6 +16,10 @@ public static class ToolCardRouter
     private const double B = 0.75;
     private const int NameBoost = 3;
     private const double NegativeWeight = 0.4;
+
+    // Потокобезопасный кэш предтокенизированных карточек привязан к объекту AgentToolDefinition,
+    // чтобы при росте каталога до 200-250 тулов не переиндексировать все тексты на каждом запросе.
+    private static readonly ConditionalWeakTable<AgentToolDefinition, CachedToolDocuments> DocumentCache = new();
 
     /// <summary>
     /// Minimum share of the query's weight the best card must carry for the
@@ -66,8 +71,9 @@ public static class ToolCardRouter
         var negative = new Document[tools.Count];
         for (var index = 0; index < tools.Count; index++)
         {
-            positive[index] = CreateDocument(PositiveText(tools[index]));
-            negative[index] = CreateDocument(string.Join(" ", tools[index].NegativeExamples));
+            var cached = GetOrBuildDocuments(tools[index]);
+            positive[index] = cached.Positive;
+            negative[index] = cached.Negative;
         }
 
         var positiveScores = Score(positive, queryTerms);
@@ -111,7 +117,7 @@ public static class ToolCardRouter
 
         var documents = new Document[tools.Count];
         for (var index = 0; index < tools.Count; index++)
-            documents[index] = CreateDocument(PositiveText(tools[index]));
+            documents[index] = GetOrBuildDocuments(tools[index]).Positive;
 
         var weights = new Dictionary<string, double>(StringComparer.Ordinal);
         var total = 0.0;
@@ -205,6 +211,56 @@ public static class ToolCardRouter
         }
 
         return scores;
+    }
+
+    private static CachedToolDocuments GetOrBuildDocuments(AgentToolDefinition tool)
+    {
+        var positiveText = PositiveText(tool);
+        var negativeText = string.Join(" ", tool.NegativeExamples);
+        if (DocumentCache.TryGetValue(tool, out var existing)
+            && string.Equals(existing.PositiveSource, positiveText, StringComparison.Ordinal)
+            && string.Equals(existing.NegativeSource, negativeText, StringComparison.Ordinal))
+        {
+            return existing;
+        }
+
+        // Пересобираем токены только при первом обращении или изменении полей определения.
+        var created = new CachedToolDocuments(
+            positiveText,
+            negativeText,
+            CreateDocument(positiveText),
+            CreateDocument(negativeText));
+
+        lock (DocumentCache)
+        {
+            DocumentCache.Remove(tool);
+            DocumentCache.Add(tool, created);
+        }
+
+        return created;
+    }
+
+    private sealed class CachedToolDocuments
+    {
+        public CachedToolDocuments(
+            string positiveSource,
+            string negativeSource,
+            Document positive,
+            Document negative)
+        {
+            PositiveSource = positiveSource;
+            NegativeSource = negativeSource;
+            Positive = positive;
+            Negative = negative;
+        }
+
+        public string PositiveSource { get; }
+
+        public string NegativeSource { get; }
+
+        public Document Positive { get; }
+
+        public Document Negative { get; }
     }
 
     private static Document CreateDocument(string text)

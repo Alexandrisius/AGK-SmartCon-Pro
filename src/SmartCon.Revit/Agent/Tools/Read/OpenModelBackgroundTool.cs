@@ -6,6 +6,7 @@ using SmartCon.Core.Logging;
 using SmartCon.Core.Models.Agent;
 using SmartCon.Core.Services.Interfaces;
 using SmartCon.Core.Services.Interfaces.Agent;
+using SmartCon.Revit.Agent.Tools.Families;
 
 namespace SmartCon.Revit.Agent.Tools.Read;
 
@@ -113,15 +114,16 @@ public sealed class OpenModelBackgroundTool : IAgentTool
             }
 
             var id = AgentDocumentIdentity.GetDocumentId(openDoc);
-            AgentBackgroundDocuments.Register(id, openDoc, openDoc.PathName);
-
-            // Distinct managed wrappers for one open document are normal
-            // (application.Documents vs the context instance): compare the
-            // open-document identity, not the .NET reference.
+            // Разные обёртки одного открытого документа сравниваем по идентичности, не по ссылке.
             var isActive = AgentDocumentIdentity.IsSameOpenDocument(openDoc, activeDocument);
+            // Если модель уже открыта пользователем как активная — не засоряем реестр фоновых
+            // документов; если как неактивная — регистрируем только для чтения (openedByAgent=false).
+            if (!isActive)
+                AgentBackgroundDocuments.Register(id, openDoc, openDoc.PathName, openedByAgent: false);
+
             SmartConLogger.Info(
                 "open_model_background: already open '" + Path.GetFileName(path) +
-                "' (documentId registered, isActive=" + isActive + ")");
+                "' (isActive=" + isActive + ")");
 
             var payload = AgentJson.Serialize(new
             {
@@ -154,7 +156,9 @@ public sealed class OpenModelBackgroundTool : IAgentTool
         {
             try
             {
-                document = application.OpenDocumentFile(path);
+                document = _revitContext is SmartCon.Revit.Context.IRevitUIContext
+                    ? OpenFileWithDialogSuppression(application, path, _revitContext)
+                    : OpenFileCore(application, path);
             }
             catch (Autodesk.Revit.Exceptions.FileNotFoundException)
             {
@@ -209,7 +213,7 @@ public sealed class OpenModelBackgroundTool : IAgentTool
         }
 
         var documentId = AgentDocumentIdentity.GetDocumentId(document);
-        AgentBackgroundDocuments.Register(documentId, document, document.PathName);
+        AgentBackgroundDocuments.Register(documentId, document, document.PathName, openedByAgent: true);
 
         SmartConLogger.Info(
             "open_model_background: opened '" + Path.GetFileName(path) +
@@ -280,6 +284,48 @@ public sealed class OpenModelBackgroundTool : IAgentTool
         return _revitContext.TryGetDocument()?.Application;
     }
 
+    /// <summary>
+    /// Открывает донорскую модель с подавлением модальных диалогов (апгрейд/ссылки),
+    /// изолируя RevitAPIUI в отдельном методе (паттерн #153).
+    /// </summary>
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    private static Document OpenFileWithDialogSuppression(
+        Application application,
+        string path,
+        IRevitContext revitContext)
+    {
+        using var dialogs = AgentFamilyDialogSuppressor.Begin(revitContext);
+        return OpenFileCore(application, path);
+    }
+
+    /// <summary>
+    /// Открывает модель на уровне БД; для workshared-файлов использует DetachAndPreserveWorksets,
+    /// чтобы не открывать и не блокировать central-модель напрямую.
+    /// </summary>
+    private static Document OpenFileCore(Application application, string path)
+    {
+        var isWorkshared = false;
+        try
+        {
+            using var info = BasicFileInfo.Extract(path);
+            isWorkshared = info.IsWorkshared;
+        }
+        catch (Exception)
+        {
+            // При ошибке чтения BasicFileInfo открываем стандартным путём.
+        }
+
+        if (!isWorkshared)
+            return application.OpenDocumentFile(path);
+
+        var modelPath = ModelPathUtils.ConvertUserVisiblePathToModelPath(path);
+        var options = new OpenOptions
+        {
+            DetachFromCentralOption = DetachFromCentralOption.DetachAndPreserveWorksets
+        };
+        return application.OpenDocumentFile(modelPath, options);
+    }
+
     private static bool SafeFlag(Document doc, Func<Document, bool> read)
     {
         try
@@ -344,7 +390,7 @@ public sealed class OpenModelBackgroundTool : IAgentTool
                         if (definitionName.IndexOf("марка", StringComparison.OrdinalIgnoreCase) >= 0 ||
                             definitionName.IndexOf("mark", StringComparison.OrdinalIgnoreCase) >= 0)
                         {
-                            mark = parameter.AsString();
+                            mark = parameter.AsString() ?? parameter.AsValueString();
                             break;
                         }
                     }

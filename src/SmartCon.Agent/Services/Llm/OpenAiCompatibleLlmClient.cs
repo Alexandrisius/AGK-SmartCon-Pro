@@ -20,40 +20,40 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
     private readonly string _openCodeSession;
     private readonly string _userAgent;
     private readonly HttpClient _http;
-    private readonly AgentProviderCapabilities _capabilities;
-    private readonly TimeSpan _idleTimeout;
-    private readonly TimeSpan _capTimeout;
+    private readonly object _capabilitiesGate = new();
+    private readonly object _cacheLogGate = new();
+    private AgentProviderCapabilities _capabilities;
+    private string _capabilitiesKey;
     private string? _cacheNamespace;
 
     public OpenAiCompatibleLlmClient(AgentLlmSettings settings, HttpMessageHandler? handler = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _http = handler is null ? new HttpClient() : new HttpClient(handler);
-        // The total HttpClient timeout is disabled: at reasoning effort max a
-        // single streamed answer can run for minutes. Timeouts are driven per
-        // attempt by a linked CTS: an idle deadline re-armed after every data
-        // chunk, plus an absolute per-attempt cap (see SendWithRetryAsync).
+        // Общий HttpClient.Timeout отключён: ответы с высоким reasoning могут идти минутами;
+        // таймауты контролируются per-attempt через TimedResponse (idle + absolute cap).
         _http.Timeout = Timeout.InfiniteTimeSpan;
-        _idleTimeout = TimeSpan.FromSeconds(Math.Max(1, settings.TimeoutSeconds));
-        _capTimeout = TimeSpan.FromSeconds(Math.Max(60, settings.MaxRequestSeconds));
         _openCodeSession = "ses_" + Guid.NewGuid().ToString("N");
         _userAgent = "SmartCon-Agent/" +
             (typeof(OpenAiCompatibleLlmClient).Assembly.GetName().Version?.ToString(3) ?? "1.0");
+        var snapshot = _settings.CaptureSnapshot();
+        _capabilitiesKey = BuildCapabilitiesKey(snapshot);
         _capabilities = new AgentProviderCapabilities(
-            AgentLlmSettings.NormalizeReasoningEffort(settings.ReasoningEffort),
-            settings.EffectiveReasoningFormat);
+            snapshot.ReasoningEffort,
+            snapshot.EffectiveReasoningFormat);
     }
 
-    public string ProviderName => _settings.Provider;
+    public string ProviderName => _settings.CaptureSnapshot().Provider;
 
-    public string Model => _settings.Model;
+    public string Model => _settings.CaptureSnapshot().Model;
 
-    /// <summary>Effective reasoning request fields after any provider rejection.</summary>
+    /// <summary>Эффективные параметры reasoning с учётом актуальных настроек и деградаций провайдера.</summary>
     public string EffectiveReasoningDescription
     {
         get
         {
-            var (effort, format) = _capabilities.Snapshot();
+            var capabilities = ResolveCapabilities(_settings.CaptureSnapshot());
+            var (effort, format) = capabilities.Snapshot();
             return format switch
             {
                 AgentReasoningFormat.ReasoningEffort => "reasoning_effort=" + effort,
@@ -63,40 +63,70 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
         }
     }
 
+    /// <summary>
+    /// Возвращает актуальный трекер деградаций для текущего снимка настроек.
+    /// При смене провайдера, URL, модели или настроек reasoning создаёт новый экземпляр.
+    /// </summary>
+    private AgentProviderCapabilities ResolveCapabilities(AgentLlmSnapshot snapshot)
+    {
+        var key = BuildCapabilitiesKey(snapshot);
+        lock (_capabilitiesGate)
+        {
+            if (!string.Equals(_capabilitiesKey, key, StringComparison.Ordinal))
+            {
+                _capabilitiesKey = key;
+                _capabilities = new AgentProviderCapabilities(
+                    snapshot.ReasoningEffort,
+                    snapshot.EffectiveReasoningFormat);
+            }
+
+            return _capabilities;
+        }
+    }
+
+    private static string BuildCapabilitiesKey(AgentLlmSnapshot snapshot) =>
+        string.Join("|",
+            snapshot.Provider ?? string.Empty,
+            snapshot.BaseUrl ?? string.Empty,
+            snapshot.Model ?? string.Empty,
+            snapshot.ReasoningEffort ?? string.Empty,
+            snapshot.EffectiveReasoningFormat.ToString());
+
     public async IAsyncEnumerable<LlmStreamEvent> StreamAsync(
         AgentChatRequest request,
         [EnumeratorCancellation] CancellationToken ct)
     {
-        if (!_settings.HasApiKey)
+        // Снимаем согласованный снимок настроек один раз на запрос (исключает torn read
+        // BaseUrl + ApiKey другого провайдера при изменении настроек из UI).
+        var snapshot = _settings.CaptureSnapshot();
+        if (string.IsNullOrWhiteSpace(snapshot.ApiKey))
         {
-            var keyName = _settings.IsOpenCodeGo
+            var keyName = snapshot.IsOpenCodeGo
                 ? "SMARTCON_OPENCODE_GO_API_KEY"
-                : AgentLlmSettings.IsZaiProvider(_settings.Provider)
+                : AgentLlmSettings.IsZaiProvider(snapshot.Provider)
                     ? "SMARTCON_ZAI_API_KEY"
                     : "SMARTCON_OPENROUTER_API_KEY";
             throw new AgentLlmException(
-                "LLM API key is not configured for provider '" + _settings.Provider +
+                "LLM API key is not configured for provider '" + snapshot.Provider +
                 "'. Open the agent settings (gear) and enter the key, or set " + keyName +
                 " in %APPDATA%\\AGK\\SmartCon\\Agent\\secrets.env.");
         }
 
-        var (effort, format) = _capabilities.Snapshot();
+        var capabilities = ResolveCapabilities(snapshot);
+        var (effort, format) = request.DisableReasoning
+            ? (string.Empty, AgentReasoningFormat.None)
+            : capabilities.Snapshot();
         var cachePlan = AgentProviderCachePolicy.Resolve(
-            _settings.Provider,
+            snapshot.Provider,
             request.Model,
             request.Temperature,
             request.ConversationId,
             request.CacheKey,
             effort,
             format);
-        LogCachePlan(cachePlan);
+        LogCachePlan(cachePlan, snapshot.Provider);
 
-        using var _scope = SmartConLogger.BeginScope("Agent",
-            ("Method", nameof(StreamAsync)),
-            ("Provider", _settings.Provider),
-            ("Model", request.Model));
-
-        var timed = await SendWithRetryAsync(request, cachePlan, ct).ConfigureAwait(false);
+        var timed = await SendWithRetryAsync(request, snapshot, capabilities, cachePlan, ct).ConfigureAwait(false);
         using (timed)
         {
             var response = timed.HttpResponse!;
@@ -109,10 +139,8 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
 #endif
             using var reader = new StreamReader(stream, Encoding.UTF8);
 
-            // Net48 has no ReadLineAsync(ct): Stop would not interrupt a stream
-            // that is waiting for the next line. Disposing the response from the
-            // registration unblocks the pending read; the token fires on user
-            // Stop, on the idle timeout and on the absolute cap alike.
+            // На net48 ReadLineAsync не принимает CancellationToken: при отмене или таймауте
+            // диспозим response, чтобы разблокировать чтение.
             using var cancelRegistration = readToken.CanBeCanceled
                 ? readToken.Register(
                     static state =>
@@ -123,7 +151,7 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
                         }
                         catch
                         {
-                            // Best effort: the read loop turns the failure into cancellation.
+                            // Игнорируем ошибки закрытия при гонке с завершением потока.
                         }
                     },
                     response)
@@ -160,9 +188,26 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
                 {
                     throw new OperationCanceledException(ct);
                 }
+                catch (ObjectDisposedException ex) when (readToken.IsCancellationRequested)
+                {
+                    // На net48 таймаут (idle/cap) диспозит response, вызывая ObjectDisposedException при readToken.
+                    throw new AgentLlmException(
+                        "LLM stream timed out while waiting for data. " +
+                        "[Action: retry; if it repeats, raise the timeout in the agent settings]",
+                        null,
+                        ex);
+                }
                 catch (IOException) when (ct.IsCancellationRequested)
                 {
                     throw new OperationCanceledException(ct);
+                }
+                catch (IOException ex) when (readToken.IsCancellationRequested)
+                {
+                    throw new AgentLlmException(
+                        "LLM stream timed out while waiting for data. " +
+                        "[Action: retry; if it repeats, raise the timeout in the agent settings]",
+                        null,
+                        ex);
                 }
                 catch (IOException ex)
                 {
@@ -205,9 +250,11 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
                     yield return streamEvent;
             }
 
-            var completion = accumulator.Build(_settings.Provider, request.Model);
+            var completion = accumulator.Build(snapshot.Provider, request.Model);
             SmartConLogger.Info(
-                "LLM turn completed: prompt=" + completion.Usage.PromptTokens +
+                "LLM turn completed: provider=" + snapshot.Provider +
+                ", model=" + request.Model +
+                ", prompt=" + completion.Usage.PromptTokens +
                 ", completion=" + completion.Usage.CompletionTokens +
                 ", reasoning=" + completion.Usage.ReasoningTokens +
                 ", total=" + completion.Usage.TotalTokens +
@@ -225,22 +272,26 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
 
     public void Dispose() => _http?.Dispose();
 
-    private void LogCachePlan(AgentCachePlan plan)
+    private void LogCachePlan(AgentCachePlan plan, string provider)
     {
         if (plan.Kind == AgentCacheKind.None)
         {
             SmartConLogger.Warn(
-                "Agent cache policy: provider '" + _settings.Provider + "' has no cache policy " +
+                "Agent cache policy: provider '" + provider + "' has no cache policy " +
                 "[Action: the request is sent without cache hints; add the provider to " +
                 "AgentProviderCachePolicy or accept implicit caching]");
         }
 
-        var namespaceChange = AgentProviderCachePolicy.DescribeNamespaceChange(
-            _cacheNamespace, plan.Namespace);
+        string? namespaceChange;
+        lock (_cacheLogGate)
+        {
+            namespaceChange = AgentProviderCachePolicy.DescribeNamespaceChange(
+                _cacheNamespace, plan.Namespace);
+            _cacheNamespace = plan.Namespace;
+        }
         if (namespaceChange is not null)
             SmartConLogger.Info(namespaceChange);
 
-        _cacheNamespace = plan.Namespace;
         var sessionId = plan.ProviderOptions.TryGetValue("session_id", out var session)
             ? session
             : "(none)";

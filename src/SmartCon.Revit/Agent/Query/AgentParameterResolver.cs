@@ -167,14 +167,11 @@ internal static class AgentParameterResolver
         if (string.IsNullOrWhiteSpace(name))
             return null;
 
-        if (BuiltInAliases.TryGetValue(name.Trim(), out var alias))
-        {
-            var aliased = element.get_Parameter(alias);
-            if (aliased is not null)
-                return LiftValuelessToType(doc, element, aliased);
-        }
+        var trimmed = name.Trim();
 
-        if (Enum.TryParse<BuiltInParameter>(name, ignoreCase: true, out var builtIn))
+        // Точное имя перечисления BuiltInParameter однозначно адресует встроенный параметр.
+        if (Enum.TryParse<BuiltInParameter>(trimmed, ignoreCase: true, out var builtIn)
+            && Enum.IsDefined(typeof(BuiltInParameter), builtIn))
         {
             var parameter = element.get_Parameter(builtIn);
             if (parameter is not null)
@@ -185,6 +182,7 @@ internal static class AgentParameterResolver
                 return typeParameter;
         }
 
+        // Сначала ищем по имени на самом элементе, чтобы проектный/общий параметр имел приоритет над алиасами.
         var byName = element.LookupParameter(name);
         if (byName is not null)
             return LiftValuelessToType(doc, element, byName);
@@ -192,6 +190,13 @@ internal static class AgentParameterResolver
         var named = element.GetParameters(name);
         if (named.Count > 0)
             return LiftValuelessToType(doc, element, named[0]);
+
+        if (BuiltInAliases.TryGetValue(trimmed, out var alias))
+        {
+            var aliased = element.get_Parameter(alias);
+            if (aliased is not null)
+                return LiftValuelessToType(doc, element, aliased);
+        }
 
         if (LocalizedBuiltInFallbacks.TryGetValue(name.Trim(), out var localized))
         {

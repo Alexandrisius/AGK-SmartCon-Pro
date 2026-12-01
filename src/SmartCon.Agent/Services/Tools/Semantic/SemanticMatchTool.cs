@@ -1,6 +1,7 @@
 using System.Text.Json;
 using SmartCon.Agent.Services.Decisions;
 using SmartCon.Core.Models.Agent;
+using SmartCon.Core.Services.Agent;
 using SmartCon.Core.Services.Interfaces.Agent;
 
 namespace SmartCon.Agent.Services.Tools.Semantic;
@@ -35,13 +36,24 @@ public sealed partial class SemanticMatchTool : IAgentTool
 
     private readonly IAgentDecisionClient _decisionClient;
     private readonly AgentDecisionsSettings _settings;
+    private readonly AgentSemanticRanker _ranker;
 
+    /// <summary>Публичный конструктор для совместимости тестов и инстанцирования схем без внешнего ranker.</summary>
     public SemanticMatchTool(
         IAgentDecisionClient decisionClient,
         AgentDecisionsSettings settings)
+        : this(decisionClient, settings, null)
+    {
+    }
+
+    internal SemanticMatchTool(
+        IAgentDecisionClient decisionClient,
+        AgentDecisionsSettings settings,
+        AgentSemanticRanker? ranker)
     {
         _decisionClient = decisionClient ?? throw new ArgumentNullException(nameof(decisionClient));
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
+        _ranker = ranker ?? new AgentSemanticRanker(_decisionClient);
         Definition = BuildDefinition();
     }
 
@@ -64,56 +76,94 @@ public sealed partial class SemanticMatchTool : IAgentTool
             return Unavailable(detail, request);
         }
 
-        // Batch mode (#470): one call answers MANY queries against the same
-        // item list - live case 5 burned 12-70 single-query calls and never
-        // reached the apply step.
+        // Пакетный режим: упаковываем все queries в RankQueriesAsync, чтобы минимизировать число HTTP-вызовов.
         if (request.Queries.Count > 0)
-        {
-            var results = new List<object>(request.Queries.Count);
-            for (var index = 0; index < request.Queries.Count; index++)
-            {
-                var query = request.Queries[index];
-                var single = new SemanticMatchRequest
-                {
-                    Items = request.Items,
-                    Query = query.Query,
-                    Instructions = query.Instructions ?? request.Instructions,
-                    TopK = request.TopK,
-                    MinScore = request.MinScore,
-                    Warnings = request.Warnings
-                };
-
-                var singleResult = await MatchAsync(single, ct).ConfigureAwait(false);
-                if (!singleResult.Success)
-                    return singleResult;
-
-                results.Add(new
-                {
-                    id = query.Id,
-                    matches = singleResult.Data
-                });
-            }
-
-            var payload = System.Text.Json.JsonSerializer.SerializeToElement(new
-            {
-                results,
-                queries = request.Queries.Count,
-                decisionUsed = true
-            });
-            // Live case 5 round 2: the model sent 2-3 queries per call and burned
-            // its round budget before applying anything. Nudge small batches to
-            // combine the rest in one call.
-            var batchHint = request.Queries.Count < 5
-                ? " Send the REST of your items as further queries in this same call (up to 20 per call) instead of re-calling with 2-3."
-                : string.Empty;
-            return ToolResult.Ok(
-                payload,
-                "Matched " + request.Queries.Count + " quer" +
-                (request.Queries.Count == 1 ? "y" : "ies") +
-                " against " + request.Items.Count + " candidate(s)." + batchHint);
-        }
+            return await ExecuteBatchAsync(request, ct).ConfigureAwait(false);
 
         return await MatchAsync(request, ct).ConfigureAwait(false);
+    }
+
+    private async Task<ToolResult> ExecuteBatchAsync(
+        SemanticMatchRequest request,
+        CancellationToken ct)
+    {
+        var candidates = request.Items
+            .Select(item => new SmartCon.Core.Services.Agent.SemanticCandidate(item.Id, item.Text))
+            .ToList();
+
+        var batchQueries = new List<(string Id, IReadOnlyList<SmartCon.Core.Services.Agent.SemanticCandidate> Candidates, string Query)>(
+            request.Queries.Count);
+        foreach (var query in request.Queries)
+        {
+            var combinedQuery = string.IsNullOrWhiteSpace(query.Instructions)
+                ? query.Query
+                : query.Query + " (" + query.Instructions!.Trim() + ")";
+            batchQueries.Add((query.Id, candidates, combinedQuery));
+        }
+
+        var state = ComposeState("Match each query against the candidate list.", request.Instructions);
+        var outcome = await _ranker
+            .RankQueriesAsync(state, batchQueries, request.TopK, ct)
+            .ConfigureAwait(false);
+
+        if (outcome.Error is not null || outcome.IncompleteQueryIds.Count > 0)
+        {
+            var reason = outcome.ErrorDetail
+                         ?? "The decision model failed or left queries incomplete in the batch.";
+            return Unavailable(reason, request);
+        }
+
+        var results = new List<object>(request.Queries.Count);
+        for (var index = 0; index < request.Queries.Count; index++)
+        {
+            var query = request.Queries[index];
+            var queryMatches = index < outcome.Matches.Count
+                ? outcome.Matches[index]
+                : Array.Empty<SmartCon.Core.Services.Agent.SemanticMatch>();
+
+            var filtered = queryMatches
+                .Where(match => match.Score >= request.MinScore)
+                .Take(request.TopK)
+                .Select((match, rankIndex) => new
+                {
+                    id = match.Id,
+                    score = Math.Round(match.Score, 4),
+                    rank = rankIndex + 1
+                })
+                .ToList();
+
+            var queryData = JsonSerializer.SerializeToElement(new
+            {
+                matches = filtered,
+                decisionUsed = true,
+                model = _decisionClient.Model,
+                provider = _decisionClient.ProviderName,
+                batchesProcessed = outcome.CallsMade,
+                candidatesTotal = request.Items.Count
+            });
+
+            results.Add(new
+            {
+                id = query.Id,
+                matches = queryData
+            });
+        }
+
+        var payload = JsonSerializer.SerializeToElement(new
+        {
+            results,
+            queries = request.Queries.Count,
+            decisionUsed = true
+        });
+
+        var batchHint = request.Queries.Count < 5
+            ? " Send the REST of your items as further queries in this same call (up to 20 per call) instead of re-calling with 2-3."
+            : string.Empty;
+        return ToolResult.Ok(
+            payload,
+            "Matched " + request.Queries.Count + " quer" +
+            (request.Queries.Count == 1 ? "y" : "ies") +
+            " against " + request.Items.Count + " candidate(s)." + batchHint);
     }
 
     private ToolResult Unavailable(string detail, SemanticMatchRequest request)

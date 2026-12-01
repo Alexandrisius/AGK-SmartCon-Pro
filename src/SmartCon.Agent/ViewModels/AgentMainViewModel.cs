@@ -271,10 +271,14 @@ public sealed partial class AgentMainViewModel : ObservableObject, IDisposable
         UpdateTokenSummary();
     }
 
+    /// <summary>Устанавливает накопленную из БД стоимость сессии и сбрасывает инкрементальный кэш decision-стоимости во избежание двойного счёта.</summary>
     private void ApplySessionCost(decimal costUsd)
     {
         lock (_costGate)
+        {
             _chatCostUsd = costUsd;
+            _decisionCostUsd = 0m;
+        }
 
         UpdateTokenSummary();
     }
@@ -319,12 +323,18 @@ public sealed partial class AgentMainViewModel : ObservableObject, IDisposable
             var cost = await _usageStore
                 .GetSessionCostAsync(sessionId, CancellationToken.None)
                 .ConfigureAwait(true);
+            if (SelectedSession?.Id != sessionId)
+                return;
+
             ApplySessionCost(cost);
         }
         catch (Exception)
         {
-            // The cost line is informational: never break the chat because the
-            // usage table could not be read.
+            // Пока ожидали чтение стоимости из БД, пользователь мог переключиться на другую сессию.
+            if (SelectedSession?.Id != sessionId)
+                return;
+
+            // Строка стоимости информационная: сбой таблицы usage не должен ломать чат.
             ApplySessionCost(0m);
         }
     }
@@ -617,16 +627,15 @@ public sealed partial class AgentMainViewModel : ObservableObject, IDisposable
                 .GetMessagesAsync(session.Id, CancellationToken.None)
                 .ConfigureAwait(true);
 
-            // Switching A→B quickly: a slower load of A must not paint its
-            // history over the selected B.
-            if (!ReferenceEquals(SelectedSession, session))
+            // Пока история загружалась асинхронно, пользователь мог переключить чат или запустить новый ход.
+            if (IsBusy || !ReferenceEquals(SelectedSession, session))
                 return;
 
             await RefreshSessionCostAsync(session.Id).ConfigureAwait(true);
             await RestoreContextUsageAsync(session.Id).ConfigureAwait(true);
             await RefreshSessionMetricsAsync(session.Id).ConfigureAwait(true);
 
-            if (!ReferenceEquals(SelectedSession, session))
+            if (IsBusy || !ReferenceEquals(SelectedSession, session))
                 return;
 
             Messages.Clear();
@@ -660,17 +669,19 @@ public sealed partial class AgentMainViewModel : ObservableObject, IDisposable
                     break;
 
                 case AgentRole.Assistant:
-                    if (!string.IsNullOrWhiteSpace(message.Content))
+                    if (!string.IsNullOrWhiteSpace(message.Content)
+                        || !string.IsNullOrWhiteSpace(message.ReasoningContent))
                     {
+                        var hasReasoning = !string.IsNullOrWhiteSpace(message.ReasoningContent);
                         Messages.Add(new AgentChatItemViewModel(AgentChatItemKind.Assistant)
                         {
                             Header = S("Agent_Assistant", "BIM Agent"),
-                            Text = message.Content!,
+                            Text = message.Content ?? string.Empty,
                             IsWorkItem = true,
                             ReasoningText = message.ReasoningContent ?? string.Empty,
-                            ReasoningHeader = string.IsNullOrWhiteSpace(message.ReasoningContent)
-                                ? string.Empty
-                                : S("Agent_Reasoning", "Размышления"),
+                            ReasoningHeader = hasReasoning
+                                ? S("Agent_Reasoning", "Размышления")
+                                : string.Empty,
                             IsReasoningExpanded = false
                         });
                     }
@@ -694,12 +705,15 @@ public sealed partial class AgentMainViewModel : ObservableObject, IDisposable
                     if (message.ToolCallId is not null
                         && _toolCards.TryGetValue(message.ToolCallId, out var toolCard))
                     {
+                        var (toolSuccess, toolErrorCode) = ReadToolResultOutcome(message.Content);
                         toolCard.Text = DescribeToolResult(message.Content);
                         toolCard.Details = WithToolName(
                             toolCard.ToolName,
                             AgentToolResultFormatter.Pretty(message.Content));
-                        toolCard.StatusText = "✓ " + S("Agent_Tool_Done", "выполнено");
-                        toolCard.IsSuccess = true;
+                        toolCard.StatusText = toolSuccess
+                            ? "✓ " + S("Agent_Tool_Done", "выполнено")
+                            : "✗ " + (toolErrorCode ?? S("Agent_Tool_Error", "ошибка"));
+                        toolCard.IsSuccess = toolSuccess;
                     }
                     break;
             }
@@ -739,7 +753,9 @@ public sealed partial class AgentMainViewModel : ObservableObject, IDisposable
                 result.Add(new AgentAttachmentItemViewModel(
                     attachment.FileName,
                     attachment.MimeType,
-                    Convert.FromBase64String(attachment.Base64Data)));
+                    Convert.FromBase64String(attachment.Base64Data),
+                    alreadyNormalized: string.Equals(
+                        attachment.MimeType, "image/png", StringComparison.OrdinalIgnoreCase)));
             }
             catch (FormatException)
             {
@@ -747,6 +763,39 @@ public sealed partial class AgentMainViewModel : ObservableObject, IDisposable
         }
 
         return result;
+    }
+
+    private static (bool Success, string? ErrorCode) ReadToolResultOutcome(string? json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+            return (true, null);
+
+        try
+        {
+            using var document = JsonDocument.Parse(json!);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return (true, null);
+
+            string? errorCode = null;
+            if (root.TryGetProperty("errorCode", out var errorProp)
+                && errorProp.ValueKind == JsonValueKind.String)
+            {
+                errorCode = errorProp.GetString();
+            }
+
+            if (root.TryGetProperty("success", out var successProp)
+                && successProp.ValueKind is JsonValueKind.True or JsonValueKind.False)
+            {
+                return (successProp.GetBoolean(), errorCode);
+            }
+
+            return (string.IsNullOrWhiteSpace(errorCode), errorCode);
+        }
+        catch (JsonException)
+        {
+            return (true, null);
+        }
     }
 
     private static string DescribeToolResult(string? json)

@@ -115,15 +115,18 @@ public sealed class ListKnownModelsTool : IAgentTool
     {
         var byPath = new Dictionary<string, KnownModelRow>(StringComparer.OrdinalIgnoreCase);
 
-        using var connection = _database.CreateConnection();
-        connection.Open();
+        // Синхронизируем обращение к agent.db через общий WriteLock (безопасно при Pooling=false).
+        lock (_database.WriteLock)
+        {
+            using var connection = _database.OpenConnection();
 
-        ReadSessions(connection, byPath);
-        ReadChangeSets(connection, byPath);
-        var pathByDocumentId = BuildDocumentIdToPathMap(connection, byPath);
-        var jobsWithoutPath = ReadJobs(connection, byPath, pathByDocumentId);
+            ReadSessions(connection, byPath);
+            ReadChangeSets(connection, byPath);
+            var pathByDocumentId = BuildDocumentIdToPathMap(connection, byPath);
+            var jobsWithoutPath = ReadJobs(connection, byPath, pathByDocumentId);
 
-        return (byPath.Values.ToList(), jobsWithoutPath);
+            return (byPath.Values.ToList(), jobsWithoutPath);
+        }
     }
 
     private static void ReadSessions(

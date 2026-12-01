@@ -198,4 +198,44 @@ public sealed class ExecutePlanToolTests
         Assert.False(result.Success);
         Assert.Equal("plan_invalid", result.ErrorCode);
     }
+
+    [Theory]
+    [InlineData("destructive_tool", AgentToolRisk.Destructive)]
+    [InlineData("discard_change_set", AgentToolRisk.Write)]
+    public async Task Apply_DestructiveOrDiscardWithoutPreviewDigest_IsRejectedEvenWhenApproved(
+        string stepToolName,
+        AgentToolRisk risk)
+    {
+        var dangerousTool = new ScriptedTool(stepToolName, risk, supportsDryRun: false);
+        var tool = CreateTool(dangerousTool);
+        var allowFlag = risk == AgentToolRisk.Destructive ? "\"allowDestructive\":true," : string.Empty;
+        var rawApply = """
+        {"goal":"danger",ALLOW_FLAG"dryRun":false,"steps":[
+          {"stepId":"s1","toolName":"TOOL_NAME","arguments":{}}
+        ]}
+        """.Replace("ALLOW_FLAG", allowFlag).Replace("TOOL_NAME", stepToolName);
+
+        var withoutDigest = await tool.ExecuteAsync(
+            Context(approved: true), Parse(rawApply), CancellationToken.None);
+
+        Assert.False(withoutDigest.Success);
+        Assert.Equal("plan_digest_required", withoutDigest.ErrorCode);
+        Assert.DoesNotContain("Current digest:", withoutDigest.Message, StringComparison.Ordinal);
+        Assert.Empty(dangerousTool.Executions);
+
+        var preview = await tool.ExecuteAsync(
+            Context(approved: false),
+            Parse(rawApply.Replace("\"dryRun\":false,", string.Empty)),
+            CancellationToken.None);
+        var digest = preview.Data!.Value.GetProperty("planDigest").GetString()!;
+
+        var withDigest = await tool.ExecuteAsync(
+            Context(approved: true),
+            Parse(rawApply.Replace("\"dryRun\":false,", "\"dryRun\":false,\"planDigest\":\"" + digest + "\",")),
+            CancellationToken.None);
+
+        Assert.True(withDigest.Success);
+        Assert.False(withDigest.Data!.Value.GetProperty("planDigestAutoFilled").GetBoolean());
+        Assert.Single(dangerousTool.Executions);
+    }
 }

@@ -45,6 +45,9 @@ public sealed class JobItem
     public int? BatchIndex { get; init; }
 
     public DateTime? UpdatedAt { get; init; }
+
+    /// <summary>True когда текущее состояние элемента было сохранено в файл .rvt на диске.</summary>
+    public bool IsSaved { get; init; }
 }
 
 /// <summary>Mutable fields the runner writes back for one item.</summary>

@@ -1,32 +1,29 @@
 using System.Runtime.CompilerServices;
 using System.Text.Json;
 using Autodesk.Revit.DB;
-using RevitFamilyManager = Autodesk.Revit.DB.FamilyManager;
-using RevitFamily = Autodesk.Revit.DB.Family;
 using SmartCon.Core.Models.Agent;
 using SmartCon.Revit.Agent.Tools.Families;
 
 namespace SmartCon.Revit.Agent.Tools.Write;
 
 /// <summary>
-/// Family part of undo_last. Family write tools record one change item with
-/// <c>ParameterName = "family"</c>, a JSON undo plan in OldValue (operation list
-/// plus the backup path) and the family name in NewValue. The plan is reverted in
-/// a family-document transaction after the project transaction, because
-/// EditFamily/LoadFamily cannot run while the project document is modifiable.
-/// Change sets written before the undo plan existed fall back to reloading the
-/// backup .rfa (Revit keeps parameters that the reloaded file no longer has, so
-/// precise plans are the primary path).
+/// Часть <c>undo_last</c>, отвечающая за откат изменений семейств. Инструменты редактирования семейств
+/// записывают один <c>ChangeItem</c> (<c>ParameterName = "family"</c>) с JSON-планом в <c>OldValue</c>
+/// и именем семейства в <c>NewValue</c>. Откат выполняется в транзакции редактора семейств после проектной
+/// транзакции (так как <c>EditFamily</c>/<c>LoadFamily</c> запрещены внутри открытой транзакции проекта),
+/// с фолбэком на резервный <c>.rfa</c> для устаревших записей.
 /// </summary>
 public sealed partial class UndoLastTool
 {
     private static readonly ConditionalWeakTable<WriteOutcome, List<FamilyRestore>> PendingFamilyRestores =
         new();
 
+    /// <summary>Возвращает <c>true</c>, если для данного исхода отката накоплены операции над семействами.</summary>
     internal static bool HasPendingFamilyRestores(WriteOutcome outcome) =>
         PendingFamilyRestores.TryGetValue(outcome, out var list) && list.Count > 0;
 
-    internal static void RegisterFamilyRestore(WriteOutcome outcome, ChangeItem item)
+    /// <summary>Ставит запись семейства в очередь отложенного восстановления после проектной транзакции.</summary>
+    private static void RegisterFamilyRestore(WriteOutcome outcome, ChangeItem item)
     {
         var list = PendingFamilyRestores.GetOrCreateValue(outcome);
         list.Add(new FamilyRestore
@@ -36,6 +33,10 @@ public sealed partial class UndoLastTool
         });
     }
 
+    /// <summary>
+    /// Выполняет предпросмотр и фактический откат накопленных изменений семейств
+    /// после проектной транзакции с учётом флага <c>force</c>.
+    /// </summary>
     protected override void AfterTransaction(
         Document document,
         JsonElement args,
@@ -47,6 +48,7 @@ public sealed partial class UndoLastTool
             return;
 
         PendingFamilyRestores.Remove(outcome);
+        var force = AgentJson.GetBool(args, "force", false);
 
         foreach (var restore in restores)
         {
@@ -63,18 +65,11 @@ public sealed partial class UndoLastTool
             {
                 if (dryRun)
                 {
-                    report.NewValue = "would revert " + plan.Ops.Count + " family operation(s)";
-                    report.Detail = DescribeOps(plan.Ops);
-                    report.Sections = plan.Ops.Select(op => new SectionReport
-                    {
-                        Section = (op.Kind ?? "operation") + ":" + (op.Parameter ?? string.Empty),
-                        Status = "would_revert"
-                    }).ToList();
-                    outcome.Batch.Changed.Add(report);
+                    PreviewPlan(document, plan, force, outcome, report, ct);
                     continue;
                 }
 
-                ApplyPlan(document, plan, outcome, report, ct);
+                ApplyPlan(document, plan, force, outcome, report, ct);
                 continue;
             }
 
@@ -85,19 +80,191 @@ public sealed partial class UndoLastTool
         {
             outcome.AffectedCount = outcome.Batch.Changed.Count;
             outcome.ModelChanged = false;
+            if (outcome.Batch.Failed.Count > 0)
+            {
+                FinalizeFailedFamilySet(outcome);
+                return;
+            }
+
+            if (outcome.AffectedCount == 0)
+            {
+                outcome.RollBackChangeSetId = null;
+                outcome.Success = false;
+                outcome.ErrorCode ??= "nothing_to_undo";
+                outcome.Message ??=
+                    "Nothing would be reverted; the model already matches the recorded " +
+                    "previous state. The change set stays applied (dry run).";
+            }
+
             return;
         }
 
-        if (outcome.Batch.Failed.Count > 0 && outcome.AffectedCount == 0)
+        // При любом количестве неудачных элементов сэт не закрываем, чтобы остался доступным для повторного отката.
+        if (outcome.Batch.Failed.Count > 0)
         {
-            // Nothing was reverted, so the change set must stay available for a retry.
-            outcome.RollBackChangeSetId = null;
+            FinalizeFailedFamilySet(outcome);
+            return;
+        }
+
+        // Если ни проектные, ни семейные операции ничего не изменили — закрываем пустой сэт с кодом nothing_to_undo.
+        if (outcome.AffectedCount == 0 && outcome.Batch.Changed.Count == 0)
+        {
+            outcome.Success = false;
+            outcome.ErrorCode ??= "nothing_to_undo";
+            outcome.Message ??=
+                "Nothing was reverted; the model already matches the recorded " +
+                "previous state. The change set was closed.";
         }
     }
 
-    private static void ApplyPlan(
+    /// <summary>
+    /// Приводит итоговый код и сообщение сэта в согласованное состояние, если после конфликта
+    /// первого семейства в том же сэте другое семейство изменило модель или упало с иной ошибкой.
+    /// </summary>
+    private static void FinalizeFailedFamilySet(WriteOutcome outcome)
+    {
+        outcome.RollBackChangeSetId = null;
+        outcome.Success = false;
+
+        var hasAppliedOrNonConflict = outcome.AffectedCount > 0
+                                      || outcome.Batch.Changed.Count > 0
+                                      || outcome.Batch.Failed.Any(item =>
+                                          !string.Equals(item.ErrorCode, "undo_conflict", StringComparison.Ordinal));
+        if (hasAppliedOrNonConflict
+            && string.Equals(outcome.ErrorCode, "undo_conflict", StringComparison.Ordinal))
+        {
+            outcome.ErrorCode = "family_undo_partial";
+            outcome.Message = null;
+        }
+    }
+
+    /// <summary>
+    /// Выполняет dry-run предпросмотр плана отката семейства: проверяет наличие семейства в проекте,
+    /// а вне открытой проектной транзакции — также конфликты и уже откаченные операции в режиме чтения.
+    /// </summary>
+    private void PreviewPlan(
         Document projectDoc,
         FamilyUndoPlan plan,
+        bool force,
+        WriteOutcome outcome,
+        WriteItemReport report,
+        CancellationToken ct)
+    {
+        report.Detail = DescribeOps(plan.Ops);
+        var family = ResolveFamilyByName(projectDoc, plan.FamilyName);
+        if (family is null)
+        {
+            report.ErrorCode = "family_not_found";
+            report.Reason = "The family '" + plan.FamilyName +
+                            "' is no longer loaded, so its operations cannot be reverted.";
+            outcome.Batch.Failed.Add(report);
+            outcome.Success = false;
+            outcome.ErrorCode ??= "family_not_found";
+            return;
+        }
+
+        // Внутри undo_until(dryRun:true) открыта откатываемая проектная транзакция (IsModifiable == true),
+        // в которой Revit API запрещает вызывать EditFamily. В undo_last(dryRun:true) транзакция уже откачена.
+        if (projectDoc.IsModifiable)
+        {
+            report.NewValue = "would revert " + plan.Ops.Count + " family operation(s)";
+            report.Sections = plan.Ops.Select(op => new SectionReport
+            {
+                Section = (op.Kind ?? "operation") + ":" + (op.Parameter ?? string.Empty),
+                Status = "would_revert"
+            }).ToList();
+            outcome.Batch.Changed.Add(report);
+            return;
+        }
+
+        Document? familyDoc = null;
+        var wouldRevert = 0;
+        var conflicts = 0;
+        var problems = new List<string>();
+        var sections = new List<SectionReport>(plan.Ops.Count);
+
+        try
+        {
+            using (AgentFamilyDialogSuppressor.BeginSafe(Context))
+            {
+                familyDoc = projectDoc.EditFamily(family);
+            }
+
+            if (familyDoc is null)
+                throw new InvalidOperationException("Revit did not return a family document.");
+
+            var manager = familyDoc.FamilyManager;
+            for (var index = plan.Ops.Count - 1; index >= 0; index--)
+            {
+                ct.ThrowIfCancellationRequested();
+                var op = plan.Ops[index];
+                var ok = TryProcessFamilyOperation(
+                    manager,
+                    op,
+                    dryRun: true,
+                    force,
+                    out var willChange,
+                    out var isConflict,
+                    out var problem);
+                sections.Add(new SectionReport
+                {
+                    Section = (op.Kind ?? "operation") + ":" + (op.Parameter ?? string.Empty),
+                    Status = !ok
+                        ? (isConflict ? "conflict" : "failed")
+                        : willChange ? "would_revert" : "already_restored"
+                });
+                if (ok)
+                {
+                    if (willChange)
+                        wouldRevert++;
+                }
+                else if (!string.IsNullOrEmpty(problem))
+                {
+                    problems.Add(problem!);
+                    if (isConflict)
+                        conflicts++;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            report.ErrorCode = "family_restore_failed";
+            report.Reason = "The family preview failed: " + ex.GetType().Name + ": " + ex.Message;
+            outcome.Batch.Failed.Add(report);
+            outcome.Success = false;
+            outcome.ErrorCode ??= "family_restore_failed";
+            return;
+        }
+        finally
+        {
+            if (familyDoc is not null && familyDoc.IsValidObject)
+                AgentFamilyDocCloser.Close(familyDoc);
+        }
+
+        report.Sections = sections;
+        if (problems.Count > 0)
+        {
+            RecordPlanProblems(report, problems, wouldRevert, conflicts, outcome);
+            return;
+        }
+
+        if (wouldRevert == 0)
+        {
+            report.ErrorCode = "nothing_to_undo";
+            report.Reason = "The family already matches the recorded previous state.";
+            outcome.Batch.Skipped.Add(report);
+            return;
+        }
+
+        report.NewValue = "would revert " + wouldRevert + " family operation(s)";
+        outcome.Batch.Changed.Add(report);
+    }
+
+    /// <summary>Открывает семейство и применяет план отката операций с проверкой конфликтов при <c>!force</c>.</summary>
+    private void ApplyPlan(
+        Document projectDoc,
+        FamilyUndoPlan plan,
+        bool force,
         WriteOutcome outcome,
         WriteItemReport report,
         CancellationToken ct)
@@ -117,15 +284,27 @@ public sealed partial class UndoLastTool
 
         Document? familyDoc = null;
         var applied = 0;
+        var conflicts = 0;
         var problems = new List<string>();
 
         try
         {
-            familyDoc = projectDoc.EditFamily(family);
-            if (familyDoc is null)
+            using (var dialogs = AgentFamilyDialogSuppressor.BeginSafe(Context))
             {
-                throw new InvalidOperationException("Revit did not return a family document.");
+                familyDoc = projectDoc.EditFamily(family);
+                if (dialogs is not null)
+                {
+                    foreach (var dialog in dialogs.Suppressed)
+                    {
+                        outcome.Warnings.Add(
+                            "Revit dialog auto-dismissed while opening family for undo: '" +
+                            dialog.DialogId + "' (" + dialog.Answer + ").");
+                    }
+                }
             }
+
+            if (familyDoc is null)
+                throw new InvalidOperationException("Revit did not return a family document.");
 
             using var transaction = new Transaction(familyDoc, "SmartCon undo family");
             var started = false;
@@ -139,7 +318,14 @@ public sealed partial class UndoLastTool
                 for (var index = plan.Ops.Count - 1; index >= 0; index--)
                 {
                     ct.ThrowIfCancellationRequested();
-                    if (TryUndoOperation(manager, plan.Ops[index], out var changed, out var problem))
+                    if (TryProcessFamilyOperation(
+                            manager,
+                            plan.Ops[index],
+                            dryRun: false,
+                            force,
+                            out var changed,
+                            out var isConflict,
+                            out var problem))
                     {
                         if (changed)
                             applied++;
@@ -147,6 +333,8 @@ public sealed partial class UndoLastTool
                     else if (!string.IsNullOrEmpty(problem))
                     {
                         problems.Add(problem!);
+                        if (isConflict)
+                            conflicts++;
                     }
                 }
 
@@ -158,7 +346,7 @@ public sealed partial class UndoLastTool
                     }
                     catch (Exception)
                     {
-                        // The original type may have been removed by the undo itself.
+                        // Исходный типоразмер мог быть удалён самим откатом.
                     }
                 }
 
@@ -178,17 +366,11 @@ public sealed partial class UndoLastTool
                 throw;
             }
 
-            // Reload only when something actually changed: an undo with zero applied
-// operations must not delete and recreate the family element (a new id and
-// a project modification outside any change set).
+            // Перезагружаем семейство только при наличии фактических изменений и с единым подавлением диалогов.
             if (applied > 0)
             {
-                var loaded = familyDoc.LoadFamily(projectDoc, new FamilyRestoreLoadOptions());
-                if (loaded is null)
-                {
-                    throw new InvalidOperationException(
-                        "Revit did not load the reverted family back into the project.");
-                }
+                AgentFamilyBackupRestorer.LoadEditedFamily(
+                    familyDoc, projectDoc, Context, outcome.Warnings);
             }
         }
         catch (Exception ex)
@@ -217,18 +399,12 @@ public sealed partial class UndoLastTool
 
         if (problems.Count > 0)
         {
-            var problemReport = new WriteItemReport
-            {
-                Name = report.Name,
-                ErrorCode = "family_undo_partial",
-                Reason = string.Join("; ", problems)
-            };
-            outcome.Batch.Failed.Add(problemReport);
-            outcome.Success = false;
-            outcome.ErrorCode ??= "family_undo_partial";
-            // Partially applied undo must keep the change set available: the failed
-            // operations can still be retried, and the applied ones are recorded here.
-            outcome.RollBackChangeSetId = null;
+            RecordPlanProblems(
+                new WriteItemReport { Name = report.Name },
+                problems,
+                applied,
+                conflicts,
+                outcome);
             return;
         }
 
@@ -240,118 +416,43 @@ public sealed partial class UndoLastTool
         }
     }
 
-    private static bool TryUndoOperation(
-        RevitFamilyManager manager,
-        FamilyUndoOperation operation,
-        out bool changed,
-        out string? problem)
+    /// <summary>Регистрирует ошибки или конфликты плана отката семейства в итоговом отчёте сэта.</summary>
+    private static void RecordPlanProblems(
+        WriteItemReport problemReport,
+        List<string> problems,
+        int appliedOrWouldRevert,
+        int conflicts,
+        WriteOutcome outcome)
     {
-        changed = false;
-        problem = null;
-        try
+        var onlyConflictsInFamily = appliedOrWouldRevert == 0 && conflicts == problems.Count;
+        var entireSetConflictsOnly = onlyConflictsInFamily
+                                     && outcome.AffectedCount == 0
+                                     && outcome.Batch.Changed.Count == 0
+                                     && outcome.Batch.Failed.Count == 0;
+        var itemErrorCode = onlyConflictsInFamily ? "undo_conflict" : "family_undo_partial";
+
+        problemReport.ErrorCode = itemErrorCode;
+        problemReport.Reason = string.Join("; ", problems);
+        outcome.Batch.Failed.Add(problemReport);
+        outcome.Success = false;
+        outcome.ErrorCode = entireSetConflictsOnly
+            ? (outcome.ErrorCode ?? "undo_conflict")
+            : (outcome.AffectedCount > 0 || outcome.Batch.Changed.Count > 0
+                ? "family_undo_partial"
+                : outcome.ErrorCode ?? itemErrorCode);
+
+        if (entireSetConflictsOnly && string.IsNullOrEmpty(outcome.Message))
         {
-            switch (operation.Kind)
-            {
-                case "add":
-                {
-                    var parameter = AgentFamilyUndo.FindParameter(
-                        manager, operation.Parameter, operation.Scope);
-                    if (parameter is null)
-                        return true;
-
-                    manager.RemoveParameter(parameter);
-                    changed = true;
-                    return true;
-                }
-                case "rename":
-                {
-                    var parameter = AgentFamilyUndo.FindParameter(
-                                      manager, operation.NewName, operation.Scope)
-                                  ?? AgentFamilyUndo.FindParameter(
-                                      manager, operation.Parameter, operation.Scope);
-                    if (parameter is null)
-                    {
-                        problem = "Parameter '" + (operation.NewName ?? operation.Parameter) +
-                                  "' is missing; rename skipped.";
-                        return false;
-                    }
-
-                    if (string.Equals(
-                            parameter.Definition.Name,
-                            operation.Parameter,
-                            StringComparison.OrdinalIgnoreCase))
-                    {
-                        return true;
-                    }
-
-                    manager.RenameParameter(parameter, operation.Parameter!);
-                    changed = true;
-                    return true;
-                }
-                case "value":
-                {
-                    var parameter = AgentFamilyUndo.FindParameter(
-                        manager, operation.Parameter, operation.Scope);
-                    if (parameter is null)
-                    {
-                        problem = "Parameter '" + operation.Parameter +
-                                  "' is missing; value restore skipped.";
-                        return false;
-                    }
-
-                    var type = AgentFamilyUndo.FindType(manager, operation.TypeName);
-                    if (type is null)
-                    {
-                        problem = "Type '" + operation.TypeName +
-                                  "' is missing; value restore skipped.";
-                        return false;
-                    }
-
-                    manager.CurrentType = type;
-                    if (!AgentFamilyUndo.SetRaw(
-                            manager,
-                            parameter,
-                            operation.Storage,
-                            operation.Value))
-                    {
-                        problem = "Stored value for '" + operation.Parameter +
-                                  "' could not be parsed.";
-                        return false;
-                    }
-
-                    changed = true;
-                    return true;
-                }
-                case "formula":
-                {
-                    var parameter = AgentFamilyUndo.FindParameter(
-                        manager, operation.Parameter, operation.Scope);
-                    if (parameter is null)
-                    {
-                        problem = "Parameter '" + operation.Parameter +
-                                  "' is missing; formula restore skipped.";
-                        return false;
-                    }
-
-                    manager.SetFormula(
-                        parameter,
-                        string.IsNullOrEmpty(operation.Formula) ? null : operation.Formula);
-                    changed = true;
-                    return true;
-                }
-                default:
-                    problem = "Unknown undo operation '" + operation.Kind + "'.";
-                    return false;
-            }
+            outcome.Message =
+                "Nothing could be reverted: the recorded family values or formulas were " +
+                "modified after the operation. Pass force=true to restore them anyway.";
         }
-        catch (Exception ex)
-        {
-            problem = "Operation '" + operation.Kind + "' on '" + operation.Parameter +
-                      "' failed: " + ex.Message;
-            return false;
-        }
+
+        // При частичном откате или конфликте оставляем change set открытым для повторного вызова (или force).
+        outcome.RollBackChangeSetId = null;
     }
 
+    /// <summary>Выполняет откат или формирует dry-run отчёт восстановления семейства из резервной <c>.rfa</c>-копии.</summary>
     private void RestoreFromBackup(
         Document document,
         FamilyRestore restore,
@@ -394,35 +495,14 @@ public sealed partial class UndoLastTool
 
         try
         {
-            var backupDoc = document.Application.OpenDocumentFile(backupPath);
-            RevitFamily? loaded;
-            try
-            {
-                var backupFamilyName = backupDoc.OwnerFamily?.Name;
-                if (!string.IsNullOrEmpty(backupFamilyName)
-                    && !string.Equals(
-                        backupFamilyName,
-                        restore.FamilyName,
-                        StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidOperationException(
-                        "The backup contains family '" + backupFamilyName + "', not '" +
-                        restore.FamilyName + "'.");
-                }
-
-                // #209: a freshly opened document has no edits, so Revit can decide
-                // "the family has not changed" from the dirty stamp and silently
-                // no-op the reload. The net-zero poke flips the stamp first.
-                AgentFamilyReloadPoke.TryPoke(backupDoc, Transactions, restore.FamilyName ?? "family");
-                loaded = backupDoc.LoadFamily(document, new FamilyRestoreLoadOptions());
-            }
-            finally
-            {
-                AgentFamilyDocCloser.Close(backupDoc);
-            }
-
-            if (loaded is null)
-                throw new InvalidOperationException("Revit did not load the family from the backup.");
+            // Восстанавливаем семейство из резервного .rfa через общий helper с подавлением диалогов и предупреждений.
+            AgentFamilyBackupRestorer.RestoreFromBackupFile(
+                document,
+                backupPath!,
+                restore.FamilyName,
+                Transactions,
+                Context,
+                outcome.Warnings);
 
             report.NewValue = "restored from backup";
             outcome.Batch.Changed.Add(report);
@@ -440,73 +520,11 @@ public sealed partial class UndoLastTool
         }
     }
 
-    private static string DescribeOps(IReadOnlyList<FamilyUndoOperation> ops)
-    {
-        var parts = new List<string>(ops.Count);
-        foreach (var op in ops)
-        {
-            parts.Add(op.Kind switch
-            {
-                "add" => "remove parameter '" + op.Parameter + "'",
-                "rename" => "rename '" + op.NewName + "' back to '" + op.Parameter + "'",
-                "value" => "restore '" + op.Parameter + "'" +
-                           (string.IsNullOrWhiteSpace(op.TypeName)
-                               ? string.Empty
-                               : " (" + op.TypeName + ")") +
-                           " = " + op.Value,
-                "formula" => "restore formula of '" + op.Parameter + "'" +
-                             (string.IsNullOrWhiteSpace(op.Formula)
-                                 ? " (clear)"
-                                 : " = " + op.Formula),
-                _ => (op.Kind ?? "operation") + " '" + op.Parameter + "'"
-            });
-        }
-
-        return string.Join("; ", parts);
-    }
-
-    private static RevitFamily? ResolveFamilyByName(Document document, string? familyName)
-    {
-        if (string.IsNullOrWhiteSpace(familyName))
-            return null;
-
-        var collector = new FilteredElementCollector(document).OfClass(typeof(RevitFamily));
-        foreach (var element in collector)
-        {
-            if (element is RevitFamily family &&
-                string.Equals(family.Name, familyName, StringComparison.OrdinalIgnoreCase))
-            {
-                return family;
-            }
-        }
-
-        return null;
-    }
-
+    /// <summary>Ожидаемая операция восстановления одного семейства из очереди после транзакции.</summary>
     private sealed class FamilyRestore
     {
         public string? Payload { get; init; }
 
         public string? FamilyName { get; init; }
-    }
-
-    private sealed class FamilyRestoreLoadOptions : IFamilyLoadOptions
-    {
-        public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = true;
-            return true;
-        }
-
-        public bool OnSharedFamilyFound(
-            RevitFamily sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = true;
-            return true;
-        }
     }
 }

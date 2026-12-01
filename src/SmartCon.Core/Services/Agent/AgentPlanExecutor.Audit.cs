@@ -21,7 +21,8 @@ public sealed partial class AgentPlanExecutor
                 ArgumentsJson = CanonicalizeWithoutDryRun(step.ArgumentsJson),
                 DependsOn = step.DependsOn.OrderBy(id => id, StringComparer.Ordinal).ToArray(),
                 step.ExpectedChanges,
-                step.ExpectedChangesAtLeast
+                step.ExpectedChangesAtLeast,
+                OnError = step.OnError ?? string.Empty
                 // Read-back fields are deliberately excluded: they do not change
                 // the model, so adding them after the preview must not invalidate
                 // the approved digest (stress test #2).
@@ -47,7 +48,13 @@ public sealed partial class AgentPlanExecutor
             if (System.Text.Json.Nodes.JsonNode.Parse(json!) is not System.Text.Json.Nodes.JsonObject obj)
                 return AgentActionDigest.CanonicalizeJson(json!);
 
-            obj.Remove("dryRun");
+            // Удаляем dryRun без учёта регистра, чтобы не оставался конфликтный дубликат.
+            var keysToRemove = obj
+                .Where(pair => string.Equals(pair.Key, "dryRun", StringComparison.OrdinalIgnoreCase))
+                .Select(pair => pair.Key)
+                .ToList();
+            foreach (var key in keysToRemove)
+                obj.Remove(key);
             return AgentActionDigest.CanonicalizeJson(obj.ToJsonString());
         }
         catch (JsonException)

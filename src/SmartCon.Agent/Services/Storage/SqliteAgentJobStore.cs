@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Text.Json;
 using Microsoft.Data.Sqlite;
 using SmartCon.Core.Logging;
@@ -37,8 +37,7 @@ public sealed partial class SqliteAgentJobStore : IJobStore
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var command = connection.CreateCommand())
@@ -90,8 +89,7 @@ VALUES(
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             return Task.FromResult(ReadJob(connection, jobId.ToString("D")));
         }
     }
@@ -102,8 +100,7 @@ VALUES(
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id FROM jobs
@@ -125,8 +122,7 @@ LIMIT 1;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id FROM jobs
@@ -150,8 +146,7 @@ LIMIT 1;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id FROM jobs
@@ -196,8 +191,7 @@ LIMIT @limit;";
         var now = DateTime.UtcNow;
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             int affected;
@@ -250,8 +244,7 @@ WHERE id = @id AND state = @from;";
         var specJson = JsonSerializer.Serialize(spec, SerializerOptions);
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 UPDATE jobs SET
@@ -278,8 +271,7 @@ WHERE id = @id;";
         var digest = TryReadDigest(previewJson);
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 UPDATE jobs SET
@@ -303,8 +295,7 @@ WHERE id = @id;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE jobs SET totals_json = @totals, updated_at = @updatedAt WHERE id = @id;";
             command.Parameters.AddWithValue("@totals", totalsJson);
@@ -322,8 +313,7 @@ WHERE id = @id;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var command = connection.CreateCommand())
@@ -339,6 +329,19 @@ WHERE id = @id;";
                 command.Parameters.AddWithValue("@savedAt", FormatTime(savedAtUtc));
                 command.Parameters.AddWithValue("@id", jobId.ToString("D"));
                 command.ExecuteNonQuery();
+            }
+
+            // Помечаем все применённые (Done/Mismatch) элементы как сохранённые в .rvt,
+            // включая юниты из retry_failed_items с меньшим seq (фикс C-08).
+            using (var markSaved = connection.CreateCommand())
+            {
+                markSaved.Transaction = transaction;
+                markSaved.CommandText = @"
+UPDATE job_items SET
+    is_saved = 1
+WHERE job_id = @id AND state IN (3, 6);";
+                markSaved.Parameters.AddWithValue("@id", jobId.ToString("D"));
+                markSaved.ExecuteNonQuery();
             }
 
             AppendEventCore(
@@ -360,8 +363,7 @@ WHERE id = @id;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var command = connection.CreateCommand())
@@ -398,11 +400,11 @@ UPDATE jobs SET cancel_requested = @requested, updated_at = @updatedAt WHERE id 
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
-            command.CommandText = "UPDATE jobs SET lease_until = @lease WHERE id = @id;";
+            command.CommandText = "UPDATE jobs SET lease_until = @lease, updated_at = @updatedAt WHERE id = @id;";
             command.Parameters.AddWithValue("@lease", FormatTime(leaseUntilUtc));
+            command.Parameters.AddWithValue("@updatedAt", FormatTime(DateTime.UtcNow));
             command.Parameters.AddWithValue("@id", jobId.ToString("D"));
             command.ExecuteNonQuery();
         }
@@ -416,8 +418,7 @@ UPDATE jobs SET cancel_requested = @requested, updated_at = @updatedAt WHERE id 
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 UPDATE jobs SET
@@ -444,8 +445,7 @@ WHERE id = @id;";
         var now = DateTime.UtcNow;
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             // Terminal states are final: the write is allowed when the row already
             // holds the target state (finalizing a transition) or when the row is
@@ -474,8 +474,13 @@ WHERE id = @id AND (state = @state OR state NOT IN (4, 5, 6, 8, 10, 11, 12));";
         value.ToUniversalTime().ToString("O", CultureInfo.InvariantCulture);
 
     internal static DateTime ParseTime(string value) =>
-        DateTime.Parse(value, CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind)
-            .ToUniversalTime();
+        DateTime.TryParse(
+                value,
+                CultureInfo.InvariantCulture,
+                DateTimeStyles.RoundtripKind,
+                out var parsed)
+            ? parsed.ToUniversalTime()
+            : DateTime.UtcNow;
 
     internal static DateTime? ParseTimeOrNull(object? value) =>
         value is string text && !string.IsNullOrWhiteSpace(text) ? ParseTime(text) : null;

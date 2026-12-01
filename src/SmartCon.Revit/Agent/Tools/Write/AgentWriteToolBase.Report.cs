@@ -56,7 +56,7 @@ public abstract partial class AgentWriteToolBase
         }
     }
 
-    private ToolResult BuildResult(WriteOutcome outcome, bool dryRun)
+    private protected ToolResult BuildResult(WriteOutcome outcome, bool dryRun)
     {
         if (outcome.Success
             && outcome.Batch.Changed.Count == 0

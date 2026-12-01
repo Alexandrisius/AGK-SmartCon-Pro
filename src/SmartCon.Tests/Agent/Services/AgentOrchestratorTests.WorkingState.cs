@@ -37,7 +37,9 @@ public sealed partial class AgentOrchestratorTests
             CancellationToken.None);
 
         var request = llm.Requests[0].Messages;
-        var user = request.Last(message => message.Role == AgentRole.User);
+        var user = request.Last(message =>
+            message.Role == AgentRole.User
+            && !(message.Content ?? string.Empty).StartsWith("<context_status", StringComparison.Ordinal));
         Assert.Equal(userText, user.Content);
 
         var turnContext = Assert.Single(request, message =>
@@ -118,7 +120,8 @@ public sealed partial class AgentOrchestratorTests
             CancellationToken.None);
 
         var user = secondLlm.Requests[0].Messages.Last(
-            message => message.Role == AgentRole.User);
+            message => message.Role == AgentRole.User
+                && !(message.Content ?? string.Empty).StartsWith("<context_status", StringComparison.Ordinal));
         Assert.Equal("продолжай", user.Content);
 
         var turnContext = secondLlm.Requests[0].Messages.Last(message =>
@@ -212,7 +215,8 @@ public sealed partial class AgentOrchestratorTests
             CancellationToken.None);
 
         var secondUser = llm.Requests[1].Messages.Last(
-            message => message.Role == AgentRole.User);
+            message => message.Role == AgentRole.User
+                && !(message.Content ?? string.Empty).StartsWith("<context_status", StringComparison.Ordinal));
         Assert.Equal("Другая задача", secondUser.Content);
 
         var secondTurnContext = llm.Requests[1].Messages.Last(message =>

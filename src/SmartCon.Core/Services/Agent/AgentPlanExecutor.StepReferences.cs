@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using SmartCon.Core.Models.Agent;
@@ -6,6 +9,11 @@ namespace SmartCon.Core.Services.Agent;
 
 public sealed partial class AgentPlanExecutor
 {
+    private static readonly JsonSerializerOptions StepJsonOptions = new()
+    {
+        // Сохраняем кириллицу без \uXXXX после подстановки $step-значений.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
     /// <summary>
     /// Key of a step reference inside a plan step's arguments: {"$step":
     /// "&lt;stepId&gt;", "path": "&lt;dot path&gt;"}. It is replaced by the value the
@@ -23,7 +31,8 @@ public sealed partial class AgentPlanExecutor
     /// <summary>Cheapest check: the marker substring, then a real parse.</summary>
     public static bool ContainsStepReference(string? argumentsJson) =>
         !string.IsNullOrEmpty(argumentsJson)
-        && argumentsJson!.IndexOf("\"" + StepReferenceKey + "\":", StringComparison.Ordinal) >= 0;
+        // Ищем ключ без ':', чтобы отлавливать форматирование вроде {"$step" : ...}.
+        && argumentsJson!.IndexOf("\"" + StepReferenceKey + "\"", StringComparison.Ordinal) >= 0;
 
     /// <summary>Every stepId the {"$step": …} references of the arguments point at.</summary>
     public static IReadOnlyList<string> ReferencedStepIds(string? argumentsJson)
@@ -127,7 +136,7 @@ public sealed partial class AgentPlanExecutor
         if (error is not null)
             return null;
 
-        return replaced && resolved is not null ? resolved.ToJsonString() : argumentsJson;
+        return replaced && resolved is not null ? resolved.ToJsonString(StepJsonOptions) : argumentsJson;
     }
 
     private static JsonNode? ResolveClone(
@@ -222,11 +231,12 @@ public sealed partial class AgentPlanExecutor
             return null;
         }
 
-        foreach (var segment in path.Split(new[] { '.' }, StringSplitOptions.RemoveEmptyEntries))
+        foreach (var segment in SplitStepPath(path))
         {
             cursor = cursor switch
             {
-                JsonArray array when int.TryParse(segment, out var index)
+                JsonArray array when int.TryParse(
+                        segment, NumberStyles.Integer, CultureInfo.InvariantCulture, out var index)
                     => index >= 0 && index < array.Count ? array[index] : null,
                 JsonObject obj => obj.TryGetPropertyValue(segment, out var child) ? child : null,
                 _ => null
@@ -250,6 +260,54 @@ public sealed partial class AgentPlanExecutor
             return null;
         }
 
-        return JsonNode.Parse(resolvedValue.ToJsonString());
+        return JsonNode.Parse(resolvedValue.ToJsonString(StepJsonOptions));
+    }
+
+    /// <summary>
+    /// Разбирает путь вида <c>created[0].viewId</c> и <c>created.0.viewId</c> на сегменты.
+    /// </summary>
+    private static List<string> SplitStepPath(string path)
+    {
+        var segments = new List<string>();
+        var current = new StringBuilder();
+        void Flush()
+        {
+            if (current.Length == 0)
+                return;
+
+            segments.Add(current.ToString());
+            current.Clear();
+        }
+
+        for (var i = 0; i < path.Length; i++)
+        {
+            var c = path[i];
+            if (c == '.')
+            {
+                Flush();
+                continue;
+            }
+
+            if (c == '[')
+            {
+                var close = path.IndexOf(']', i + 1);
+                if (close > i + 1)
+                {
+                    var inner = path.Substring(i + 1, close - i - 1);
+                    if (int.TryParse(inner, NumberStyles.Integer, CultureInfo.InvariantCulture, out _))
+                    {
+                        Flush();
+                        segments.Add(inner);
+                        i = close;
+                        continue;
+                    }
+                }
+            }
+
+            current.Append(c);
+        }
+
+        Flush();
+        return segments;
     }
 }

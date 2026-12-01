@@ -44,8 +44,11 @@ public sealed class AgentDecisionsSettings
     public int MaxQuestionsPerToolCall { get; private set; } =
         SmartCon.Core.Services.Agent.AgentClassificationBudget.DefaultMaxQuestionsPerToolCall;
 
-    /// <summary>Use the decision model as the primary tool router (JEV/pplx Choice).</summary>
-    public bool UseRouter { get; init; }
+    /// <summary>
+    /// Включает роутинг инструментов через decision-модель (JEV/pplx Choice).
+    /// По умолчанию включён при наличии ключа/модели и отключается явным <c>SMARTCON_DECIDER_ROUTER=0</c>.
+    /// </summary>
+    public bool UseRouter { get; init; } = true;
 
     public bool IsAvailable => Enabled && !string.IsNullOrWhiteSpace(ApiKey);
 
@@ -193,6 +196,22 @@ public sealed class AgentDecisionsSettings
         }
     }
 
+    /// <summary>Создаёт экземпляр настроек для юнит-тестов без чтения секретов и переменных среды.</summary>
+    internal static AgentDecisionsSettings CreateForTests(
+        bool enabled,
+        string provider,
+        string model,
+        string endpoint,
+        string apiKey) =>
+        new()
+        {
+            Enabled = enabled,
+            Provider = provider,
+            Model = model,
+            Endpoint = endpoint,
+            ApiKey = apiKey
+        };
+
     public static AgentDecisionsSettings Load()
     {
         var values = AgentEnvFile.Load();
@@ -222,8 +241,8 @@ public sealed class AgentDecisionsSettings
             ApiKey = StoredKeyFrom(values, provider),
             TimeoutMilliseconds = timeout,
             MaxQuestionsPerToolCall = maxQuestions,
-            UseRouter = string.Equals(
-                Get(values, "SMARTCON_DECIDER_ROUTER"), "1", StringComparison.Ordinal)
+            UseRouter = !string.Equals(
+                Get(values, "SMARTCON_DECIDER_ROUTER"), "0", StringComparison.Ordinal)
         };
     }
 

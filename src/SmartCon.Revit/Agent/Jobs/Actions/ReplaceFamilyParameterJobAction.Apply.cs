@@ -131,7 +131,8 @@ public sealed partial class ReplaceFamilyParameterJobAction
                     family,
                     outcome,
                     out var backupPath,
-                    out var sourceBackupPath))
+                    out var sourceBackupPath,
+                    context.RevitContext))
             {
                 return ApplyFail(FamilyJobOutcome.CodeOf(outcome), FamilyJobOutcome.Describe(outcome));
             }

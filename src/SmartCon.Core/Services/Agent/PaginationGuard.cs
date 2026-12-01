@@ -29,38 +29,42 @@ public static class ToolCallIdentity
         if (string.IsNullOrWhiteSpace(argumentsJson))
             return null;
 
-        JsonElement root;
+        JsonDocument document;
         try
         {
-            root = JsonDocument.Parse(argumentsJson!.Trim()).RootElement;
+            document = JsonDocument.Parse(argumentsJson!.Trim());
         }
         catch (JsonException)
         {
             return null;
         }
 
-        if (root.ValueKind != JsonValueKind.Object)
-            return null;
-
-        var canonical = new JsonObject();
-        var hasPageArgument = false;
-        foreach (var property in root.EnumerateObject()
-                     .OrderBy(property => property.Name, StringComparer.Ordinal))
+        using (document)
         {
-            if (PageArgumentNames.Contains(property.Name, StringComparer.Ordinal))
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+                return null;
+
+            var canonical = new JsonObject();
+            var hasPageArgument = false;
+            foreach (var property in root.EnumerateObject()
+                         .OrderBy(property => property.Name, StringComparer.Ordinal))
             {
-                hasPageArgument = true;
-                if (ignorePageArguments)
-                    continue;
+                if (PageArgumentNames.Contains(property.Name, StringComparer.Ordinal))
+                {
+                    hasPageArgument = true;
+                    if (ignorePageArguments)
+                        continue;
+                }
+
+                canonical[property.Name] = JsonNode.Parse(property.Value.GetRawText());
             }
 
-            canonical[property.Name] = JsonNode.Parse(property.Value.GetRawText());
+            if (ignorePageArguments && !hasPageArgument)
+                return null;
+
+            return toolName + "\n" + canonical.ToJsonString();
         }
-
-        if (ignorePageArguments && !hasPageArgument)
-            return null;
-
-        return toolName + "\n" + canonical.ToJsonString();
     }
 }
 
@@ -101,6 +105,14 @@ public sealed class PaginationGuard
 
     private static readonly TimeSpan Decay = TimeSpan.FromMinutes(10);
 
+    // Чтение сохранённых результатов и опрос статуса задач штатно меняют offset/cursor
+    // или повторяются без аргументов — PaginationGuard не должен их блокировать.
+    private static readonly HashSet<string> ExemptTools = new(StringComparer.Ordinal)
+    {
+        "read_tool_result",
+        "get_job_status"
+    };
+
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
     private readonly Func<DateTimeOffset>? _clock;
 
@@ -108,6 +120,9 @@ public sealed class PaginationGuard
 
     public PaginationVerdict BeforeCall(string toolName, string? argumentsJson)
     {
+        if (ExemptTools.Contains(toolName))
+            return PaginationVerdict.Proceed;
+
         var key = ToolCallIdentity.Canonical(toolName, argumentsJson, ignorePageArguments: true);
         if (key is null)
             return PaginationVerdict.Proceed;

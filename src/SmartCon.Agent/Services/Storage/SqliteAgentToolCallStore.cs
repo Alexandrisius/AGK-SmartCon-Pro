@@ -20,8 +20,7 @@ public sealed class SqliteAgentToolCallStore : IAgentToolCallStore
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 INSERT OR REPLACE INTO tool_calls(id, session_id, tool_name, arguments_json, result_json,

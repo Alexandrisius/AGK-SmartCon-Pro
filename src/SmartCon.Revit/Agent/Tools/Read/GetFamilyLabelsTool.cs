@@ -235,14 +235,8 @@ public sealed class GetFamilyLabelsTool : AgentReadToolBase
         }
         finally
         {
-            try
-            {
-                familyDoc!.Close(false);
-            }
-            catch (Exception)
-            {
-                // The read-only copy is discarded either way.
-            }
+            // Закрываем через AgentFamilyDocCloser с ReleaseComObject + BallonNudge (#96).
+            Families.AgentFamilyDocCloser.Close(familyDoc);
         }
     }
 

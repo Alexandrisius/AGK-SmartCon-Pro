@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using SmartCon.Core.Logging;
 using SmartCon.Core.Models.Agent;
@@ -15,6 +16,12 @@ public static class AgentHistoryCompactor
     public const double DefaultThreshold = 1.0;
     public const int KeepRecentToolResults = 4;
     public const int DefaultContextBudgetTokens = 500_000;
+
+    private static readonly JsonSerializerOptions DigestJsonOptions = new()
+    {
+        // Не экранируем кириллицу в \uXXXX — снижает расход токенов на русских сообщениях.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
 
     public static (List<AgentMessage> Messages, int CompactedCount) Compact(
         IReadOnlyList<AgentMessage> messages,
@@ -118,6 +125,6 @@ public static class AgentHistoryCompactor
                    "with a narrower request if you still need the data."
         };
 
-        return JsonSerializer.Serialize(digest);
+        return JsonSerializer.Serialize(digest, DigestJsonOptions);
     }
 }

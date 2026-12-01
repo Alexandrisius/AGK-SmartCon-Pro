@@ -235,6 +235,25 @@ public sealed class AgentFrozenToolSetTests
             "tools must be serialized in name order");
     }
 
+    [Fact]
+    public void FreezeTool_OverMaxCap_EvictsLeastRecentlyUsedNonProtectedTool()
+    {
+        var session = new AgentSessionContext();
+        session.FreezeTool("find_tools", name => name == "find_tools");
+        for (var i = 0; i < AgentSessionContext.MaxFrozenTools; i++)
+        {
+            var toolName = "tool_" + i.ToString("D3");
+            session.TouchTool(toolName);
+            session.FreezeTool(toolName, name => name == "find_tools");
+        }
+
+        Assert.Equal(AgentSessionContext.MaxFrozenTools, session.FrozenToolNames.Count);
+        Assert.Contains("find_tools", session.FrozenToolNames);
+        Assert.DoesNotContain("tool_000", session.FrozenToolNames);
+        Assert.Contains("tool_063", session.FrozenToolNames);
+        Assert.DoesNotContain("tool_000", session.LoadedToolNames);
+    }
+
     private static AgentToolRegistry BuildRegistry()
     {
         var tools = CoreTools();

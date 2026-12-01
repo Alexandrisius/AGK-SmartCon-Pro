@@ -34,14 +34,16 @@ public sealed class AgentTurnContextCacheTests
         for (var index = 0; index < texts.Length; index++)
         {
             var messages = llm.Requests[index].Messages;
-            var user = messages.Last(message => message.Role == AgentRole.User);
+            var user = messages.Last(message =>
+                message.Role == AgentRole.User
+                && !(message.Content ?? string.Empty).StartsWith(ContextStatusMarker, StringComparison.Ordinal));
             Assert.Equal(texts[index], user.Content);
             Assert.DoesNotContain(messages, message =>
                 (message.Content ?? string.Empty).Contains("<progress", StringComparison.Ordinal));
             Assert.Equal(1, messages.Count(message =>
                 (message.Content ?? string.Empty).Contains(
                     ContextStatusMarker, StringComparison.Ordinal)));
-            Assert.Equal(AgentRole.System, messages[^1].Role);
+            Assert.Equal(AgentRole.User, messages[^1].Role);
             Assert.StartsWith(ContextStatusMarker, messages[^1].Content);
         }
 

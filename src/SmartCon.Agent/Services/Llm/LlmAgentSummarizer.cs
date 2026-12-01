@@ -52,7 +52,10 @@ Return only the checkpoint, no preamble, at most the requested number of tokens,
                 AgentMessage.User(input)
             },
             Temperature = 0.1,
-            MaxOutputTokens = Math.Max(256, maxOutputTokens)
+            MaxOutputTokens = Math.Max(256, maxOutputTokens),
+            // Принудительно отключаем reasoning для суммаризации, чтобы модель не тратила
+            // бюджет токенов на скрытые рассуждения вместо сжатого чекпоинта.
+            DisableReasoning = true
         };
 
         var builder = new StringBuilder();

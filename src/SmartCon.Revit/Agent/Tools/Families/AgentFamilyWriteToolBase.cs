@@ -78,7 +78,8 @@ public abstract class AgentFamilyWriteToolBase : AgentWriteToolBase
                     family,
                     outcome,
                     out backupPath,
-                    out sourceBackupPath))
+                    out sourceBackupPath,
+                    Context))
             {
                 return;
             }
@@ -227,14 +228,15 @@ public abstract class AgentFamilyWriteToolBase : AgentWriteToolBase
                 outcome.Data["familyUniqueId"] = session.LoadedFamilyUniqueId!;
             }
 
-            // Record the undo item before verification: the project already changed,
-            // so the audit trail must survive any failure of the read-back check.
+            // Сохраняем элемент отката с пост-load идентификаторами, чтобы undo и аудит ссылались на актуальное семейство.
             if (outcome.Items.Count == 0)
             {
                 outcome.Items.Add(new ChangeItem
                 {
-                    UniqueId = familyUniqueId,
-                    ElementId = familyId,
+                    UniqueId = !string.IsNullOrEmpty(session.LoadedFamilyUniqueId)
+                        ? session.LoadedFamilyUniqueId!
+                        : familyUniqueId,
+                    ElementId = session.LoadedFamilyId ?? familyId,
                     ParameterName = "family",
                     OldValue = session.BuildUndoPayload(),
                     NewValue = session.FamilyName,
@@ -326,8 +328,9 @@ public abstract class AgentFamilyWriteToolBase : AgentWriteToolBase
         var samples = new List<long>();
         if (typeIds.Count > 0)
         {
+            // Ограничиваем коллектор экземплярами семейств вместо полного перебора всех элементов модели.
             foreach (var element in new FilteredElementCollector(document)
-                         .WhereElementIsNotElementType())
+                         .OfClass(typeof(FamilyInstance)))
             {
                 var typeId = element.GetTypeId();
                 if (typeId == ElementId.InvalidElementId)

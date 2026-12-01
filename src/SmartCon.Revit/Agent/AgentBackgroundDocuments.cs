@@ -21,7 +21,7 @@ namespace SmartCon.Revit.Agent;
 /// defensive only (a tool could in theory be invoked from a test harness on
 /// the same thread).
 /// </summary>
-internal static class AgentBackgroundDocuments
+public static class AgentBackgroundDocuments
 {
     private sealed class Entry
     {
@@ -30,6 +30,9 @@ internal static class AgentBackgroundDocuments
         public Document Document { get; set; } = null!;
 
         public string? PathName { get; set; }
+
+        /// <summary>Признак, что документ был открыт в фоне самим агентом (а не пользователем в UI).</summary>
+        public bool OpenedByAgent { get; set; }
     }
 
     private static readonly object Sync = new();
@@ -39,22 +42,31 @@ internal static class AgentBackgroundDocuments
         new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
-    /// Registers (or refreshes) a background document. Re-registering the same
-    /// documentId updates the path mapping; a path previously mapped to another
-    /// documentId is re-pointed (the old document was closed and re-opened).
+    /// Регистрирует (или обновляет) фоновый документ, запоминая, открыл ли его агент.
     /// </summary>
-    internal static void Register(string documentId, Document document, string? pathName)
+    internal static void Register(
+        string documentId,
+        Document document,
+        string? pathName,
+        bool openedByAgent = true)
     {
         if (string.IsNullOrEmpty(documentId) || document is null)
             return;
 
         lock (Sync)
         {
+            if (ById.TryGetValue(documentId, out var existing))
+            {
+                // Сохраняем исходный статус владения документом при повторной регистрации.
+                openedByAgent = existing.OpenedByAgent;
+            }
+
             ById[documentId] = new Entry
             {
                 DocumentId = documentId,
                 Document = document,
-                PathName = pathName
+                PathName = pathName,
+                OpenedByAgent = openedByAgent
             };
 
             if (!string.IsNullOrEmpty(pathName))
@@ -63,12 +75,21 @@ internal static class AgentBackgroundDocuments
     }
 
     /// <summary>
-    /// Resolves a background document by documentId. Stale entries (the wrapped
-    /// document was closed outside the registry) are dropped on sight.
+    /// Разрешает фоновый документ по documentId. Устаревшие записи удаляются при обращении.
     /// </summary>
-    internal static bool TryResolve(string documentId, out Document document)
+    internal static bool TryResolve(string documentId, out Document document) =>
+        TryResolveEntry(documentId, out document, out _);
+
+    /// <summary>
+    /// Разрешает фоновый документ по documentId вместе с признаком владения агентом.
+    /// </summary>
+    internal static bool TryResolveEntry(
+        string documentId,
+        out Document document,
+        out bool openedByAgent)
     {
         document = null!;
+        openedByAgent = false;
 
         if (string.IsNullOrEmpty(documentId))
             return false;
@@ -83,18 +104,28 @@ internal static class AgentBackgroundDocuments
             }
 
             document = entry.Document;
+            openedByAgent = entry.OpenedByAgent;
             return true;
         }
     }
 
-    /// <summary>Resolves a background document by file path (case-insensitive).</summary>
+    /// <summary>Разрешает фоновый документ по пути к файлу (без учёта регистра).</summary>
     internal static bool TryResolveByPath(
         string path,
         out string documentId,
-        out Document document)
+        out Document document) =>
+        TryResolveEntryByPath(path, out documentId, out document, out _);
+
+    /// <summary>Разрешает фоновый документ по пути к файлу вместе с признаком владения агентом.</summary>
+    internal static bool TryResolveEntryByPath(
+        string path,
+        out string documentId,
+        out Document document,
+        out bool openedByAgent)
     {
         documentId = string.Empty;
         document = null!;
+        openedByAgent = false;
 
         if (string.IsNullOrEmpty(path))
             return false;
@@ -111,8 +142,52 @@ internal static class AgentBackgroundDocuments
 
             documentId = id;
             document = entry.Document;
+            openedByAgent = entry.OpenedByAgent;
             return true;
         }
+    }
+
+    /// <summary>
+    /// Закрывает без сохранения все фоновые документы, открытые самим агентом (например, при выходе из Revit).
+    /// Не трогает документы, открытые пользователем в UI.
+    /// </summary>
+    public static int CloseAllOpenedByAgent()
+    {
+        List<Entry> toClose;
+        lock (Sync)
+        {
+            toClose = ById.Values.Where(entry => entry.OpenedByAgent).ToList();
+        }
+
+        var closedCount = 0;
+        foreach (var entry in toClose)
+        {
+            try
+            {
+                if (!IsAlive(entry.Document) || entry.Document.IsModified)
+                    continue;
+
+                if (entry.Document.Close(false))
+                {
+                    closedCount++;
+                    Unregister(entry.DocumentId);
+                    try
+                    {
+                        System.Runtime.InteropServices.Marshal.ReleaseComObject(entry.Document);
+                    }
+                    catch
+                    {
+                        // Игнорируем, если обёртка уже освобождена.
+                    }
+                }
+            }
+            catch
+            {
+                // При завершении работы Revit закрытие фоновых моделей идёт в режиме best-effort.
+            }
+        }
+
+        return closedCount;
     }
 
     /// <summary>Removes a registry entry (after Close). Returns true when it existed.</summary>

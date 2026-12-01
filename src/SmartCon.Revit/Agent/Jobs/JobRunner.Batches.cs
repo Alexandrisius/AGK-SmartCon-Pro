@@ -210,6 +210,8 @@ public sealed partial class JobRunner
                             " was rolled back by Revit (status " + status + ") " +
                             "[Action: none of the units in the batch were applied; inspect the failures and retry]");
                         MarkApplyingAsFailed(job, plans);
+                        Sync(_store.CompleteBatchAsync(
+                            job.JobId, batchIndex, 0, plans.Count, false, null, CancellationToken.None));
                         return new ApplyBatchOutcome
                         {
                             Changed = false,
@@ -258,8 +260,7 @@ public sealed partial class JobRunner
 
             Sync(_store.UpdateTotalsAsync(
                 job.JobId,
-                JobJson.Serialize(JobTotals.FromItems(
-                    Sync(_store.LoadAllItemsAsync(job.JobId, CancellationToken.None)))),
+                JobJson.Serialize(Sync(_store.GetTotalsAsync(job.JobId, CancellationToken.None))),
                 CancellationToken.None));
             Sync(_store.CompleteBatchAsync(
                 job.JobId,
@@ -352,10 +353,29 @@ public sealed partial class JobRunner
                 continue;
             }
 
+            var effectiveExpectedJson = result.ExpectedJson ?? plan.Preview.ExpectedJson;
+            var expectedChanged = result.ExpectedJson is not null
+                && !string.Equals(result.ExpectedJson, plan.Preview.ExpectedJson, StringComparison.Ordinal);
+            var effectivePreview = expectedChanged
+                ? new JobUnitPreview
+                {
+                    Skipped = plan.Preview.Skipped,
+                    SkipReason = plan.Preview.SkipReason,
+                    ExpectedJson = effectiveExpectedJson,
+                    ActualJson = plan.Preview.ActualJson,
+                    UndoJson = plan.Preview.UndoJson,
+                    Label = plan.Preview.Label,
+                    ErrorCode = plan.Preview.ErrorCode,
+                    ErrorDetail = plan.Preview.ErrorDetail,
+                    Warnings = plan.Preview.Warnings,
+                    FormulaDrivenSources = plan.Preview.FormulaDrivenSources
+                }
+                : plan.Preview;
+
             JobUnitVerification verification;
             try
             {
-                verification = action.Verify(context, ToUnit(plan.Item), plan.Preview);
+                verification = action.Verify(context, ToUnit(plan.Item), effectivePreview);
             }
             catch (Exception ex)
             {
@@ -372,6 +392,8 @@ public sealed partial class JobRunner
                 {
                     Seq = plan.Item.Seq,
                     State = JobItemState.Mismatch,
+                    PreviewJson = expectedChanged ? JobJson.Serialize(effectivePreview) : null,
+                    ExpectedJson = expectedChanged ? effectiveExpectedJson : null,
                     ActualJson = verification.ActualJson,
                     ErrorCode = JobErrorCodes.Mismatch,
                     ErrorDetail = verification.MismatchReason ?? "read-back mismatch",
@@ -392,6 +414,8 @@ public sealed partial class JobRunner
                 ApplyWarningsJson = result.Warnings.Count > 0
                     ? JobJson.Serialize(result.Warnings.ToList())
                     : null,
+                PreviewJson = expectedChanged ? JobJson.Serialize(effectivePreview) : null,
+                ExpectedJson = expectedChanged ? effectiveExpectedJson : null,
                 ActualJson = verification.ActualJson,
                 UndoJson = result.UndoJson ?? plan.Preview.UndoJson,
                 ErrorCode = null,
@@ -403,8 +427,7 @@ public sealed partial class JobRunner
         Sync(_store.UpdateItemsAsync(job.JobId, updates, CancellationToken.None));
         Sync(_store.UpdateTotalsAsync(
             job.JobId,
-            JobJson.Serialize(JobTotals.FromItems(
-                Sync(_store.LoadAllItemsAsync(job.JobId, CancellationToken.None)))),
+            JobJson.Serialize(Sync(_store.GetTotalsAsync(job.JobId, CancellationToken.None))),
             CancellationToken.None));
 
         var saved = false;

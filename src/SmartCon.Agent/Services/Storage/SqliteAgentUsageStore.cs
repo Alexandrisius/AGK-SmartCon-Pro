@@ -22,8 +22,7 @@ public sealed class SqliteAgentUsageStore : IAgentUsageStore
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 INSERT INTO token_usage(id, session_id, provider, model, prompt_tokens, completion_tokens,
@@ -76,8 +75,7 @@ VALUES(@id, @sessionId, @provider, @model, @promptTokens, @completionTokens,
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT COALESCE(SUM(CAST(cost_usd AS REAL)), 0)
@@ -99,8 +97,7 @@ WHERE session_id = @sessionId;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT context_tokens, context_limit
@@ -130,8 +127,7 @@ LIMIT 1;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
 
             int turns;
             int promptTokens;
@@ -144,7 +140,7 @@ LIMIT 1;";
             using (var command = connection.CreateCommand())
             {
                 command.CommandText = @"
-SELECT COUNT(*),
+SELECT COALESCE(SUM(CASE WHEN status <> 'decision' THEN 1 ELSE 0 END), 0),
        COALESCE(SUM(prompt_tokens), 0),
        COALESCE(SUM(completion_tokens), 0),
        COALESCE(SUM(reasoning_tokens), 0),

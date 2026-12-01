@@ -139,9 +139,17 @@ public sealed partial class AgentMainViewModel
             return;
         }
 
+        var previousProvider = _settings.Provider;
+        var previousModel = _settings.Model;
         _settings.ReasoningEffort = AgentLlmSettings.NormalizeReasoningEffort(
             SettingsReasoningEffort);
         _settings.Apply(chatProvider, SettingsModel, chatKey);
+        if (!string.Equals(previousProvider, _settings.Provider, StringComparison.Ordinal)
+            || !string.Equals(previousModel, _settings.Model, StringComparison.Ordinal))
+        {
+            // При смене модели или провайдера прежний коэффициент токенизации больше не валиден.
+            _sessionContext?.TokenCalibration.Reset();
+        }
         if (!_settings.Save())
         {
             SettingsError = S(

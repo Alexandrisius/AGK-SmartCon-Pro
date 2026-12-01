@@ -2,15 +2,19 @@ using System.Globalization;
 using System.Net.Http;
 using System.Text;
 using System.Text.Json;
+using SmartCon.Agent.Services.Tools;
+using SmartCon.Core.Logging;
 using SmartCon.Core.Models.Agent;
+using SmartCon.Core.Services.Interfaces.Agent;
 
 namespace SmartCon.Agent.Services.Decisions;
 
 /// <summary>
-/// HTTP client for System One decision models (TypeSafe /v1/systemone,
-/// OpenRouter /api/alpha/decisions, Perplexity /v1/decisions — same request and
-/// response shape). Fail-closed: any transport or protocol error throws, and
-/// callers treat it as "unavailable".
+/// HTTP-клиент для decision-моделей System One (TypeSafe /v1/systemone,
+/// OpenRouter /api/alpha/decisions, Perplexity /v1/decisions). Управляет таймаутом
+/// на каждый запрос через <see cref="CancellationTokenSource"/> без мутации внешнего <see cref="HttpClient"/>.
+/// Сохраняет стоимость каждого ответа (если переданы <see cref="IAgentUsageStore"/> и <see cref="AgentSessionContext"/>)
+/// в таблицу <c>token_usage</c> с привязкой к текущей сессии чата.
 /// </summary>
 public sealed class HttpDecisionClient : IAgentDecisionClient, IDisposable
 {
@@ -18,17 +22,26 @@ public sealed class HttpDecisionClient : IAgentDecisionClient, IDisposable
     private readonly HttpClient _http;
     private readonly bool _ownsHttpClient;
     private readonly DecisionCostTracker? _costTracker;
+    private readonly IAgentUsageStore? _usageStore;
+    private readonly AgentSessionContext? _sessionContext;
 
+    /// <summary>Создаёт HTTP-клиент для decision-запросов с опциональной записью стоимости в SQLite по сессии.</summary>
     public HttpDecisionClient(
         AgentDecisionsSettings settings,
         HttpClient? http = null,
-        DecisionCostTracker? costTracker = null)
+        DecisionCostTracker? costTracker = null,
+        IAgentUsageStore? usageStore = null,
+        AgentSessionContext? sessionContext = null)
     {
         _settings = settings ?? throw new ArgumentNullException(nameof(settings));
         _http = http ?? new HttpClient();
         _ownsHttpClient = http is null;
         _costTracker = costTracker;
-        _http.Timeout = TimeSpan.FromMilliseconds(settings.TimeoutMilliseconds);
+        _usageStore = usageStore;
+        _sessionContext = sessionContext;
+        // Общий HttpClient из DI/тестов не мутируем; лимиты задаются per-request через CTS.
+        if (_ownsHttpClient)
+            _http.Timeout = Timeout.InfiniteTimeSpan;
     }
 
     public string ProviderName => _settings.Provider;
@@ -75,9 +88,15 @@ public sealed class HttpDecisionClient : IAgentDecisionClient, IDisposable
         };
         request.Headers.TryAddWithoutValidation("Authorization", "Bearer " + _settings.ApiKey);
 
-        using var response = await _http.SendAsync(request, ct).ConfigureAwait(false);
+        var sessionId = _sessionContext?.ConversationId ?? Guid.Empty;
+        // Таймаут задаётся индивидуально на запрос, чтобы безопаснее работать со внешним HttpClient.
+        var timeoutMs = Math.Max(100, _settings.TimeoutMilliseconds);
+        using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeoutCts.CancelAfter(TimeSpan.FromMilliseconds(timeoutMs));
+
+        using var response = await _http.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
 #if NET8_0_OR_GREATER
-        var text = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        var text = await response.Content.ReadAsStringAsync(timeoutCts.Token).ConfigureAwait(false);
 #else
         var text = await response.Content.ReadAsStringAsync().ConfigureAwait(false);
 #endif
@@ -88,7 +107,39 @@ public sealed class HttpDecisionClient : IAgentDecisionClient, IDisposable
                 (text.Length <= 200 ? text : text.Substring(0, 200)));
         }
 
-        return Parse(text, out var costUsd, _costTracker);
+        var answers = Parse(text, out var costUsd, _costTracker);
+        await RecordSessionUsageCostAsync(sessionId, costUsd).ConfigureAwait(false);
+        return answers;
+    }
+
+    /// <summary>Сохраняет стоимость decision-вызова в <c>token_usage</c> для активной сессии без прерывания ответа при сбое БД.</summary>
+    private async Task RecordSessionUsageCostAsync(
+        Guid sessionId,
+        decimal costUsd)
+    {
+        if (costUsd <= 0m || _usageStore is null || sessionId == Guid.Empty)
+            return;
+
+        try
+        {
+            // HTTP-ответ уже получен и учтён в UI; не отменяем запись в БД по пользовательскому ct.
+            await _usageStore.RecordAsync(
+                new AgentUsageRecord
+                {
+                    SessionId = sessionId.ToString("D"),
+                    Provider = _settings.Provider,
+                    Model = _settings.Model,
+                    Status = "decision",
+                    Usage = new AgentUsage { CostUsd = costUsd }
+                },
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            SmartConLogger.Warn(
+                "Failed to record decision model usage cost for session '" + sessionId + "': " +
+                ex.Message + " [Action: check agent database availability]");
+        }
     }
 
     internal static IReadOnlyDictionary<string, AgentDecisionAnswer> Parse(string json)
@@ -190,7 +241,21 @@ public sealed class HttpDecisionClient : IAgentDecisionClient, IDisposable
             return 0m;
 
         if (costElement.ValueKind == JsonValueKind.Number)
-            return (decimal)costElement.GetDouble();
+        {
+            if (costElement.TryGetDecimal(out var exact))
+                return exact;
+
+            if (costElement.TryGetDouble(out var d)
+                && !double.IsNaN(d)
+                && !double.IsInfinity(d)
+                && d >= (double)decimal.MinValue
+                && d <= (double)decimal.MaxValue)
+            {
+                return (decimal)d;
+            }
+
+            return 0m;
+        }
 
         if (costElement.ValueKind == JsonValueKind.String
             && decimal.TryParse(costElement.GetString(), NumberStyles.Float,

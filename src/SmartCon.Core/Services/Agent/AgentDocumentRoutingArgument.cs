@@ -22,6 +22,19 @@ internal static class AgentDocumentRoutingArgument
     internal const string UndeclaredError =
         "unknown property - this tool does not accept documentId; omit it";
 
-    internal static bool IsName(string memberName) =>
-        string.Equals(memberName, Name, StringComparison.Ordinal);
+    /// <summary>
+    /// Распознаёт аргумент маршрутизации documentId независимо от регистра и разделителей
+    /// (documentId, document_id, DocumentId, document-id), чтобы repair не удалял его молча.
+    /// </summary>
+    internal static bool IsName(string memberName)
+    {
+        if (string.IsNullOrEmpty(memberName))
+            return false;
+
+        if (string.Equals(memberName, Name, StringComparison.Ordinal))
+            return true;
+
+        var normalized = memberName.Replace("_", string.Empty).Replace("-", string.Empty);
+        return string.Equals(normalized, Name, StringComparison.OrdinalIgnoreCase);
+    }
 }

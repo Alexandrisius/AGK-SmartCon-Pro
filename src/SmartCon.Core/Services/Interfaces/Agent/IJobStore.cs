@@ -70,6 +70,8 @@ public interface IJobStore
 
     Task<IReadOnlyList<JobItem>> LoadAllItemsAsync(Guid jobId, CancellationToken ct);
 
+    Task<JobTotals> GetTotalsAsync(Guid jobId, CancellationToken ct);
+
     Task<int> CountItemsAsync(Guid jobId, CancellationToken ct);
 
     Task UpdateItemsAsync(Guid jobId, IReadOnlyList<JobItemUpdate> updates, CancellationToken ct);

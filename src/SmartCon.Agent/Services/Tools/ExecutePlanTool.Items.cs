@@ -3,11 +3,34 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using SmartCon.Core.Models.Agent;
 using SmartCon.Core.Services.Agent;
+using SmartCon.Core.Services.Interfaces.Agent;
 
 namespace SmartCon.Agent.Services.Tools;
 
 public sealed partial class ExecutePlanTool
 {
+    /// <summary>
+    /// Возвращает <c>true</c>, если план содержит шаги с уровнем риска
+    /// <see cref="AgentToolRisk.Destructive"/> или <c>discard_change_set</c>,
+    /// для которых запрещена автоподстановка <c>planDigest</c>.
+    /// </summary>
+    private static bool PlanRequiresExplicitDigest(AgentPlan plan, IToolRegistry registry)
+    {
+        foreach (var step in plan.Steps)
+        {
+            if (string.Equals(step.ToolName, "discard_change_set", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (registry.TryGet(step.ToolName, out var tool)
+                && tool is not null
+                && tool.Definition.Risk == AgentToolRisk.Destructive)
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
     /// <summary>
     /// Step items projection for the report: drops changed[] cards that only
     /// duplicate what the step's created* blocks already describe (ORCH-7 —

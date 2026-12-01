@@ -164,4 +164,7 @@ public sealed class JobRetryResult
     public JobTotals Totals { get; init; } = new();
 
     public JobState State { get; init; }
+
+    /// <summary>Признак остановки повторного предпросмотра по временному бюджету (остались непроверенные юниты).</summary>
+    public bool TruncatedByBudget { get; init; }
 }

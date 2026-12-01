@@ -1,3 +1,4 @@
+using System.IO;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -64,24 +65,31 @@ public sealed partial class OpenAiCompatibleLlmClient
         }
     }
 
-    private string BuildPayloadJson(AgentChatRequest request, AgentCachePlan cachePlan)
+    private static string BuildPayloadJson(
+        AgentChatRequest request,
+        AgentProviderCapabilities capabilities,
+        AgentCachePlan cachePlan)
     {
-        var reasoning = _capabilities.ReasoningOptions();
-        var (budget, omit) = _capabilities.EffectiveBudget(request.MaxOutputTokens);
+        var reasoning = request.DisableReasoning ? null : capabilities.ReasoningOptions();
+        var (budget, omit) = capabilities.EffectiveBudget(request.MaxOutputTokens);
         return JsonSerializer.Serialize(
             LlmPayloadBuilder.Build(request, cachePlan, reasoning, budget, omit));
     }
 
-    private string BuildEndpoint() =>
-        _settings.BaseUrl.TrimEnd('/') + "/chat/completions";
+    private static string BuildEndpoint(AgentLlmSnapshot snapshot) =>
+        snapshot.BaseUrl.TrimEnd('/') + "/chat/completions";
 
     private async Task<TimedResponse> SendWithRetryAsync(
         AgentChatRequest request,
+        AgentLlmSnapshot snapshot,
+        AgentProviderCapabilities capabilities,
         AgentCachePlan cachePlan,
         CancellationToken ct)
     {
-        Exception? lastError = null;
-        var endpoint = BuildEndpoint();
+        var endpoint = BuildEndpoint(snapshot);
+        var idleTimeout = TimeSpan.FromSeconds(Math.Max(1, snapshot.TimeoutSeconds));
+        var capTimeout = TimeSpan.FromSeconds(Math.Max(60, snapshot.MaxRequestSeconds));
+        var apiKey = SanitizeHeaderToken(snapshot.ApiKey);
         var http = _http;
         var attempt = 0;
         var degradations = 0;
@@ -90,16 +98,16 @@ public sealed partial class OpenAiCompatibleLlmClient
         {
             ct.ThrowIfCancellationRequested();
 
-            var payloadJson = BuildPayloadJson(request, cachePlan);
-            var timed = new TimedResponse(_idleTimeout, _capTimeout, ct);
+            var payloadJson = BuildPayloadJson(request, capabilities, cachePlan);
+            var timed = new TimedResponse(idleTimeout, capTimeout, ct);
             HttpResponseMessage? response = null;
             try
             {
                 using var httpRequest = new HttpRequestMessage(HttpMethod.Post, endpoint);
-                httpRequest.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _settings.ApiKey);
+                httpRequest.Headers.TryAddWithoutValidation("Authorization", "Bearer " + apiKey);
                 httpRequest.Headers.TryAddWithoutValidation("X-Title", "SmartCon");
                 httpRequest.Headers.TryAddWithoutValidation("User-Agent", _userAgent);
-                if (_settings.IsOpenCodeGo)
+                if (snapshot.IsOpenCodeGo)
                 {
                     httpRequest.Headers.TryAddWithoutValidation(
                         "x-opencode-session",
@@ -119,29 +127,32 @@ public sealed partial class OpenAiCompatibleLlmClient
 
                 var statusCode = response.StatusCode;
                 var status = (int)statusCode;
-                var body = await SafeReadBodyAsync(response).ConfigureAwait(false);
+                var body = await SafeReadBodyAsync(response, timed.ReadToken).ConfigureAwait(false);
                 var retryAfter = GetRetryAfter(response);
 
                 if (status == 400 && degradations < MaxDegradations)
                 {
-                    var change = _capabilities.TryDegrade(body, request.MaxOutputTokens);
+                    var change = capabilities.TryDegrade(
+                        body,
+                        request.MaxOutputTokens,
+                        allowReasoningDegrade: !request.DisableReasoning);
                     if (change is not null)
                     {
                         degradations++;
                         SmartConLogger.Warn(
                             "Agent provider rejected a request parameter: " + change +
-                            " [Action: the value is lowered for this provider until Revit restarts; " +
+                            " [Action: the value is lowered for this provider until settings change; " +
                             "pick the reasoning format explicitly in the agent settings if this is wrong]");
                         continue;
                     }
                 }
 
+                var contextExceeded = status == 400 && IsContextLengthExceededBody(body);
                 var message = "LLM request failed: HTTP " + status + ": " + Truncate(body, 800) +
-                    BuildFailureHint(status, body);
+                    BuildFailureHint(status, body, snapshot.Provider, contextExceeded);
                 if (!IsTransient(statusCode) || attempt == MaxAttempts - 1)
-                    throw new AgentLlmException(message, status);
+                    throw new AgentLlmException(message, status, isContextLengthExceeded: contextExceeded);
 
-                lastError = new AgentLlmException(message, status);
                 attempt++;
                 await DelayBeforeRetryAsync(attempt, retryAfter, ct).ConfigureAwait(false);
             }
@@ -157,17 +168,15 @@ public sealed partial class OpenAiCompatibleLlmClient
                         ex);
                 }
 
-                lastError = ex;
                 attempt++;
                 await DelayBeforeRetryAsync(attempt, null, ct).ConfigureAwait(false);
             }
             catch (TaskCanceledException) when (!ct.IsCancellationRequested)
             {
-                // Idle timeout or the absolute cap: retry like any timeout.
+                // Истечение idle-таймаута или общего лимита попытки — повторяем с задержкой.
                 if (attempt == MaxAttempts - 1)
                     throw new AgentLlmException("LLM request timed out.", null);
 
-                lastError = new TimeoutException("LLM request timed out.");
                 attempt++;
                 await DelayBeforeRetryAsync(attempt, null, ct).ConfigureAwait(false);
             }
@@ -182,8 +191,17 @@ public sealed partial class OpenAiCompatibleLlmClient
         }
     }
 
-    private string BuildFailureHint(int status, string body)
+    private static string BuildFailureHint(
+        int status,
+        string body,
+        string provider,
+        bool contextExceeded)
     {
+        if (contextExceeded)
+        {
+            return " [Action: превышено контекстное окно модели — сократите или пересоздайте диалог]";
+        }
+
         if (status == 400 && body.IndexOf("MissingSessionID", StringComparison.Ordinal) >= 0)
         {
             return " [Action: OpenCode Go требует заголовок x-opencode-session — " +
@@ -191,10 +209,26 @@ public sealed partial class OpenAiCompatibleLlmClient
         }
 
         if (status == 401 || status == 403)
-            return " [Action: проверьте API-ключ провайдера " + _settings.Provider + "]";
+            return " [Action: проверьте API-ключ провайдера " + provider + "]";
 
         return string.Empty;
     }
+
+    private static bool IsContextLengthExceededBody(string body)
+    {
+        if (string.IsNullOrEmpty(body))
+            return false;
+
+        return body.IndexOf("context_length_exceeded", StringComparison.OrdinalIgnoreCase) >= 0
+            || body.IndexOf("maximum context length", StringComparison.OrdinalIgnoreCase) >= 0
+            || body.IndexOf("context window", StringComparison.OrdinalIgnoreCase) >= 0
+            || body.IndexOf("too many tokens", StringComparison.OrdinalIgnoreCase) >= 0;
+    }
+
+    private static string SanitizeHeaderToken(string? apiKey) =>
+        string.IsNullOrEmpty(apiKey)
+            ? string.Empty
+            : apiKey!.Replace("\r", string.Empty).Replace("\n", string.Empty).Trim();
 
     private static bool IsTransient(HttpStatusCode statusCode)
     {
@@ -234,11 +268,34 @@ public sealed partial class OpenAiCompatibleLlmClient
         return null;
     }
 
-    private static async Task<string> SafeReadBodyAsync(HttpResponseMessage response)
+    private static async Task<string> SafeReadBodyAsync(HttpResponseMessage response, CancellationToken ct)
     {
+        const int maxChars = 65_536;
         try
         {
-            return await response.Content.ReadAsStringAsync().ConfigureAwait(false);
+#if NET8_0_OR_GREATER
+            using var stream = await response.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+#else
+            using var stream = await response.Content.ReadAsStreamAsync().ConfigureAwait(false);
+#endif
+            using var reader = new StreamReader(stream, Encoding.UTF8);
+            var buffer = new char[4096];
+            var builder = new StringBuilder();
+            while (builder.Length < maxChars)
+            {
+                ct.ThrowIfCancellationRequested();
+                var read = await reader.ReadAsync(buffer, 0, Math.Min(buffer.Length, maxChars - builder.Length))
+                    .ConfigureAwait(false);
+                if (read == 0)
+                    break;
+                builder.Append(buffer, 0, read);
+            }
+
+            return builder.ToString();
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            throw;
         }
         catch
         {

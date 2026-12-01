@@ -178,7 +178,7 @@ public sealed partial class AgentOrchestratorTests
                     "original-result-", StringComparison.Ordinal));
 
         var status = request[request.Count - 1];
-        Assert.Equal(AgentRole.System, status.Role);
+        Assert.Equal(AgentRole.User, status.Role);
         Assert.Contains("<context_status", status.Content, StringComparison.Ordinal);
         Assert.Contains("compacted=\"masking\"", status.Content, StringComparison.Ordinal);
     }

@@ -1,15 +1,17 @@
-﻿using SmartCon.Core.Models.Agent;
+﻿using SmartCon.Core.Logging;
+using SmartCon.Core.Models.Agent;
 using SmartCon.Core.Services.Agent;
 
 namespace SmartCon.Agent.Services.Decisions;
 
 /// <summary>
-/// Optional decision-model tool router: asks a Choice question over the tool
-/// catalog and keeps the rule-based BM25 shortlist as the fail-closed fallback.
-/// Only tool names and descriptions are sent (no model data, no element names).
+/// Опциональный decision-модельный роутер инструментов: предварительно сужает большой каталог
+/// до top-50 кандидатов через BM25, отправляет в Choice API описание (Purpose + Synonyms)
+/// и откатывается к rule-based BM25 при недоступности модели.
 /// </summary>
 public sealed class DecisionsToolRouter : IToolRouter
 {
+    private const int PreFilterLimit = 50;
     private const int MaxChoiceOptions = 255;
     private const int MaxChosenTools = 3;
     private const double MinChosenProbability = 0.08;
@@ -17,14 +19,19 @@ public sealed class DecisionsToolRouter : IToolRouter
 
     private readonly IToolRouter _fallback;
     private readonly IAgentDecisionClient _client;
+    private readonly AgentDecisionsSettings? _settings;
 
-    public DecisionsToolRouter(IToolRouter fallback, IAgentDecisionClient client)
+    public DecisionsToolRouter(
+        IToolRouter fallback,
+        IAgentDecisionClient client,
+        AgentDecisionsSettings? settings = null)
     {
         _fallback = fallback ?? throw new ArgumentNullException(nameof(fallback));
         _client = client ?? throw new ArgumentNullException(nameof(client));
+        _settings = settings;
     }
 
-    public bool IsEnabled => _client.IsEnabled;
+    public bool IsEnabled => _client.IsEnabled && (_settings?.UseRouter ?? true);
 
     public async Task<ToolRoutingDecision> RouteAsync(
         string query,
@@ -32,6 +39,14 @@ public sealed class DecisionsToolRouter : IToolRouter
         int maxTools = 14,
         CancellationToken ct = default)
     {
+        if (maxTools <= 0)
+        {
+            return new ToolRoutingDecision
+            {
+                Tools = Array.Empty<AgentToolDefinition>()
+            };
+        }
+
         var rule = await _fallback
             .RouteAsync(query, tools, maxTools, ct)
             .ConfigureAwait(false);
@@ -41,7 +56,7 @@ public sealed class DecisionsToolRouter : IToolRouter
 
         try
         {
-            var answers = await AskToolQuestionsAsync(query, tools, ct).ConfigureAwait(false);
+            var answers = await AskToolQuestionsAsync(query, tools, rule.Tools, ct).ConfigureAwait(false);
             var chosen = ChosenToolNames(answers);
             if (chosen.Count == 0)
             {
@@ -110,8 +125,13 @@ public sealed class DecisionsToolRouter : IToolRouter
         {
             throw;
         }
-        catch (Exception)
+        catch (Exception ex)
         {
+            // При ошибке decision-провайдера логируем причину и сохраняем рабочий BM25-шортлист.
+            SmartConLogger.Warn(
+                "DecisionsToolRouter failed, falling back to BM25 shortlist: " +
+                ex.GetType().Name + ": " + ex.Message +
+                " [Action: check decision provider key/network or disable SMARTCON_DECIDER_ROUTER=0]");
             return rule;
         }
     }
@@ -119,11 +139,16 @@ public sealed class DecisionsToolRouter : IToolRouter
     private Task<IReadOnlyDictionary<string, AgentDecisionAnswer>> AskToolQuestionsAsync(
         string query,
         IReadOnlyList<AgentToolDefinition> tools,
+        IReadOnlyList<AgentToolDefinition> ruleTools,
         CancellationToken ct)
     {
+        var shortlist = tools.Count <= PreFilterLimit
+            ? tools
+            : PreFilterTools(query, tools, ruleTools);
+
         var criteria = new Dictionary<string, string?>(StringComparer.Ordinal);
-        foreach (var tool in tools.Take(MaxChoiceOptions))
-            criteria[tool.Name] = Shorten(tool.Description, 240);
+        foreach (var tool in shortlist.Take(MaxChoiceOptions))
+            criteria[tool.Name] = BuildCriteriaText(tool);
 
         var questions = new Dictionary<string, AgentDecisionQuestion>(StringComparer.Ordinal)
         {
@@ -135,6 +160,47 @@ public sealed class DecisionsToolRouter : IToolRouter
         };
 
         return _client.AskAsync(query, questions, ct);
+    }
+
+    private static IReadOnlyList<AgentToolDefinition> PreFilterTools(
+        string query,
+        IReadOnlyList<AgentToolDefinition> tools,
+        IReadOnlyList<AgentToolDefinition> ruleTools)
+    {
+        // Предварительно сужаем 200-250 тулов до top-50 через BM25, сохраняя кандидатов из fallback-роутера.
+        var picked = new List<AgentToolDefinition>(PreFilterLimit);
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var tool in ToolCardRouter.TopCandidates(query, tools, PreFilterLimit))
+        {
+            if (seen.Add(tool.Name))
+                picked.Add(tool);
+        }
+
+        foreach (var tool in ruleTools)
+        {
+            if (picked.Count >= PreFilterLimit)
+                break;
+
+            if (seen.Add(tool.Name))
+                picked.Add(tool);
+        }
+
+        if (picked.Count == 0)
+            return tools.Take(PreFilterLimit).ToList();
+
+        return picked;
+    }
+
+    private static string BuildCriteriaText(AgentToolDefinition tool)
+    {
+        // Передаём русскоязычный Purpose и Synonyms первыми, чтобы Choice-модель точнее сопоставляла запросы.
+        var headline = !string.IsNullOrWhiteSpace(tool.Purpose) ? tool.Purpose : tool.Description;
+        if (tool.Synonyms.Count == 0)
+            return Shorten(headline, 280);
+
+        var combined = headline + " | " + string.Join(", ", tool.Synonyms.Take(8));
+        return Shorten(combined, 280);
     }
 
     private static List<string> ChosenToolNames(

@@ -76,17 +76,17 @@ internal sealed class AgentProviderCapabilities
     }
 
     /// <summary>
-    /// Classifies a lower-cased HTTP 400 error body and applies exactly one
-    /// graceful degradation step. Returns the human-readable change for the
-    /// log line, or null when the body is unrelated (the caller must fail).
+    /// Классифицирует HTTP 400 и выполняет один шаг деградации параметров.
+    /// При <paramref name="allowReasoningDegrade"/> = false (например, для суммаризатора)
+    /// не трогает глобальные настройки reasoning.
     /// </summary>
-    public string? TryDegrade(string errorBody, int? requestedBudget)
+    public string? TryDegrade(string errorBody, int? requestedBudget, bool allowReasoningDegrade = true)
     {
         lock (_gate)
         {
             var body = (errorBody ?? string.Empty).ToLowerInvariant();
 
-            if (Format != AgentReasoningFormat.None && MentionsEffortValue(body, Effort))
+            if (allowReasoningDegrade && Format != AgentReasoningFormat.None && MentionsEffortValue(body, Effort))
             {
                 var next = NextEffort(Effort);
                 if (next is not null)
@@ -105,7 +105,7 @@ internal sealed class AgentProviderCapabilities
                     " (provider reported the effort value invalid)";
             }
 
-            if (Format != AgentReasoningFormat.None && MentionsReasoningParameter(body))
+            if (allowReasoningDegrade && Format != AgentReasoningFormat.None && MentionsReasoningParameter(body))
             {
                 var oldFormat = Format;
                 Format = AgentReasoningFormat.None;

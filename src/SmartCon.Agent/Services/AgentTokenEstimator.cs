@@ -15,10 +15,29 @@ public static class AgentTokenEstimator
         foreach (var call in message.ToolCalls)
             characters += call.Name.Length + call.ArgumentsJson.Length;
 
-        var divisor = ContainsCyrillic(message.Content) ? 2.5 : 3.5;
+        var divisor = ContainsCyrillic(message.Content)
+                      || ContainsCyrillic(message.ReasoningContent)
+                      || HasCyrillicToolCalls(message.ToolCalls)
+            ? 2.5
+            : 3.5;
         var tokens = (int)Math.Ceiling(characters / divisor) + 4;
         tokens += message.Attachments.Count * ImageTokenEstimate;
         return tokens;
+    }
+
+    /// <summary>
+    /// Проверяет наличие заметной доли кириллицы в аргументах или именах tool calls,
+    /// так как JSON-параметры русских имён видов/семейств расходуют больше токенов.
+    /// </summary>
+    private static bool HasCyrillicToolCalls(IReadOnlyList<AgentToolCall> calls)
+    {
+        for (var i = 0; i < calls.Count; i++)
+        {
+            if (ContainsCyrillic(calls[i].ArgumentsJson))
+                return true;
+        }
+
+        return false;
     }
 
     public static int Estimate(IReadOnlyList<AgentMessage> messages)

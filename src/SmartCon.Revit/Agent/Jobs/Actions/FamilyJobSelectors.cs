@@ -137,6 +137,8 @@ internal static class FamilyJobSelectors
         var families = new List<RevitFamily>();
         var loadedNames = new List<string>();
         var skipped = 0;
+        // Собираем размещённые семейства одним проходом коллектора ДО цикла (исключаем O(F * E) сканирование).
+        var placedFamilyIds = placedOnly ? PlacedFamilyIds(document) : null;
         foreach (var element in new FilteredElementCollector(document).OfClass(typeof(RevitFamily)))
         {
             if (element is not RevitFamily family)
@@ -159,14 +161,7 @@ internal static class FamilyJobSelectors
                 continue;
             }
 
-            // placedOnly narrows the work to families with at least one placed
-            // instance (live v18: «migrate all families» silently grew to the
-            // whole library and alphabet put an unplaced 273-type family at
-            // the head of the queue for 44 minutes — the placed ones stayed
-            // in the interrupted tail). A SHARED nested family qualifies: its
-            // instances live inside the hosts, but they are real project
-            // elements and the collector returns them (nested instances count).
-            if (placedOnly && !PlacedFamilyIds(document).Contains(family.Id.GetValue()))
+            if (placedFamilyIds is not null && !placedFamilyIds.Contains(family.Id.GetValue()))
             {
                 continue;
             }

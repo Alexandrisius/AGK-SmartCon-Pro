@@ -209,20 +209,20 @@ public sealed partial class RenameViewsJobAction : RevitJobActionBase
             ordered.Add(candidate);
         }
 
-        // Temp-first entries stay in Order; they must not be added twice (their
-    // final unit would duplicate the (job_id, unit_key) index).
-    foreach (var entry in plan.TempFirst)
-    {
-        changing.First(item => item.View.Id.GetValue() == entry.Id).TempName =
-            tempFirst[entry.Id];
-    }
-
-    foreach (var entry in plan.Order)
+        // Индексируем изменяемые виды в словарь и множество (O(N) вместо O(N²) First/Contains).
+        var changingById = changing.ToDictionary(item => item.View.Id.GetValue());
+        foreach (var entry in plan.TempFirst)
         {
-            ordered.Add(changing.First(item => item.View.Id.GetValue() == entry.Id));
+            changingById[entry.Id].TempName = tempFirst[entry.Id];
         }
 
-        var blocked = changing.Where(candidate => !ordered.Contains(candidate)).ToList();
+        foreach (var entry in plan.Order)
+        {
+            ordered.Add(changingById[entry.Id]);
+        }
+
+        var orderedSet = new HashSet<RenameCandidate>(ordered);
+        var blocked = changing.Where(candidate => !orderedSet.Contains(candidate)).ToList();
         foreach (var candidate in blocked)
         {
             candidate.Error =
@@ -250,7 +250,7 @@ public sealed partial class RenameViewsJobAction : RevitJobActionBase
         // assigns the temporary name; the final rename stays in Order below.
         foreach (var entry in plan.TempFirst)
         {
-            var candidate = changing.First(item => item.View.Id.GetValue() == entry.Id);
+            var candidate = changingById[entry.Id];
             units.Add(new JobUnit
             {
                 Seq = seq++,

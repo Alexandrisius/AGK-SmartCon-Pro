@@ -81,7 +81,8 @@ public sealed partial class AgentOrchestrator
         bool allowCheckpoint,
         Func<IReadOnlyList<AgentMessage>, int> estimator,
         Func<IReadOnlyList<AgentMessage>, int> postEstimator,
-        CancellationToken ct)
+        CancellationToken ct,
+        int? budgetOverrideTokens = null)
     {
         if (_contextCompactor is null)
         {
@@ -90,7 +91,7 @@ public sealed partial class AgentOrchestrator
                 working,
                 Math.Max(
                     1000,
-                    _settings.ContextWindowTokens
+                    (budgetOverrideTokens ?? _settings.ContextWindowTokens)
                     - Math.Max(0, _settings.MaxOutputTokens)
                     - reserveTokens),
                 _settings.ContextThreshold,
@@ -110,7 +111,7 @@ public sealed partial class AgentOrchestrator
             .CompactAsync(
                 CreateRequest(
                     working, workingState, conversationId, baseRowId, reserveTokens,
-                    rawHistory, allowCheckpoint, estimator, postEstimator),
+                    rawHistory, allowCheckpoint, estimator, postEstimator, budgetOverrideTokens),
                 ct)
             .ConfigureAwait(false);
 
@@ -135,12 +136,13 @@ public sealed partial class AgentOrchestrator
         IReadOnlyList<AgentMessage> rawHistory,
         bool allowCheckpoint,
         Func<IReadOnlyList<AgentMessage>, int> estimator,
-        Func<IReadOnlyList<AgentMessage>, int> postEstimator) =>
+        Func<IReadOnlyList<AgentMessage>, int> postEstimator,
+        int? budgetOverrideTokens = null) =>
         new()
         {
             Messages = working,
-            ContextBudgetTokens = _settings.ContextWindowTokens,
-            Threshold = _settings.ContextThreshold,
+            ContextBudgetTokens = budgetOverrideTokens ?? _settings.ContextWindowTokens,
+            Threshold = budgetOverrideTokens.HasValue ? 1.0 : _settings.ContextThreshold,
             KeepRecentToolResults = 6,
             KeepRecentMessages = 8,
             KeepRecentTokens = ComputeTailTokens(_settings),
@@ -195,5 +197,38 @@ public sealed partial class AgentOrchestrator
             SmartConLogger.Info(
                 "Agent pack skill(s) left the projection after compaction and will be " +
                 "re-sent on the next load or write: " + string.Join(", ", removed));
+    }
+
+    /// <summary>
+    /// Выполняет аварийное сжатие контекста до 70% текущего объёма при получении
+    /// от провайдера ошибки переполнения контекстного окна.
+    /// </summary>
+    private Task<AgentCompactionResult> RunEmergencyOverflowCompactionAsync(
+        List<AgentMessage> working,
+        WorkingState? workingState,
+        Guid conversationId,
+        int baseRowId,
+        int reserveTokens,
+        IReadOnlyList<AgentMessage> rawHistory,
+        bool allowCheckpoint,
+        int contextTokens,
+        int estimatedPrompt,
+        int round,
+        Func<IReadOnlyList<AgentMessage>, int> estimator,
+        Func<IReadOnlyList<AgentMessage>, int> rawEstimator,
+        CancellationToken ct)
+    {
+        var anchorTokens = Math.Max(contextTokens, estimatedPrompt);
+        var emergencyBudget = Math.Max(
+            1000,
+            Math.Min((int)(anchorTokens * 0.70), (int)(_settings.ContextWindowTokens * 0.70)));
+        SmartConLogger.Warn(
+            "Agent round " + round + ": context_length_exceeded, triggering emergency compaction " +
+            "(emergencyBudget=" + emergencyBudget + ") [Action: shrinking context and retrying round once]");
+
+        return CompactContextAsync(
+            working, workingState, conversationId, baseRowId, reserveTokens,
+            rawHistory, allowCheckpoint, estimator, rawEstimator, ct,
+            budgetOverrideTokens: emergencyBudget);
     }
 }

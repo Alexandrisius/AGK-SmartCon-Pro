@@ -167,17 +167,21 @@ public sealed partial class ExecutePlanTool : IAgentTool
             var presentedDigest = GetString(args, "planDigest");
             if (string.IsNullOrWhiteSpace(presentedDigest))
             {
-                // The outer executor already showed the confirmation for these exact
-                // arguments (WriteApproved), so re-deriving the same digest adds a
-                // round without adding safety. Keep strict comparison when a digest
-                // is supplied: it catches an edited plan after the preview.
-                digestAutoFilled = context.WriteApproved;
+                var requiresExplicitDigest = PlanRequiresExplicitDigest(plan, registry);
+                // Обычные Write-планы уже подтверждены внешним исполнителем (WriteApproved), но для
+                // деструктивных операций и discard_change_set автоподстановка digest запрещена (H-20):
+                // требуется предварительный dry-run и явная передача planDigest.
+                digestAutoFilled = !requiresExplicitDigest && context.WriteApproved;
                 if (!digestAutoFilled)
                 {
                     return ToolResult.Fail(
                         "plan_digest_required",
-                        "Pass planDigest from the dry-run preview so the applied plan is the plan " +
-                        "the user saw. Current digest: " + digest);
+                        requiresExplicitDigest
+                            ? "Plans containing destructive tools or discard_change_set always " +
+                              "require a prior execute_plan(dryRun=true) preview; pass the " +
+                              "planDigest returned by that preview."
+                            : "Pass planDigest from the dry-run preview so the applied plan is the plan " +
+                              "the user saw. Current digest: " + digest);
                 }
             }
             else if (!string.Equals(presentedDigest, digest, StringComparison.Ordinal))

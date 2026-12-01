@@ -163,6 +163,10 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
             var whitelisted = WhitelistedIds();
             var resolved = false;
             var blocked = false;
+            var warningsToDismiss = new List<FailureMessageAccessor>();
+
+            // Первый проход: разрешаем только whitelisted-сбои и собираем сопутствующие Warning,
+            // но НЕ удаляем Warning до подтверждения, что транзакция действительно содержит наш сбой.
             foreach (var message in messages)
             {
                 if (whitelisted.Contains(message.GetFailureDefinitionId()))
@@ -174,26 +178,7 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
 
                 if (message.GetSeverity() == FailureSeverity.Warning)
                 {
-                    // A resolved whitelisted failure proceeds with the commit,
-                    // which also silences the unrelated warnings of the same
-                    // transaction — record them so nothing disappears silently.
-                    if (Suppressed.Count <= 50)
-                    {
-                        Suppressed.Add(new AgentSuppressedFailure(
-                            "warning-dismissed",
-                            message.GetDescriptionText() ?? string.Empty,
-                            "dismissed by the same commit"));
-                    }
-
-                    try
-                    {
-                        accessor.DeleteWarning(message);
-                    }
-                    catch (Exception)
-                    {
-                        // The warning stays for the standard processing.
-                    }
-
+                    warningsToDismiss.Add(message);
                     continue;
                 }
 
@@ -202,13 +187,31 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
 
             if (!resolved)
             {
-                // Nothing of ours: let Revit behave exactly as without us.
-                Suppressed.RemoveAll(failure => failure.FailureName == "warning-dismissed");
+                // Ни одного нашего сбоя нет — оставляем все предупреждения нетронутыми.
                 return FailureProcessingResult.Continue;
             }
 
-            // Real errors keep their standard processing (the transaction is
-            // rolled back honestly); only the whitelisted failures are resolved.
+            foreach (var warning in warningsToDismiss)
+            {
+                if (Suppressed.Count <= 50)
+                {
+                    Suppressed.Add(new AgentSuppressedFailure(
+                        "warning-dismissed",
+                        warning.GetDescriptionText() ?? string.Empty,
+                        "dismissed by the same commit"));
+                }
+
+                try
+                {
+                    accessor.DeleteWarning(warning);
+                }
+                catch (Exception)
+                {
+                    // Предупреждение остаётся для стандартной обработки.
+                }
+            }
+
+            // Реальные ошибки сохраняют стандартную обработку (честный откат транзакции).
             return blocked
                 ? FailureProcessingResult.Continue
                 : FailureProcessingResult.ProceedWithCommit;

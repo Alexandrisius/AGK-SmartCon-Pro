@@ -246,7 +246,7 @@ public sealed partial class ReplaceFamilyParameterJobAction
                 AgentFamilyReloadPoke.TryPokeLocal(
                     backupDoc,
                     plan.FamilyName ?? backupFamilyName ?? "family");
-                loaded = backupDoc.LoadFamily(context.Document, new FamilyReplaceLoadOptions());
+                loaded = backupDoc.LoadFamily(context.Document, new AgentFamilyLoadOptions());
             }
             finally
             {
@@ -330,24 +330,4 @@ public sealed partial class ReplaceFamilyParameterJobAction
 
     private static bool HasBackup(FamilyReplaceUndoPlan plan) =>
         !string.IsNullOrWhiteSpace(plan.BackupPath) && File.Exists(plan.BackupPath);
-
-    private sealed class FamilyReplaceLoadOptions : IFamilyLoadOptions
-    {
-        public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = true;
-            return true;
-        }
-
-        public bool OnSharedFamilyFound(
-            RevitFamily sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = true;
-            return true;
-        }
-    }
 }

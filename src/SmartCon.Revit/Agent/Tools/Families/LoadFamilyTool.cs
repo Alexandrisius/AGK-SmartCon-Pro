@@ -112,7 +112,7 @@ public sealed class LoadFamilyTool : AgentWriteToolBase
         var loaded = false;
         try
         {
-            loaded = doc.LoadFamily(path, new LoadOptions(overwrite), out loadedFamily);
+            loaded = doc.LoadFamily(path, new AgentFamilyLoadOptions(overwrite), out loadedFamily);
         }
         catch (Exception ex)
         {
@@ -173,32 +173,5 @@ public sealed class LoadFamilyTool : AgentWriteToolBase
         }
 
         return null;
-    }
-
-    private sealed class LoadOptions : IFamilyLoadOptions
-    {
-        private readonly bool _overwrite;
-
-        public LoadOptions(bool overwrite)
-        {
-            _overwrite = overwrite;
-        }
-
-        public bool OnFamilyFound(bool familyInUse, out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = _overwrite;
-            return _overwrite;
-        }
-
-        public bool OnSharedFamilyFound(
-            RevitFamily sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = _overwrite;
-            return _overwrite;
-        }
     }
 }

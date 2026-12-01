@@ -24,6 +24,9 @@ public sealed class AgentChatRequest
 
     /// <summary>Extra top-level request fields for the provider, merged last.</summary>
     public IReadOnlyDictionary<string, object?>? ProviderOptions { get; init; }
+
+    /// <summary>Отключает передачу параметров reasoning/thinking для вспомогательных вызовов (например, суммаризации).</summary>
+    public bool DisableReasoning { get; init; }
 }
 
 public sealed class AgentUsage

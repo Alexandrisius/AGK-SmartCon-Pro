@@ -29,8 +29,7 @@ public sealed class SqliteAgentWorkingStateStore : IAgentWorkingStateStore
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT state_json FROM working_states WHERE session_id = @sessionId;";
             command.Parameters.AddWithValue("@sessionId", sessionId);
@@ -80,8 +79,7 @@ public sealed class SqliteAgentWorkingStateStore : IAgentWorkingStateStore
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 INSERT INTO working_states(session_id, state_json, updated_at)

@@ -65,7 +65,8 @@ public sealed partial class MapFamilyParametersTool
                 Kind = "formula",
                 Parameter = target.Definition.Name,
                 Scope = target.IsInstance ? "instance" : "type",
-                Formula = oldFormula
+                Formula = oldFormula,
+                ExpectedFormula = string.Empty
             });
             changedCount++;
         }
@@ -175,6 +176,7 @@ public sealed partial class MapFamilyParametersTool
                 });
                 changedCount++;
 
+                var actualAfterWrite = FamilyValueSnapshot.ReadFamilyType(type, plan.Target);
                 session.AddUndoOperation(new FamilyUndoOperation
                 {
                     Kind = "value",
@@ -182,13 +184,14 @@ public sealed partial class MapFamilyParametersTool
                     Scope = plan.Target.IsInstance ? "instance" : "type",
                     TypeName = type.Name,
                     Storage = AgentFamilySpecs.StorageTypeName(targetOld.StorageType),
-                    Value = targetOld.ToRaw()
+                    Value = targetOld.ToRaw(),
+                    ExpectedValue = actualAfterWrite.ToRaw()
                 });
 
                 session.AddExpectations(
                     type.Name,
                     plan.Target,
-                    FamilyValueSnapshot.ReadFamilyType(type, plan.Target));
+                    actualAfterWrite);
             }
         }
     }
@@ -297,7 +300,8 @@ public sealed partial class MapFamilyParametersTool
             Kind = "formula",
             Parameter = target.Definition.Name,
             Scope = target.IsInstance ? "instance" : "type",
-            Formula = oldTargetFormula
+            Formula = oldTargetFormula,
+            ExpectedFormula = target.Formula ?? string.Empty
         });
         changedCount = 1;
 

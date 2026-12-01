@@ -149,7 +149,8 @@ public sealed partial class SetFamilyParameterScopeJobAction
                     family,
                     outcome,
                     out var backupPath,
-                    out var sourceBackupPath))
+                    out var sourceBackupPath,
+                    context.RevitContext))
             {
                 return ApplyFail(FamilyJobOutcome.CodeOf(outcome), FamilyJobOutcome.Describe(outcome));
             }
@@ -415,7 +416,7 @@ public sealed partial class SetFamilyParameterScopeJobAction
                 AgentFamilyReloadPoke.TryPokeLocal(
                     backupDoc,
                     plan!.FamilyName ?? backupFamilyName ?? "family");
-                loaded = backupDoc.LoadFamily(context.Document, new SetScopeLoadOptions());
+                loaded = backupDoc.LoadFamily(context.Document, new AgentFamilyLoadOptions());
             }
             finally
             {
@@ -463,26 +464,4 @@ public sealed partial class SetFamilyParameterScopeJobAction
         ErrorCode = code,
         ErrorDetail = detail
     };
-
-    private sealed class SetScopeLoadOptions : IFamilyLoadOptions
-    {
-        public bool OnFamilyFound(
-            bool familyInUse,
-            out bool overwriteParameterValues)
-        {
-            overwriteParameterValues = true;
-            return true;
-        }
-
-        public bool OnSharedFamilyFound(
-            RevitFamily sharedFamily,
-            bool familyInUse,
-            out FamilySource source,
-            out bool overwriteParameterValues)
-        {
-            source = FamilySource.Family;
-            overwriteParameterValues = true;
-            return true;
-        }
-    }
 }

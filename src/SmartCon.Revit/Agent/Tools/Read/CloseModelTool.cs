@@ -91,42 +91,39 @@ public sealed class CloseModelTool : IAgentTool
         if (!string.IsNullOrWhiteSpace(path))
             path = path!.Trim().Trim('"');
 
-        var application = ResolveApplication(app);
+        var activeDocument = _revitContext.TryGetDocument();
+        if (IsRequestTargetingActiveDocument(activeDocument, documentId, path))
+        {
+            return ToolResult.Fail(
+                "model_is_active",
+                "The requested model is the currently active document — the agent cannot " +
+                "close it. The user closes active documents in the Revit UI " +
+                "(File → Close). If you only meant to stop reading it, nothing else is " +
+                "needed: reads against the active document do not hold it open.");
+        }
 
         Document? document = null;
         var resolvedId = documentId;
+        var openedByAgent = false;
 
         if (!string.IsNullOrWhiteSpace(documentId))
         {
-            if (!AgentBackgroundDocuments.TryResolve(documentId!, out document))
+            if (!AgentBackgroundDocuments.TryResolveEntry(documentId!, out document, out openedByAgent))
             {
-                // The document may be open in the session without being
-                // registered (opened before close_model); find it by identity.
-                document = FindOpenByIdentity(application, documentId!);
-                if (document is null)
-                {
-                    return ToolResult.Fail(
-                        "model_not_open",
-                        "No open model matches documentId '" + documentId + "'. It was " +
-                        "probably already closed. Call open_model_background again if you " +
-                        "still need it.");
-                }
+                return ToolResult.Fail(
+                    "model_not_open",
+                    "No background model opened by the agent matches documentId '" + documentId +
+                    "'. It was probably already closed or opened manually by the user.");
             }
         }
         else if (!string.IsNullOrWhiteSpace(path))
         {
-            if (!AgentBackgroundDocuments.TryResolveByPath(path!, out resolvedId, out document))
+            if (!AgentBackgroundDocuments.TryResolveEntryByPath(path!, out resolvedId, out document, out openedByAgent))
             {
-                document = FindOpenByPath(application, path!);
-                if (document is null)
-                {
-                    return ToolResult.Fail(
-                        "model_not_open",
-                        "No open model matches path '" + path + "'. It was probably already " +
-                        "closed.");
-                }
-
-                resolvedId = AgentDocumentIdentity.GetDocumentId(document);
+                return ToolResult.Fail(
+                    "model_not_open",
+                    "No background model opened by the agent matches path '" + path +
+                    "'. It was probably already closed or opened manually by the user.");
             }
         }
 
@@ -137,12 +134,7 @@ public sealed class CloseModelTool : IAgentTool
                 "No open model matches the request.");
         }
 
-        // Autodesk contract: Close throws InvalidOperationException on the
-        // currently active document. Fail honestly instead of letting Revit
-        // throw — the model must understand this is a UI-only operation.
-        // Wrapper instances may differ (registry/scan vs context) — compare
-        // the open-document identity, not the .NET reference.
-        var activeDocument = _revitContext.TryGetDocument();
+        // Проверяем повторно после резолва по идентичности (разные обёртки активного документа).
         if (AgentDocumentIdentity.IsSameOpenDocument(document, activeDocument))
         {
             return ToolResult.Fail(
@@ -153,12 +145,36 @@ public sealed class CloseModelTool : IAgentTool
                 "needed: reads against the active document do not hold it open.");
         }
 
+        if (!openedByAgent)
+        {
+            return ToolResult.Fail(
+                "model_not_opened_by_agent",
+                "The model was opened manually in the Revit UI, not by open_model_background. " +
+                "Close it manually in Revit so no user edits can be lost.");
+        }
+
+        bool isModified;
+        try
+        {
+            isModified = document.IsModified;
+        }
+        catch (Exception)
+        {
+            isModified = false;
+        }
+
+        if (isModified)
+        {
+            return ToolResult.Fail(
+                "model_has_unsaved_changes",
+                "The background model has unsaved modifications; refusing Close(false) so " +
+                "changes cannot be lost.");
+        }
+
         var title = SafeTitle(document);
         if (string.IsNullOrEmpty(resolvedId))
             resolvedId = AgentDocumentIdentity.GetDocumentId(document);
 
-        // Close(false) + COM release + render-thread nudge — the AgentFamilyDocCloser
-        // ritual (issues #96 / REVIT-237190). Every step is best-effort.
         var closed = false;
         try
         {
@@ -176,6 +192,24 @@ public sealed class CloseModelTool : IAgentTool
                 ". The model stays open; nothing was saved or changed.");
         }
 
+        if (!closed)
+        {
+            SmartConLogger.Warn(
+                "close_model: Revit returned false for Close(false) of '" + title +
+                "' [Action: the model stays open in Revit and remains registered]");
+            return ToolResult.Fail(
+                "close_failed",
+                "Revit refused to close model '" + title + "' (Close returned false). " +
+                "The model stays open; nothing was saved or changed.",
+                data: AgentJson.Serialize(new
+                {
+                    documentId = resolvedId,
+                    title,
+                    closed = false,
+                    saved = false
+                }));
+        }
+
         AgentBackgroundDocuments.Unregister(resolvedId!);
 
         try
@@ -184,7 +218,7 @@ public sealed class CloseModelTool : IAgentTool
         }
         catch (Exception)
         {
-            // Managed wrapper, not a real COM object.
+            // Управляемая обёртка уже не держит живой COM-объект.
         }
 
         try
@@ -193,7 +227,7 @@ public sealed class CloseModelTool : IAgentTool
         }
         catch (Exception)
         {
-            // Best-effort: right-click on the pane still recovers the UI.
+            // Восстановление render-потока выполняется по возможности.
         }
 
         SmartConLogger.Info(
@@ -207,67 +241,43 @@ public sealed class CloseModelTool : IAgentTool
                 closed = true,
                 saved = false
             }),
-            closed
-                ? "Model '" + title + "' closed without saving."
-                : "Model '" + title + "' close reported failure by Revit; no data was " +
-                  "saved or changed.");
+            "Model '" + title + "' closed without saving.");
     }
 
-    private Application? ResolveApplication(object app)
+    private static bool IsRequestTargetingActiveDocument(
+        Document? activeDocument,
+        string? documentId,
+        string? path)
     {
-        // No direct UIApplication cast: JIT of RevitAPIUI types inside the
-        // integration-test host crashes the session (mixed-mode init).
-        if (app is Application application)
-            return application;
+        if (activeDocument is null || !activeDocument.IsValidObject)
+            return false;
 
-        var property = app.GetType().GetProperty("Application");
-        if (property?.GetValue(app) is Application owned)
-            return owned;
-
-        return _revitContext.TryGetDocument()?.Application;
-    }
-
-    private static Document? FindOpenByIdentity(Application? application, string documentId)
-    {
-        if (application is null)
-            return null;
-
-        foreach (Document openDoc in application.Documents)
+        if (!string.IsNullOrWhiteSpace(documentId))
         {
             try
             {
                 if (string.Equals(
-                        AgentDocumentIdentity.GetDocumentId(openDoc),
+                        AgentDocumentIdentity.GetDocumentId(activeDocument),
                         documentId,
                         StringComparison.Ordinal))
                 {
-                    return openDoc;
+                    return true;
                 }
             }
             catch (Exception)
             {
-                // Unsaved documents have no stable identity — skip.
+                // Несохранённый документ сравниваем ниже по пути при наличии.
             }
         }
 
-        return null;
-    }
-
-    private static Document? FindOpenByPath(Application? application, string path)
-    {
-        if (application is null)
-            return null;
-
-        foreach (Document openDoc in application.Documents)
+        if (!string.IsNullOrWhiteSpace(path)
+            && !string.IsNullOrEmpty(activeDocument.PathName)
+            && string.Equals(activeDocument.PathName, path, StringComparison.OrdinalIgnoreCase))
         {
-            if (string.IsNullOrEmpty(openDoc.PathName))
-                continue;
-
-            if (string.Equals(openDoc.PathName, path, StringComparison.OrdinalIgnoreCase))
-                return openDoc;
+            return true;
         }
 
-        return null;
+        return false;
     }
 
     private static string SafeTitle(Document document)

@@ -18,8 +18,7 @@ public sealed partial class SqliteAgentJobStore
         var now = FormatTime(DateTime.UtcNow);
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             foreach (var unit in units)
@@ -58,13 +57,12 @@ VALUES(@jobId, @seq, @unitKey, @argsJson, @label, @state, 0, @updatedAt);";
         var stateFilter = BuildStateFilter(states);
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT seq, unit_key, args_json, label, state, preview_json, expected_json, actual_json,
        undo_json, error_code, error_detail, attempts, batch_index, updated_at, not_verifiable,
-       apply_warnings_json
+       apply_warnings_json, is_saved
 FROM job_items
 WHERE job_id = @jobId AND seq > @afterSeq AND state IN " + stateFilter + @"
 ORDER BY seq
@@ -82,18 +80,131 @@ LIMIT @limit;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT seq, unit_key, args_json, label, state, preview_json, expected_json, actual_json,
        undo_json, error_code, error_detail, attempts, batch_index, updated_at, not_verifiable,
-       apply_warnings_json
+       apply_warnings_json, is_saved
 FROM job_items
 WHERE job_id = @jobId
 ORDER BY seq;";
             command.Parameters.AddWithValue("@jobId", jobId.ToString("D"));
             return Task.FromResult(ReadItems(command));
+        }
+    }
+
+    public Task<JobTotals> GetTotalsAsync(Guid jobId, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+
+        lock (_database.WriteLock)
+        {
+            using var connection = _database.OpenConnection();
+            using var command = connection.CreateCommand();
+            command.CommandText = @"
+SELECT state,
+       COUNT(*),
+       COALESCE(SUM(not_verifiable), 0),
+       COALESCE(SUM(CASE WHEN error_code = @staleCode THEN 1 ELSE 0 END), 0)
+FROM job_items
+WHERE job_id = @jobId
+GROUP BY state;";
+            command.Parameters.AddWithValue("@jobId", jobId.ToString("D"));
+            command.Parameters.AddWithValue("@staleCode", JobErrorCodes.PreviewStale);
+
+            var total = 0;
+            var previewed = 0;
+            var willChange = 0;
+            var done = 0;
+            var skipped = 0;
+            var failed = 0;
+            var mismatch = 0;
+            var notVerifiable = 0;
+            var undone = 0;
+            var undoFailed = 0;
+            var appliedBefore = 0;
+            var stale = 0;
+            var pending = 0;
+            var incomplete = 0;
+
+            using var reader = command.ExecuteReader();
+            while (reader.Read())
+            {
+                var state = (JobItemState)reader.GetInt32(0);
+                var count = reader.GetInt32(1);
+                var notVerif = reader.GetInt32(2);
+                var staleCount = reader.GetInt32(3);
+
+                total += count;
+                notVerifiable += notVerif;
+
+                if (state is JobItemState.Previewed or JobItemState.Applying or JobItemState.Done
+                    or JobItemState.Skipped or JobItemState.Failed or JobItemState.Mismatch
+                    or JobItemState.Undoing or JobItemState.Undone or JobItemState.UndoFailed)
+                {
+                    previewed += count;
+                }
+
+                switch (state)
+                {
+                    case JobItemState.Pending:
+                        pending += count;
+                        incomplete += count;
+                        break;
+                    case JobItemState.Previewed:
+                        willChange += count;
+                        break;
+                    case JobItemState.Applying:
+                        willChange += count;
+                        incomplete += count;
+                        break;
+                    case JobItemState.Done:
+                        willChange += count;
+                        done += count;
+                        break;
+                    case JobItemState.Skipped:
+                        skipped += count;
+                        break;
+                    case JobItemState.Failed:
+                        failed += count;
+                        stale += staleCount;
+                        break;
+                    case JobItemState.Mismatch:
+                        mismatch += count;
+                        break;
+                    case JobItemState.Undoing:
+                        incomplete += count;
+                        break;
+                    case JobItemState.Undone:
+                        undone += count;
+                        appliedBefore += count;
+                        incomplete += count;
+                        break;
+                    case JobItemState.UndoFailed:
+                        undoFailed += count;
+                        appliedBefore += count;
+                        break;
+                }
+            }
+
+            return Task.FromResult(new JobTotals
+            {
+                Total = total,
+                Previewed = previewed,
+                WillChange = willChange,
+                Done = done,
+                Skipped = skipped,
+                Failed = failed,
+                Mismatch = mismatch,
+                NotVerifiable = notVerifiable,
+                Undone = undone,
+                UndoFailed = undoFailed,
+                AppliedBefore = appliedBefore,
+                Stale = stale,
+                Pending = pending,
+                Incomplete = incomplete
+            });
         }
     }
 
@@ -103,8 +214,7 @@ ORDER BY seq;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = "SELECT COUNT(*) FROM job_items WHERE job_id = @jobId;";
             command.Parameters.AddWithValue("@jobId", jobId.ToString("D"));
@@ -124,8 +234,7 @@ ORDER BY seq;";
         var now = FormatTime(DateTime.UtcNow);
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             foreach (var update in updates)
@@ -145,7 +254,8 @@ UPDATE job_items SET
     apply_warnings_json = COALESCE(@applyWarningsJson, apply_warnings_json),
     attempts = attempts + @attemptIncrement,
     batch_index = COALESCE(@batchIndex, batch_index),
-    updated_at = @updatedAt
+    updated_at = @updatedAt,
+    is_saved = CASE WHEN @state IN (0, 1, 2, 7, 8) THEN 0 ELSE is_saved END
 WHERE job_id = @jobId AND seq = @seq;";
                 command.Parameters.AddWithValue("@state", (int)update.State);
                 command.Parameters.AddWithValue("@notVerifiable", update.NotVerifiable);
@@ -179,8 +289,7 @@ WHERE job_id = @jobId AND seq = @seq;";
         var now = FormatTime(DateTime.UtcNow);
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             foreach (var seq in seqs)
@@ -192,6 +301,7 @@ UPDATE job_items SET
     state = @state,
     error_code = NULL,
     error_detail = NULL,
+    is_saved = 0,
     updated_at = @updatedAt
 WHERE job_id = @jobId AND seq = @seq;";
                 command.Parameters.AddWithValue("@state", (int)to);
@@ -214,8 +324,7 @@ WHERE job_id = @jobId AND seq = @seq;";
         var now = FormatTime(DateTime.UtcNow);
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             int batchIndex;
@@ -270,8 +379,7 @@ VALUES(@jobId, @batchIndex, @fromSeq, @toSeq, 'started', @startedAt);";
         var now = FormatTime(DateTime.UtcNow);
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var command = connection.CreateCommand())
@@ -318,8 +426,7 @@ WHERE job_id = @jobId AND batch_index = @batchIndex;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var transaction = connection.BeginTransaction(deferred: false);
             AppendEventCore(connection, transaction, jobId, DateTime.UtcNow, type, payloadJson);
             transaction.Commit();
@@ -335,8 +442,7 @@ WHERE job_id = @jobId AND batch_index = @batchIndex;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id, job_id, ts, type, payload_json
@@ -403,7 +509,8 @@ LIMIT @limit;";
                 ErrorDetail = reader.IsDBNull(10) ? null : reader.GetString(10),
                 Attempts = reader.GetInt32(11),
                 BatchIndex = reader.IsDBNull(12) ? null : reader.GetInt32(12),
-                UpdatedAt = ParseTimeOrNull(reader.IsDBNull(13) ? null : reader.GetString(13))
+                UpdatedAt = ParseTimeOrNull(reader.IsDBNull(13) ? null : reader.GetString(13)),
+                IsSaved = !reader.IsDBNull(16) && reader.GetInt32(16) != 0
             });
         }
 

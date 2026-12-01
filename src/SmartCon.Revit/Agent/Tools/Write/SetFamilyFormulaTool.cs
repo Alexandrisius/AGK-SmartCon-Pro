@@ -193,7 +193,8 @@ public sealed class SetFamilyFormulaTool : AgentFamilyWriteToolBase
             Kind = "formula",
             Parameter = parameter.Definition.Name,
             Scope = parameter.IsInstance ? "instance" : "type",
-            Formula = oldFormula
+            Formula = oldFormula,
+            ExpectedFormula = parameter.Formula ?? string.Empty
         });
 
         var valueChanges = 0;

@@ -1,6 +1,8 @@
 using SmartCon.Agent.Services.Decisions;
+using SmartCon.Agent.Services.Tools;
 using SmartCon.Core.Models.Agent;
 using SmartCon.Core.Services.Agent;
+using SmartCon.Core.Services.Interfaces.Agent;
 using SmartCon.Tests.Agent.Support;
 using Xunit;
 
@@ -214,6 +216,64 @@ public sealed class DecisionsLayerTests
         Assert.Equal(0.0000384m, costUsd);
         Assert.Equal(0.0000384m, tracker.TotalUsd);
     }
+
+    [Fact]
+    public async Task DecisionRouter_LargeCatalog_PrefiltersToTop50AndUsesPurpose()
+    {
+        var client = new StubDecisionClient();
+        client.Answers["catalog_match"] = new AgentDecisionAnswer { Type = "noul", Noul = 0.9 };
+        client.Answers["tool"] = new AgentDecisionAnswer
+        {
+            Type = "choice",
+            Choice = "rename_views",
+            Confidence = 0.9
+        };
+        var settings = new AgentDecisionsSettings { UseRouter = true };
+        var router = new DecisionsToolRouter(new RuleToolRouter(), client, settings);
+        var tools = new List<AgentToolDefinition>();
+        for (var i = 0; i < 80; i++)
+        {
+            tools.Add(new AgentToolDefinition
+            {
+                Name = "dummy_tool_" + i,
+                Description = "Dummy description " + i,
+                Purpose = "Вспомогательный инструмент " + i,
+                Risk = AgentToolRisk.Read,
+                InputSchemaJson = @"{""type"":""object"",""properties"":{}}"
+            });
+        }
+        tools.Add(new AgentToolDefinition
+        {
+            Name = "rename_views",
+            Description = "Rename views",
+            Purpose = "Переименование видов модели",
+            Synonyms = new[] { "переименовать вид", "имя вида" },
+            Risk = AgentToolRisk.Write,
+            InputSchemaJson = @"{""type"":""object"",""properties"":{}}"
+        });
+
+        var decision = await router.RouteAsync("переименовать вид", tools);
+
+        Assert.Contains(decision.Tools, t => t.Name == "rename_views");
+        var sentCriteria = Assert.Single(client.Requests).Questions["tool"].Criteria!;
+        Assert.True(sentCriteria.Count <= 50);
+        Assert.Contains("Переименование видов модели", sentCriteria["rename_views"]);
+    }
+
+    [Fact]
+    public async Task DecisionRouter_WhenUseRouterDisabled_FallsBackToRuleRouter()
+    {
+        var client = new StubDecisionClient { Enabled = true };
+        var settings = new AgentDecisionsSettings { UseRouter = false };
+        var router = new DecisionsToolRouter(new RuleToolRouter(), client, settings);
+        var tools = new List<AgentToolDefinition> { Tool("rename_views", "Rename views") };
+
+        var decision = await router.RouteAsync("переименуй вид", tools);
+
+        Assert.False(router.IsEnabled);
+        Assert.Empty(client.Requests);
+        Assert.Contains(decision.Tools, t => t.Name == "rename_views");
+    }
 }
 
 public sealed class AgentToolSchemaValidatorTests
@@ -295,5 +355,92 @@ public sealed class AgentToolSchemaValidatorTests
         var errors = AgentToolSchemaValidator.Validate(Schema, "{");
 
         Assert.Contains(errors, error => error.Contains("not valid JSON"));
+    }
+
+    [Fact]
+    public async Task HttpDecisionClient_AskAsync_RecordsSessionCostAndSkipsEmptySession()
+    {
+        // Проверяем сохранение costUsd от decision-модели в IAgentUsageStore только при активной сессии.
+        const string json = """
+        {"answers":{"intent":{"type":"choice","choice":"list_views","confidence":0.9}},
+         "usage":{"input_tokens":64,"output_tokens":0,"cost":0.00125}}
+        """;
+        var settings = AgentDecisionsSettings.CreateForTests(
+            enabled: true,
+            provider: "openrouter",
+            model: "perplexity/pplx-decider-v1.3:free",
+            endpoint: "https://decisions.invalid/v1",
+            apiKey: "test-key");
+        using var http = new System.Net.Http.HttpClient(new StubHttpMessageHandler(json));
+        var usageStore = new RecordingUsageStore();
+        var tracker = new DecisionCostTracker();
+        var sessionContext = new AgentSessionContext();
+        using var client = new HttpDecisionClient(
+            settings,
+            http,
+            tracker,
+            usageStore,
+            sessionContext);
+
+        var questions = new Dictionary<string, AgentDecisionQuestion>
+        {
+            ["intent"] = new() { Type = "choice", Instructions = "pick" }
+        };
+
+        // Без активной сессии (Guid.Empty) запись в SQLite не создаётся.
+        await client.AskAsync("state", questions, CancellationToken.None);
+        Assert.Empty(usageStore.Records);
+
+        // При активной сессии стоимость записывается со статусом "decision".
+        var sessionId = Guid.NewGuid();
+        sessionContext.ConversationId = sessionId;
+        await client.AskAsync("state", questions, CancellationToken.None);
+
+        Assert.Single(usageStore.Records);
+        Assert.Equal(sessionId.ToString("D"), usageStore.Records[0].SessionId);
+        Assert.Equal("decision", usageStore.Records[0].Status);
+        Assert.Equal(0.00125m, usageStore.Records[0].Usage.CostUsd);
+        Assert.Equal(0.00250m, tracker.TotalUsd);
+    }
+
+    private sealed class StubHttpMessageHandler : System.Net.Http.HttpMessageHandler
+    {
+        private readonly string _body;
+
+        public StubHttpMessageHandler(string body) => _body = body;
+
+        protected override Task<System.Net.Http.HttpResponseMessage> SendAsync(
+            System.Net.Http.HttpRequestMessage request,
+            CancellationToken cancellationToken)
+        {
+            var response = new System.Net.Http.HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new System.Net.Http.StringContent(
+                    _body, System.Text.Encoding.UTF8, "application/json")
+            };
+            return Task.FromResult(response);
+        }
+    }
+
+    private sealed class RecordingUsageStore : IAgentUsageStore
+    {
+        public List<AgentUsageRecord> Records { get; } = new();
+
+        public Task RecordAsync(AgentUsageRecord record, CancellationToken ct)
+        {
+            Records.Add(record);
+            return Task.CompletedTask;
+        }
+
+        public Task<decimal> GetSessionCostAsync(Guid sessionId, CancellationToken ct) =>
+            Task.FromResult(Records
+                .Where(r => string.Equals(r.SessionId, sessionId.ToString("D"), StringComparison.Ordinal))
+                .Sum(r => r.Usage.CostUsd ?? 0m));
+
+        public Task<AgentContextSnapshot?> GetLastContextAsync(Guid sessionId, CancellationToken ct) =>
+            Task.FromResult<AgentContextSnapshot?>(null);
+
+        public Task<AgentSessionMetrics?> GetSessionMetricsAsync(Guid sessionId, CancellationToken ct) =>
+            Task.FromResult<AgentSessionMetrics?>(null);
     }
 }

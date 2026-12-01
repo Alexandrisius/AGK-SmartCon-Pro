@@ -139,13 +139,12 @@ internal static class AgentViewSettingsReader
         try
         {
             var target = new ElementId(parameter).GetValue();
-            foreach (var id in template.GetNonControlledTemplateParameterIds())
-            {
-                if (id.GetValue() == target)
-                    return false;
-            }
+            // Параметр считается контролируемым только если он входит в список параметров
+            // шаблона (GetTemplateParameterIds) и не помечен как неконтролируемый.
+            if (!ContainsParameterId(template.GetTemplateParameterIds(), target))
+                return false;
 
-            return true;
+            return !ContainsParameterId(template.GetNonControlledTemplateParameterIds(), target);
         }
         catch (Exception)
         {
@@ -196,20 +195,15 @@ internal static class AgentViewSettingsReader
         BuiltInParameter parameter)
     {
         var target = new ElementId(parameter).GetValue();
-        var whitelisted = false;
-        foreach (var id in template.GetTemplateParameterIds())
-        {
-            if (id.GetValue() != target)
-                continue;
-
-            whitelisted = true;
-            break;
-        }
-
-        if (!whitelisted)
+        if (!ContainsParameterId(template.GetTemplateParameterIds(), target))
             return false;
 
-        foreach (var id in template.GetNonControlledTemplateParameterIds())
+        return ContainsParameterId(template.GetNonControlledTemplateParameterIds(), target);
+    }
+
+    private static bool ContainsParameterId(IEnumerable<ElementId> ids, long target)
+    {
+        foreach (var id in ids)
         {
             if (id.GetValue() == target)
                 return true;

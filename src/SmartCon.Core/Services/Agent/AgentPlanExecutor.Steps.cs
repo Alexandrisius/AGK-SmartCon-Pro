@@ -228,7 +228,7 @@ public sealed partial class AgentPlanExecutor
         };
 
         if (execution.ApprovalMode == AgentApprovalMode.AutoApproveSession
-            && !PlanContainsDiscard(plan))
+            && !PlanRequiresExplicitConfirmation(plan))
         {
             if (!_ledger.TryConsume(nonce))
                 return AgentPlanExecutionResult.Fail(
@@ -267,9 +267,23 @@ public sealed partial class AgentPlanExecutor
         return null;
     }
 
-    private static bool PlanContainsDiscard(AgentPlan plan) =>
-        plan.Steps.Any(step =>
-            string.Equals(step.ToolName, "discard_change_set", StringComparison.OrdinalIgnoreCase));
+    /// <summary>
+    /// Возвращает <c>true</c>, если план содержит шаги <c>discard_change_set</c> или инструменты
+    /// с уровнем риска <see cref="AgentToolRisk.Destructive"/>, требующие явного подтверждения.
+    /// </summary>
+    private bool PlanRequiresExplicitConfirmation(AgentPlan plan)
+    {
+        foreach (var step in plan.Steps)
+        {
+            if (string.Equals(step.ToolName, "discard_change_set", StringComparison.OrdinalIgnoreCase))
+                return true;
+
+            if (GetTool(step.ToolName)?.Definition.Risk == AgentToolRisk.Destructive)
+                return true;
+        }
+
+        return false;
+    }
 
     private bool IsWrite(string toolName) =>
         _registry.TryGet(toolName, out var tool)

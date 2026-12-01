@@ -25,9 +25,14 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
     private readonly ITransactionService _transactions;
     private readonly IRevitContext? _revitContext;
     private readonly object _gate = new();
+    private readonly object _cancelGate = new();
 
     private readonly HashSet<string> _reconciledDocuments = new(StringComparer.Ordinal);
     private readonly Dictionary<Guid, List<string>> _previewWarnings = new();
+    /// <summary>Прогресс финальной верификации (Seq уже проверенных юнитов) для слайсинга между тиками насоса.</summary>
+    private readonly Dictionary<Guid, HashSet<int>> _finalVerifiedSeqs = new();
+    /// <summary>Последний проверенный Seq упавшего юнита в RetryFailed для продолжения хвоста при срабатывании лимита 15 с.</summary>
+    private readonly Dictionary<Guid, int> _retryCursorSeqs = new();
 
     private Guid? _activeJobId;
     private volatile bool _sliceInFlight;
@@ -108,6 +113,35 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
                 ConversationId = spec.ConversationId
             };
         }
+        else if (spec.Mode == JobMode.Resume
+                 && string.IsNullOrWhiteSpace(spec.Action)
+                 && spec.ResumeJobId is { } resumeJobId)
+        {
+            var resumeJob = Sync(_store.GetAsync(resumeJobId, CancellationToken.None));
+            if (resumeJob is null)
+            {
+                return JobStartResult.Fail(new JobError(
+                    JobErrorCodes.JobNotFound,
+                    "Job '" + resumeJobId + "' was not found",
+                    "call get_job_status to list recent jobs"));
+            }
+
+            // Восстанавливаем Action из сохранённой задачи при вызове с одним resumeJobId.
+            spec = new JobSpec
+            {
+                SchemaVersion = spec.SchemaVersion,
+                DocumentId = spec.DocumentId,
+                Action = resumeJob.Spec.Action,
+                Mode = spec.Mode,
+                Goal = spec.Goal,
+                SpecJson = spec.SpecJson,
+                Options = spec.Options,
+                OptionsOverride = spec.OptionsOverride,
+                PreviewDigest = spec.PreviewDigest,
+                ResumeJobId = spec.ResumeJobId,
+                ConversationId = spec.ConversationId
+            };
+        }
 
         var specError = JobSpecValidator.Validate(spec);
         if (specError is not null)
@@ -170,100 +204,114 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
 
     public bool Cancel(Guid jobId, string documentId)
     {
-        var job = Sync(_store.GetAsync(jobId, CancellationToken.None));
-        if (job is null || !string.Equals(job.Spec.DocumentId, documentId, StringComparison.Ordinal))
-        {
-            return false;
-        }
+        var shouldEnsurePump = false;
+        var result = false;
 
-        if (JobStateMachine.IsTerminal(job.State))
+        lock (_cancelGate)
         {
-            return false;
-        }
-
-        // An interrupted job may already have applied units. With
-        // rollbackOnError the cancellation must undo them, so it goes through
-        // Cancelling (the pump runs the undo slice) instead of settling at once.
-        if (job.State == JobState.Interrupted && job.Spec.Options.RollbackOnError)
-        {
-            Sync(_store.SetCancelRequestedAsync(jobId, true, CancellationToken.None));
-            var rollbackError = Sync(_store.TransitionAsync(
-                jobId,
-                JobState.Interrupted,
-                JobState.Cancelling,
-                JobErrorCodes.CancelledByUser,
-                JobErrors.Cancelled().ToMessage(),
-                CancellationToken.None));
-            if (rollbackError is not null)
+            var job = Sync(_store.GetAsync(jobId, CancellationToken.None));
+            if (job is null || !string.Equals(job.Spec.DocumentId, documentId, StringComparison.Ordinal))
             {
                 return false;
             }
 
-            _wantsPump = true;
-            return true;
-        }
-
-        // Preview or an interrupted job: nothing is being applied, so the runner
-        // settles the state immediately. A running job goes through Cancelling so
-        // an in-flight slice stops between batches and can roll back if asked.
-        if (job.State is JobState.PreviewRunning or JobState.PreviewReady
-            or JobState.Interrupted or JobState.AwaitingApproval)
-        {
-            Sync(_store.SetCancelRequestedAsync(jobId, true, CancellationToken.None));
-            var cancelled = Sync(_store.TransitionAsync(
-                jobId,
-                job.State,
-                JobState.Cancelled,
-                JobErrorCodes.CancelledByUser,
-                JobErrors.Cancelled().ToMessage(),
-                CancellationToken.None));
-
-            if (cancelled is not null)
+            if (JobStateMachine.IsTerminal(job.State))
             {
                 return false;
             }
 
-            Sync(_store.MarkFinishedAsync(
-                jobId,
-                JobState.Cancelled,
-                JobErrorCodes.CancelledByUser,
-                JobErrors.Cancelled().ToMessage(),
-                CancellationToken.None));
-            lock (_gate)
+            // An interrupted job may already have applied units. With
+            // rollbackOnError the cancellation must undo them, so it goes through
+            // Cancelling (the pump runs the undo slice) instead of settling at once.
+            if (job.State == JobState.Interrupted && job.Spec.Options.RollbackOnError)
             {
-                _previewWarnings.Remove(jobId);
+                Sync(_store.SetCancelRequestedAsync(jobId, true, CancellationToken.None));
+                var rollbackError = Sync(_store.TransitionAsync(
+                    jobId,
+                    JobState.Interrupted,
+                    JobState.Cancelling,
+                    JobErrorCodes.CancelledByUser,
+                    JobErrors.Cancelled().ToMessage(),
+                    CancellationToken.None));
+                if (rollbackError is not null)
+                {
+                    return false;
+                }
+
+                // Единообразно с веткой Running запускаем откат через EnsurePump после выхода из блокировки.
+                _wantsPump = true;
+                _activeJobId = jobId;
+                shouldEnsurePump = true;
+                result = true;
             }
+            else if (job.State is JobState.PreviewRunning or JobState.PreviewReady
+                     or JobState.Interrupted or JobState.AwaitingApproval)
+            {
+                Sync(_store.SetCancelRequestedAsync(jobId, true, CancellationToken.None));
+                var cancelled = Sync(_store.TransitionAsync(
+                    jobId,
+                    job.State,
+                    JobState.Cancelled,
+                    JobErrorCodes.CancelledByUser,
+                    JobErrors.Cancelled().ToMessage(),
+                    CancellationToken.None));
 
-            Sync(_store.AppendEventAsync(jobId, JobEventTypes.Cancelled, null, CancellationToken.None));
-            return true;
+                if (cancelled is not null)
+                {
+                    return false;
+                }
+
+                Sync(_store.MarkFinishedAsync(
+                    jobId,
+                    JobState.Cancelled,
+                    JobErrorCodes.CancelledByUser,
+                    JobErrors.Cancelled().ToMessage(),
+                    CancellationToken.None));
+                lock (_gate)
+                {
+                    _previewWarnings.Remove(jobId);
+                    _finalVerifiedSeqs.Remove(jobId);
+                    _retryCursorSeqs.Remove(jobId);
+                }
+
+                Sync(_store.AppendEventAsync(jobId, JobEventTypes.Cancelled, null, CancellationToken.None));
+                return true;
+            }
+            else
+            {
+                if (job.State != JobState.Running)
+                {
+                    return false;
+                }
+
+                // The flag is the in-flight slice's stop signal; the state transition is
+                // what makes the cancel durable and lets the next slice settle it.
+                Sync(_store.SetCancelRequestedAsync(jobId, true, CancellationToken.None));
+
+                var error = Sync(_store.TransitionAsync(
+                    jobId,
+                    JobState.Running,
+                    JobState.Cancelling,
+                    null,
+                    null,
+                    CancellationToken.None));
+
+                if (error is not null)
+                {
+                    return false;
+                }
+
+                _wantsPump = true;
+                _activeJobId = jobId;
+                shouldEnsurePump = true;
+                result = true;
+            }
         }
 
-        if (job.State != JobState.Running)
-        {
-            return false;
-        }
+        if (shouldEnsurePump)
+            EnsurePump();
 
-        // The flag is the in-flight slice's stop signal; the state transition is
-        // what makes the cancel durable and lets the next slice settle it.
-        Sync(_store.SetCancelRequestedAsync(jobId, true, CancellationToken.None));
-
-        var error = Sync(_store.TransitionAsync(
-            jobId,
-            JobState.Running,
-            JobState.Cancelling,
-            null,
-            null,
-            CancellationToken.None));
-
-        if (error is not null)
-        {
-            return false;
-        }
-
-        _wantsPump = true;
-        _activeJobId = jobId;
-        EnsurePump();
-        return true;
+        return result;
     }
 
     /// <summary>
@@ -272,8 +320,6 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
     /// </summary>
     public JobSliceResult RunSlice(Document document, TimeSpan budget)
     {
-        using var _scope = SmartConLogger.BeginScope("AgentJob", ("Method", "RunSlice"));
-
         lock (_gate)
         {
             if (_sliceInFlight)
@@ -361,8 +407,6 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
     /// </summary>
     public JobSliceResult RunToCompletion(Document document, TimeSpan? maxDuration = null)
     {
-        using var _scope = SmartConLogger.BeginScope("AgentJob", ("Method", "RunToCompletion"));
-
         var limit = maxDuration ?? TimeSpan.FromMinutes(10);
         var trackedJobId = _activeJobId;
         var totalStarted = Stopwatch.GetTimestamp();
@@ -426,8 +470,6 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
     /// <summary>Reconciliation entry point for a document that was just opened or re-activated.</summary>
     public IReadOnlyList<Guid> Reconcile(Document document)
     {
-        using var _scope = SmartConLogger.BeginScope("AgentJob", ("Method", "Reconcile"));
-
         var documentId = AgentDocumentIdentity.GetDocumentId(document);
         var active = Sync(_store.GetActiveAsync(documentId, CancellationToken.None));
         if (active is null)

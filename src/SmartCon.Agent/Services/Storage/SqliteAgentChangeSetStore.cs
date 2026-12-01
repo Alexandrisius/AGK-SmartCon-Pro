@@ -23,8 +23,7 @@ public sealed class SqliteAgentChangeSetStore : IAgentChangeSetStore
         var id = header.Id == Guid.Empty ? Guid.NewGuid() : header.Id;
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 INSERT INTO change_sets(id, session_id, tool_call_id, operation, document_id, document_path,
@@ -55,9 +54,8 @@ VALUES(@id, @sessionId, @toolCallId, @operation, @documentId, @documentPath,
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
-            using var transaction = connection.BeginTransaction();
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(deferred: false);
 
             foreach (var item in items)
             {
@@ -91,8 +89,7 @@ VALUES(@id, @changeSetId, @uniqueId, @elementId, @parameterName,
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = "UPDATE change_sets SET applied_at = @appliedAt WHERE id = @id;";
             command.Parameters.AddWithValue("@appliedAt", Format(appliedAt));
@@ -107,7 +104,8 @@ VALUES(@id, @changeSetId, @uniqueId, @elementId, @parameterName,
         string documentId,
         int limit,
         int offset,
-        CancellationToken ct)
+        CancellationToken ct,
+        bool appliedOnly = false)
     {
         ct.ThrowIfCancellationRequested();
         var safeLimit = Math.Max(1, Math.Min(limit, 100));
@@ -116,15 +114,17 @@ VALUES(@id, @changeSetId, @uniqueId, @elementId, @parameterName,
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
+            // Сортируем с rowid DESC для детерминированного порядка при совпадении timestamp;
+            // флаг appliedOnly позволяет сразу отфильтровать уже откатанные сэты на уровне SQL.
+            var appliedFilter = appliedOnly ? " AND applied_at IS NOT NULL" : string.Empty;
             command.CommandText = @"
 SELECT id, session_id, tool_call_id, operation, document_id, document_path, revit_version,
        author, description, created_at, applied_at
 FROM change_sets
-WHERE document_id = @documentId
-ORDER BY created_at DESC
+WHERE document_id = @documentId" + appliedFilter + @"
+ORDER BY created_at DESC, rowid DESC
 LIMIT @limit OFFSET @offset;";
             command.Parameters.AddWithValue("@documentId", documentId);
             command.Parameters.AddWithValue("@limit", safeLimit);
@@ -142,8 +142,7 @@ LIMIT @limit OFFSET @offset;";
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
 
             ChangeSetHeader? header = null;
             using (var command = connection.CreateCommand())
@@ -188,8 +187,7 @@ FROM change_items WHERE change_set_id = @id ORDER BY rowid;";
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id FROM change_sets
@@ -210,9 +208,8 @@ LIMIT 1;";
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
-            using var transaction = connection.BeginTransaction();
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var command = connection.CreateCommand())
             {
@@ -246,9 +243,8 @@ LIMIT 1;";
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
-            using var transaction = connection.BeginTransaction();
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var command = connection.CreateCommand())
             {

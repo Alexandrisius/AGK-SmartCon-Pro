@@ -29,9 +29,8 @@ public sealed class SqliteAgentFilterQuarantineStore : IAgentFilterQuarantineSto
         var now = DateTime.UtcNow;
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
-            using var transaction = connection.BeginTransaction();
+            using var connection = _database.OpenConnection();
+            using var transaction = connection.BeginTransaction(deferred: false);
 
             using (var prune = connection.CreateCommand())
             {
@@ -83,8 +82,7 @@ VALUES(@id, @documentId, @name, @uniqueId, @elementId,
 
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText = @"
 SELECT id, document_id, name, unique_id, element_id, rules_json, categories_json,
@@ -107,10 +105,13 @@ WHERE id = @id;";
                 CategoriesJson = reader.GetString(6),
                 AppliedViewsJson = reader.GetString(7),
                 Reason = reader.IsDBNull(8) ? null : reader.GetString(8),
-                CreatedAtUtc = DateTime.Parse(
-                    reader.GetString(9),
-                    CultureInfo.InvariantCulture,
-                    DateTimeStyles.RoundtripKind)
+                CreatedAtUtc = DateTime.TryParse(
+                        reader.GetString(9),
+                        CultureInfo.InvariantCulture,
+                        DateTimeStyles.RoundtripKind,
+                        out var createdAt)
+                    ? createdAt
+                    : DateTime.UtcNow
             });
         }
     }
@@ -120,8 +121,7 @@ WHERE id = @id;";
         ct.ThrowIfCancellationRequested();
         lock (_database.WriteLock)
         {
-            using var connection = _database.CreateConnection();
-            connection.Open();
+            using var connection = _database.OpenConnection();
             using var command = connection.CreateCommand();
             command.CommandText =
                 "DELETE FROM filter_snapshots WHERE created_at < @cutoff;";

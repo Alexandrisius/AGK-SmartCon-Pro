@@ -1,5 +1,6 @@
 using System.Text.Json;
 using Autodesk.Revit.DB;
+using SmartCon.Core.Logging;
 using SmartCon.Core.Models.Agent;
 using SmartCon.Core.Services.Agent;
 using SmartCon.Core.Services.Interfaces;
@@ -9,12 +10,9 @@ using SmartCon.Core.Threading;
 namespace SmartCon.Revit.Agent.Tools.Write;
 
 /// <summary>
-/// Reverts every applied change set of the active document from the newest one
-/// down to (and including) the requested set, in reverse order (G.10). Each set
-/// is reverted with the exact undo_last mechanics — its own transaction, its own
-/// rolled-back marking — so partial/conflict semantics stay identical. The chain
-/// stops at the first set that cannot be reverted; the sets below it stay
-/// applied and undo_last can finish them later.
+/// Откатывает все применённые сэты изменений активного документа от новейшего
+/// до указанного (включительно) в обратном порядке (G.10). Каждый сэт откатывается
+/// механикой <c>undo_last</c> — в собственной транзакции; цепочка останавливается на первом конфликте.
 /// </summary>
 public sealed class UndoUntilTool : IAgentTool
 {
@@ -22,17 +20,20 @@ public sealed class UndoUntilTool : IAgentTool
     private readonly ITransactionService _transactions;
     private readonly IAgentChangeSetStore _changeSets;
     private readonly UndoLastTool _undoLast;
+    private readonly IJobStore? _jobs;
 
     public UndoUntilTool(
         IRevitContext revitContext,
         ITransactionService transactions,
         IAgentChangeSetStore changeSets,
-        UndoLastTool undoLast)
+        UndoLastTool undoLast,
+        IJobStore? jobs = null)
     {
         _revitContext = revitContext ?? throw new ArgumentNullException(nameof(revitContext));
         _transactions = transactions ?? throw new ArgumentNullException(nameof(transactions));
         _changeSets = changeSets ?? throw new ArgumentNullException(nameof(changeSets));
         _undoLast = undoLast ?? throw new ArgumentNullException(nameof(undoLast));
+        _jobs = jobs;
     }
 
     public AgentToolDefinition Definition { get; } = new()
@@ -163,10 +164,52 @@ public sealed class UndoUntilTool : IAgentTool
         if (chainError is not null)
             return ToolResult.Fail(chainError, chainMessage!);
 
+        // Проверяем до выхода на поток Revit, не была ли новейшая операция выполнена через start_job.
+        if (_jobs is not null && chain.Count > 0)
+        {
+            var newerJob = await UndoLastTool
+                .TryGetAppliedJobRedirectAsync(_jobs, documentId, ct, after: chain[0].AppliedAt)
+                .ConfigureAwait(false);
+            if (newerJob is not null)
+                return ToolResult.Fail("job_needs_rollback_job", newerJob);
+        }
+
+        // Предзагружаем детали всех сэтов цепочки асинхронно до RaiseAsync,
+        // чтобы на потоке Revit не вызывать AsyncBridge.RunSync.
+        var detailsById = new Dictionary<Guid, ChangeSetDetails>(chain.Count);
+        foreach (var header in chain)
+        {
+            var details = await _changeSets.GetAsync(header.Id, ct).ConfigureAwait(false);
+            if (details is not null)
+                detailsById[header.Id] = details;
+        }
+
         var force = AgentJson.GetBool(args, "force", false);
         var report = await revit
-            .RaiseAsync(_ => RunChain(documentId, chain, dryRun, force, ct), ct)
+            .RaiseAsync(_ => RunChain(documentId, chain, detailsById, dryRun, force, ct), ct)
             .ConfigureAwait(false);
+
+        if (!dryRun && report.RolledBackChangeSetIds.Count > 0)
+        {
+            // Помечаем откатанными только после завершения работы на потоке Revit.
+            var rolledBackAt = DateTime.UtcNow;
+            foreach (var rolledBackId in report.RolledBackChangeSetIds)
+            {
+                try
+                {
+                    await _changeSets
+                        .MarkRolledBackAsync(rolledBackId, rolledBackAt, CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    SmartConLogger.Warn(
+                        "Agent change set " + rolledBackId.ToString("N") +
+                        " was reverted in undo_until but not marked as rolled back: " + ex.Message +
+                        " [Action: the model is reverted; if a stale entry remains, call discard_change_set]");
+                }
+            }
+        }
 
         if (report.FatalErrorCode is not null)
             return ToolResult.Fail(report.FatalErrorCode, report.FatalMessage ?? string.Empty);
@@ -217,6 +260,7 @@ public sealed class UndoUntilTool : IAgentTool
     private ChainReport RunChain(
         string documentId,
         IReadOnlyList<ChangeSetHeader> chain,
+        IReadOnlyDictionary<Guid, ChangeSetDetails> detailsById,
         bool dryRun,
         bool force,
         CancellationToken ct)
@@ -228,6 +272,13 @@ public sealed class UndoUntilTool : IAgentTool
         {
             report.FatalErrorCode = "no_active_document";
             report.FatalMessage = "No Revit project document is open.";
+            return report;
+        }
+
+        if (document.IsReadOnly)
+        {
+            report.FatalErrorCode = "document_read_only";
+            report.FatalMessage = "The active document is read-only and cannot be modified.";
             return report;
         }
 
@@ -245,17 +296,15 @@ public sealed class UndoUntilTool : IAgentTool
 
         var blocked = false;
 
-        // A dry run must not borrow: probe the ownership of every chain target and
-        // let undo_last skip blocked items, so the preview matches the apply.
+        // Для workshared-документа: на dryRun только проверяем владение (без заимствования),
+        // а на apply выполняем централизованный захват целей всей цепочки перед стартом.
         var worksharing = AgentWorksharingScope.Create(document);
         if (worksharing.NeedsCentral)
         {
             var targets = new HashSet<ElementId>();
             foreach (var header in chain)
             {
-                var details = AsyncBridge.RunSync(
-                    () => _changeSets.GetAsync(header.Id, CancellationToken.None));
-                if (details is null)
+                if (!detailsById.TryGetValue(header.Id, out var details))
                     continue;
 
                 foreach (var item in details.Items)
@@ -266,121 +315,157 @@ public sealed class UndoUntilTool : IAgentTool
                 }
             }
 
-            worksharing.Probe(targets, ct);
+            if (dryRun)
+                worksharing.Probe(targets, ct);
+            else
+                worksharing.Checkout(targets, ct);
+
+            if (worksharing.FailureCode is not null)
+            {
+                report.FatalErrorCode = worksharing.FailureCode;
+                report.FatalMessage = worksharing.FailureMessage ?? "The central model is unavailable.";
+                return report;
+            }
         }
 
-        if (dryRun)
+        try
         {
-            // One rolling-back transaction for the WHOLE chain: each older set
-            // must see the state the newer reverts would produce. Per-set dry
-            // runs would compare against the current model and report false
-            // undo_conflict for every set below the newest.
-            Exception? failure = null;
-            _transactions.RunAndRollback("undo_until (dry run)", doc =>
+            if (dryRun)
             {
-                try
+                // Одна откатываемая транзакция для всей цепочки, чтобы каждый более старый сэт
+                // видел состояние модели после предыдущих откатов в цепочке.
+                Exception? failure = null;
+                var ran = _transactions.RunAndRollback("undo_until (dry run)", doc =>
                 {
-                    foreach (var header in chain)
+                    try
                     {
-                        ct.ThrowIfCancellationRequested();
-
-                        if (blocked)
+                        foreach (var header in chain)
                         {
-                            report.NotProcessed.Add(new SetSummary
+                            ct.ThrowIfCancellationRequested();
+
+                            if (blocked)
                             {
-                                ChangeSetId = header.Id.ToString("D"),
-                                Operation = header.Operation
-                            });
-                            continue;
+                                report.NotProcessed.Add(new SetSummary
+                                {
+                                    ChangeSetId = header.Id.ToString("D"),
+                                    Operation = header.Operation
+                                });
+                                continue;
+                            }
+
+                            var outcome = new WriteOutcome();
+                            if (!detailsById.TryGetValue(header.Id, out var details))
+                            {
+                                outcome.Success = false;
+                                outcome.ErrorCode = "change_set_not_found";
+                                outcome.Message = "Change set " + header.Id.ToString("D") + " was not found.";
+                            }
+                            else
+                            {
+                                _undoLast.ApplyChainSetForDryRun(doc, details, outcome, force, ct, worksharing);
+                            }
+
+                            var entry = SummarizeOutcome(header, outcome);
+                            report.Processed.Add(entry);
+                            report.Affected += outcome.AffectedCount;
+
+                            if (outcome.Success || outcome.ErrorCode == "nothing_to_undo")
+                            {
+                                if (outcome.Success)
+                                    report.RevertedCount++;
+                                continue;
+                            }
+
+                            blocked = true;
+                            report.BlockedErrorCode = outcome.ErrorCode ?? "undo_failed";
+                            report.BlockedChangeSetId = header.Id.ToString("D");
+                            report.BlockedOperation = header.Operation;
+                            report.BlockedReason = outcome.Message ?? string.Empty;
                         }
-
-                        var outcome = new WriteOutcome();
-                        var args = AgentJson.Serialize(new
-                        {
-                            changeSetId = header.Id.ToString("D"),
-                            force,
-                            dryRun = true
-                        });
-
-                        _undoLast.ApplyForTests(doc, args, outcome, dryRun: true, ct, worksharing);
-                        var entry = SummarizeOutcome(header, outcome);
-                        report.Processed.Add(entry);
-                        report.Affected += outcome.AffectedCount;
-
-                        if (outcome.Success || outcome.ErrorCode == "nothing_to_undo")
-                        {
-                            if (outcome.Success)
-                                report.RevertedCount++;
-                            continue;
-                        }
-
-                        blocked = true;
-                        report.BlockedErrorCode = outcome.ErrorCode ?? "undo_failed";
-                        report.BlockedChangeSetId = header.Id.ToString("D");
-                        report.BlockedOperation = header.Operation;
-                        report.BlockedReason = outcome.Message ?? string.Empty;
                     }
-                }
-                catch (OperationCanceledException) when (ct.IsCancellationRequested)
-                {
-                    throw;
-                }
-                catch (Exception ex)
-                {
-                    failure = ex;
-                }
-            });
+                    catch (OperationCanceledException) when (ct.IsCancellationRequested)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        failure = ex;
+                    }
+                });
 
-            if (failure is not null)
+                if (failure is not null)
+                {
+                    report.FatalErrorCode = "tool_failed";
+                    report.FatalMessage = failure.GetType().Name + ": " + failure.Message;
+                }
+                else if (!ran)
+                {
+                    report.FatalErrorCode = "document_not_modifiable";
+                    report.FatalMessage =
+                        "The active document cannot be modified right now: it is read-only, a modal " +
+                        "dialog, an edit mode or another transaction is open.";
+                }
+
+                return report;
+            }
+
+            foreach (var header in chain)
             {
-                report.FatalErrorCode = "tool_failed";
-                report.FatalMessage = failure.GetType().Name + ": " + failure.Message;
+                ct.ThrowIfCancellationRequested();
+
+                if (blocked)
+                {
+                    report.NotProcessed.Add(new SetSummary
+                    {
+                        ChangeSetId = header.Id.ToString("D"),
+                        Operation = header.Operation
+                    });
+                    continue;
+                }
+
+                if (!detailsById.TryGetValue(header.Id, out var details))
+                {
+                    var missing = ToolResult.Fail(
+                        "change_set_not_found",
+                        "Change set " + header.Id.ToString("D") + " was not found.");
+                    report.Processed.Add(Summarize(header, missing));
+                    blocked = true;
+                    report.BlockedErrorCode = missing.ErrorCode ?? "change_set_not_found";
+                    report.BlockedChangeSetId = header.Id.ToString("D");
+                    report.BlockedOperation = header.Operation;
+                    report.BlockedReason = missing.Message ?? string.Empty;
+                    continue;
+                }
+
+                var (outcome, result) = _undoLast.ExecuteChainSetOnRevitThread(
+                    document, documentId, details, force, worksharing, ct);
+                if (outcome.RollBackChangeSetId.HasValue)
+                    report.RolledBackChangeSetIds.Add(outcome.RollBackChangeSetId.Value);
+
+                var entry = Summarize(header, result);
+                report.Processed.Add(entry);
+                report.Affected += result.AffectedCount;
+
+                if (result.Success || result.ErrorCode == "nothing_to_undo")
+                {
+                    if (result.Success)
+                        report.RevertedCount++;
+                    continue;
+                }
+
+                blocked = true;
+                report.BlockedErrorCode = result.ErrorCode ?? "undo_failed";
+                report.BlockedChangeSetId = header.Id.ToString("D");
+                report.BlockedOperation = header.Operation;
+                report.BlockedReason = result.Message ?? string.Empty;
             }
 
             return report;
         }
-
-        foreach (var header in chain)
+        finally
         {
-            ct.ThrowIfCancellationRequested();
-
-            if (blocked)
-            {
-                report.NotProcessed.Add(new SetSummary
-                {
-                    ChangeSetId = header.Id.ToString("D"),
-                    Operation = header.Operation
-                });
-                continue;
-            }
-
-            var args = AgentJson.Serialize(new
-            {
-                changeSetId = header.Id.ToString("D"),
-                force,
-                dryRun = false
-            });
-
-            var result = _undoLast.ExecuteForTests(args, approved: true, ct);
-            var entry = Summarize(header, result);
-            report.Processed.Add(entry);
-            report.Affected += result.AffectedCount;
-
-            if (result.Success || result.ErrorCode == "nothing_to_undo")
-            {
-                if (result.Success)
-                    report.RevertedCount++;
-                continue;
-            }
-
-            blocked = true;
-            report.BlockedErrorCode = result.ErrorCode ?? "undo_failed";
-            report.BlockedChangeSetId = header.Id.ToString("D");
-            report.BlockedOperation = header.Operation;
-            report.BlockedReason = result.Message ?? string.Empty;
+            _undoLast.UseWorksharingScope(AgentWorksharingScope.None);
         }
-
-        return report;
     }
 
     private static SetSummary SummarizeOutcome(ChangeSetHeader header, WriteOutcome outcome)
@@ -448,6 +533,8 @@ public sealed class UndoUntilTool : IAgentTool
         public List<SetSummary> Processed { get; } = new();
 
         public List<SetSummary> NotProcessed { get; } = new();
+
+        public List<Guid> RolledBackChangeSetIds { get; } = new();
 
         public int RevertedCount { get; set; }
 

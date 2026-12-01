@@ -292,6 +292,182 @@ public sealed partial class AgentOrchestratorTests
         Assert.Empty(session.PendingToolNames);
     }
 
+    [Fact]
+    public async Task RunTurn_PersistsAndRestoresToolStateAcrossOrchestratorRestart()
+    {
+        // Проверяем сквозное сохранение FrozenToolNames и SentPackSkills в agent.db
+        // и их восстановление на следующем ходу в новом экземпляре AgentSessionContext.
+        var tempDir = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(),
+            "smartcon-agent-toolstate-tests",
+            Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(tempDir);
+        try
+        {
+            var dbPath = System.IO.Path.Combine(tempDir, "agent.db");
+            var database = new SmartCon.Agent.Services.Storage.AgentDatabase(dbPath);
+            database.Initialize();
+            var store = new SmartCon.Agent.Services.Storage.SqliteAgentConversationStore(database);
+            var conversationId = await store.CreateConversationAsync(
+                new AgentConversationHeader
+                {
+                    DocumentId = "doc",
+                    Title = "Restart test",
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                },
+                CancellationToken.None);
+
+            // Первый прогон: load_tool_pack загружает набор view_settings и фиксирует skill как отправленный.
+            var session1 = new AgentSessionContext();
+            var loadTool1 = new LoadToolPackTool(session1);
+            var tools1 = CoreTools();
+            tools1.Add(new CountingTool(name: "set_view_crop"));
+            tools1.Add(new CountingTool(name: "set_view_range"));
+            tools1.Add(loadTool1);
+            var registry1 = new AgentToolRegistry(tools1, null, loadTool1);
+            var executor1 = CreateExecutor(registry1, session1);
+            var llm1 = new FakeAgentLlmClient();
+            llm1.EnqueueAssistant(
+                null,
+                new[]
+                {
+                    new AgentToolCall
+                    {
+                        Id = "call_pack",
+                        Name = "load_tool_pack",
+                        ArgumentsJson = "{\"pack\":\"view_settings\"}"
+                    }
+                });
+            llm1.EnqueueAssistant("готово");
+            var orchestrator1 = CreateOrchestrator(
+                llm1, executor1, registry1, store, session1, settings: V2Settings());
+
+            await orchestrator1.RunTurnAsync(
+                conversationId,
+                "загрузи инструменты",
+                Array.Empty<AgentAttachment>(),
+                null,
+                CancellationToken.None);
+
+            Assert.Contains("set_view_crop", session1.FrozenToolNames);
+            Assert.Contains("view_settings", session1.SentPackSkills);
+
+            // Второй прогон: свежий контекст и оркестратор (имитация перезапуска Revit).
+            var readerStore = new SmartCon.Agent.Services.Storage.SqliteAgentConversationStore(database);
+            var session2 = new AgentSessionContext();
+            var loadTool2 = new LoadToolPackTool(session2);
+            var tools2 = CoreTools();
+            tools2.Add(new CountingTool(name: "set_view_crop"));
+            tools2.Add(new CountingTool(name: "set_view_range"));
+            tools2.Add(loadTool2);
+            var registry2 = new AgentToolRegistry(tools2, null, loadTool2);
+            var executor2 = CreateExecutor(registry2, session2);
+            var llm2 = new FakeAgentLlmClient();
+            llm2.EnqueueAssistant("ответ после рестарта");
+            var orchestrator2 = CreateOrchestrator(
+                llm2, executor2, registry2, readerStore, session2, settings: V2Settings());
+
+            await orchestrator2.RunTurnAsync(
+                conversationId,
+                "продолжаем",
+                Array.Empty<AgentAttachment>(),
+                null,
+                CancellationToken.None);
+
+            Assert.Contains(llm2.Requests[0].Tools, tool => tool.Name == "set_view_crop");
+            Assert.Contains("set_view_crop", session2.FrozenToolNames);
+            Assert.Contains("view_settings", session2.SentPackSkills);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try
+            {
+                System.IO.Directory.Delete(tempDir, recursive: true);
+            }
+            catch (System.IO.IOException)
+            {
+            }
+        }
+    }
+
+    [Fact]
+    public async Task RunTurn_InterruptedAfterLoadToolPack_StillPersistsPendingPackToolsWithSentSkill()
+    {
+        // Проверяем, что при прерывании хода после load_tool_pack до начала следующего раунда
+        // инструменты из PendingToolNames сохраняются в БД вместе с SentPackSkills без рассинхрона.
+        var tempDir = System.IO.Path.Combine(
+            System.IO.Path.GetTempPath(),
+            "smartcon-agent-pendingstate-tests",
+            Guid.NewGuid().ToString("N"));
+        System.IO.Directory.CreateDirectory(tempDir);
+        try
+        {
+            var dbPath = System.IO.Path.Combine(tempDir, "agent.db");
+            var database = new SmartCon.Agent.Services.Storage.AgentDatabase(dbPath);
+            database.Initialize();
+            var store = new SmartCon.Agent.Services.Storage.SqliteAgentConversationStore(database);
+            var conversationId = await store.CreateConversationAsync(
+                new AgentConversationHeader
+                {
+                    DocumentId = "doc",
+                    Title = "Interrupt test",
+                    CreatedAt = DateTime.UtcNow,
+                    UpdatedAt = DateTime.UtcNow
+                },
+                CancellationToken.None);
+
+            var session1 = new AgentSessionContext();
+            var loadTool1 = new LoadToolPackTool(session1);
+            var tools1 = CoreTools();
+            tools1.Add(new CountingTool(name: "set_view_crop"));
+            tools1.Add(loadTool1);
+            var registry1 = new AgentToolRegistry(tools1, null, loadTool1);
+            var executor1 = CreateExecutor(registry1, session1);
+            var llm1 = new FakeAgentLlmClient();
+            // После load_tool_pack второй LLM-вызов отсутствует — FakeAgentLlmClient бросит исключение
+            // на границе следующего раунда до ApplyPendingToolSet.
+            llm1.EnqueueAssistant(
+                null,
+                new[]
+                {
+                    new AgentToolCall
+                    {
+                        Id = "call_pack",
+                        Name = "load_tool_pack",
+                        ArgumentsJson = "{\"pack\":\"view_settings\"}"
+                    }
+                });
+            var orchestrator1 = CreateOrchestrator(
+                llm1, executor1, registry1, store, session1, settings: V2Settings());
+
+            await Assert.ThrowsAsync<InvalidOperationException>(() =>
+                orchestrator1.RunTurnAsync(
+                    conversationId,
+                    "загрузи инструменты",
+                    Array.Empty<AgentAttachment>(),
+                    null,
+                    CancellationToken.None));
+
+            var restored = await store.GetToolStateAsync(conversationId, CancellationToken.None);
+            Assert.NotNull(restored);
+            Assert.Contains("view_settings", restored!.SentPackSkills);
+            Assert.Contains("set_view_crop", restored.FrozenToolNames);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try
+            {
+                System.IO.Directory.Delete(tempDir, recursive: true);
+            }
+            catch (System.IO.IOException)
+            {
+            }
+        }
+    }
+
     private static AgentToolExecutor CreateExecutor(
         IToolRegistry registry,
         AgentSessionContext session) =>

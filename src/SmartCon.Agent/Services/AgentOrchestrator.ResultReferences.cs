@@ -22,7 +22,8 @@ public sealed partial class AgentOrchestrator
 
     internal static bool MayContainResultReference(string? argumentsJson) =>
         !string.IsNullOrEmpty(argumentsJson)
-        && argumentsJson!.IndexOf("\"" + ResultReferenceKey + "\":", StringComparison.Ordinal) >= 0;
+        // Ищем ключ без жёсткого ':', чтобы отлавливать пробелы вроде {"$result" : ...}.
+        && argumentsJson!.IndexOf("\"" + ResultReferenceKey + "\"", StringComparison.Ordinal) >= 0;
 
     private async Task<(JsonElement Arguments, ToolResult? Failure)> ResolveResultReferencesAsync(
         JsonElement args,
@@ -30,6 +31,7 @@ public sealed partial class AgentOrchestrator
     {
         var failures = new List<(string Code, string Message)>();
         var root = JsonNode.Parse(args.GetRawText());
+        var isRootReference = root is JsonObject rootObj && TryReadReference(rootObj, out _, out _);
         var replaced = await VisitAsync(root, failures, ct).ConfigureAwait(false);
         if (failures.Count > 0)
         {
@@ -41,7 +43,12 @@ public sealed partial class AgentOrchestrator
                 "stored there, or pass the value directly]"));
         }
 
-        var resolved = (replaced ?? root)!.Deserialize<JsonElement>();
+        // Если корневой узел сам являлся ссылкой и разрешился в JSON null, возвращаем null,
+        // а не исходный объект со ссылкой $result.
+        var target = isRootReference ? replaced : (replaced ?? root);
+        var resolved = target is null
+            ? JsonSerializer.Deserialize<JsonElement>("null")
+            : target.Deserialize<JsonElement>();
         return (resolved, null);
     }
 

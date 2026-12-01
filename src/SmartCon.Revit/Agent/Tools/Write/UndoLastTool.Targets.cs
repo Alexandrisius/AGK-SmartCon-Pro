@@ -31,6 +31,17 @@ public sealed partial class UndoLastTool
 
     private ChangeSetDetails? TryLoadDetails(Document document, JsonElement args)
     {
+        // При вызове из цепочки undo_until детали сэта уже предзагружены до потока Revit.
+        if (_chainDetails is not null)
+        {
+            return string.Equals(
+                    _chainDetails.Header.DocumentId,
+                    AgentDocumentIdentity.GetDocumentId(document),
+                    StringComparison.Ordinal)
+                ? _chainDetails
+                : null;
+        }
+
         try
         {
             var requestedId = AgentJson.GetString(args, "changeSetId");

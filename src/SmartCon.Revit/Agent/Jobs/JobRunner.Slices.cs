@@ -219,7 +219,8 @@ public sealed partial class JobRunner
                 break;
             }
 
-            var result = ApplyBatch(job, document, action, context, items);
+            // Передаём свежий снимок current, чтобы ApplyBatch видел актуальный LastSavedAt.
+            var result = ApplyBatch(current, document, action, context, items);
             processed += items.Count;
             changedAny |= result.Changed;
             savedAny |= result.Saved;
@@ -299,103 +300,7 @@ public sealed partial class JobRunner
             }
         }
 
-        return FinalizeJob(job, document, action, processed);
-    }
-
-    private JobSliceResult RunCancelSlice(JobRecord job, Document document, TimeSpan budget, long started)
-    {
-        if (!job.Spec.Options.RollbackOnError)
-        {
-            var done = Sync(_store.TransitionAsync(
-                job.JobId,
-                JobState.Cancelling,
-                JobState.Cancelled,
-                JobErrorCodes.CancelledByUser,
-                JobErrors.Cancelled().ToMessage(),
-                CancellationToken.None));
-
-            if (done is not null)
-            {
-                TryFail(job, done.Code, done.Message);
-                return new JobSliceResult { JobId = job.JobId, Error = done, State = JobState.Failed };
-            }
-
-            Sync(_store.MarkFinishedAsync(
-                job.JobId,
-                JobState.Cancelled,
-                JobErrorCodes.CancelledByUser,
-                JobErrors.Cancelled().ToMessage(),
-                CancellationToken.None));
-            Sync(_store.AppendEventAsync(job.JobId, JobEventTypes.Cancelled, null, CancellationToken.None));
-            Sync(_store.UpdateTotalsAsync(
-                job.JobId,
-                JobJson.Serialize(JobTotals.FromItems(
-                    Sync(_store.LoadAllItemsAsync(job.JobId, CancellationToken.None)))),
-                CancellationToken.None));
-
-            _wantsPump = false;
-            return new JobSliceResult { JobId = job.JobId, State = JobState.Cancelled, HasMoreWork = false };
-        }
-
-        var outcome = RunUndoBatches(job, document, budget, started, singleBatchPerSlice: true);
-        if (outcome.HasMoreWork)
-        {
-            return new JobSliceResult
-            {
-                JobId = job.JobId,
-                State = JobState.Cancelling,
-                HasMoreWork = true,
-                ProcessedThisSlice = outcome.Processed
-            };
-        }
-
-        var target = outcome.UndoFailed > 0 || outcome.SaveError is not null
-            ? JobState.RollbackPartial
-            : JobState.RolledBack;
-        var rollbackProblem = outcome.UndoFailed > 0 || outcome.SaveError is not null;
-        var transition = Sync(_store.TransitionAsync(
-            job.JobId,
-            JobState.Cancelling,
-            target,
-            rollbackProblem ? JobErrorCodes.RollbackFailed : null,
-            outcome.UndoFailed > 0
-                ? JobErrors.RollbackFailed(outcome.UndoFailed + " units could not be restored").ToMessage()
-                : outcome.SaveError?.ToMessage(),
-            CancellationToken.None));
-
-        if (transition is not null)
-        {
-            TryFail(job, transition.Code, transition.Message);
-            return new JobSliceResult { JobId = job.JobId, Error = transition, State = JobState.Failed };
-        }
-
-        Sync(_store.MarkFinishedAsync(
-            job.JobId,
-            target,
-            rollbackProblem ? JobErrorCodes.RollbackFailed : null,
-            outcome.UndoFailed > 0
-                ? outcome.UndoFailed + " units could not be restored"
-                : outcome.SaveError?.Message,
-            CancellationToken.None));
-        Sync(_store.AppendEventAsync(
-            job.JobId,
-            JobEventTypes.RollbackCompleted,
-            "{\"restored\":" + outcome.Restored + ",\"failed\":" + outcome.UndoFailed + "}",
-            CancellationToken.None));
-        Sync(_store.UpdateTotalsAsync(
-            job.JobId,
-            JobJson.Serialize(JobTotals.FromItems(
-                Sync(_store.LoadAllItemsAsync(job.JobId, CancellationToken.None)))),
-            CancellationToken.None));
-
-        _wantsPump = false;
-        return new JobSliceResult
-        {
-            JobId = job.JobId,
-            State = target,
-            HasMoreWork = false,
-            ProcessedThisSlice = outcome.Processed
-        };
+        return FinalizeJob(job, document, action, processed, budget, started);
     }
 
     private void MarkApplyingAsFailed(JobRecord job, IReadOnlyList<BatchPlan> plans)
@@ -411,6 +316,10 @@ public sealed partial class JobRunner
         if (updates.Count > 0)
         {
             Sync(_store.UpdateItemsAsync(job.JobId, updates, CancellationToken.None));
+            Sync(_store.UpdateTotalsAsync(
+                job.JobId,
+                JobJson.Serialize(Sync(_store.GetTotalsAsync(job.JobId, CancellationToken.None))),
+                CancellationToken.None));
         }
     }
 

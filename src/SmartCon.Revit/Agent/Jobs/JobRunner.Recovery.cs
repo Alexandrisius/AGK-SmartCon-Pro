@@ -18,8 +18,6 @@ public sealed partial class JobRunner
     /// </summary>
     private ReconcileOutcome ReconcilePendingItems(JobRecord job, Document document)
     {
-        using var _scope = SmartConLogger.BeginScope("AgentJob", ("Method", "ReconcilePendingItems"));
-
         var action = _actions[job.Spec.Action];
         var context = CreateContext(document, job.Spec.DocumentId, job.JobId, job.Spec, dryRun: false);
         var items = Sync(_store.LoadAllItemsAsync(job.JobId, CancellationToken.None));
@@ -27,7 +25,7 @@ public sealed partial class JobRunner
         var candidates = items
             .Where(item => item.State == JobItemState.Applying ||
                            (item.State is JobItemState.Done or JobItemState.Mismatch &&
-                            item.Seq > job.LastSavedCursor))
+                            !item.IsSaved))
             .ToList();
 
         if (candidates.Count == 0)
@@ -97,6 +95,10 @@ public sealed partial class JobRunner
         }
 
         Sync(_store.UpdateItemsAsync(job.JobId, updates, CancellationToken.None));
+        Sync(_store.UpdateTotalsAsync(
+            job.JobId,
+            JobJson.Serialize(Sync(_store.GetTotalsAsync(job.JobId, CancellationToken.None))),
+            CancellationToken.None));
         Sync(_store.AppendEventAsync(
             job.JobId,
             JobEventTypes.Reconciled,
@@ -236,7 +238,7 @@ public sealed partial class JobRunner
         var outcome = RunUndoBatches(
             job,
             document,
-            TimeSpan.FromSeconds(45),
+            TimeSpan.FromSeconds(10),
             Stopwatch.GetTimestamp(),
             singleBatchPerSlice: false);
 
@@ -254,8 +256,7 @@ public sealed partial class JobRunner
             {
                 Sync(_store.UpdateTotalsAsync(
                     jobId,
-                    JobJson.Serialize(JobTotals.FromItems(
-                        Sync(_store.LoadAllItemsAsync(jobId, CancellationToken.None)))),
+                    JobJson.Serialize(Sync(_store.GetTotalsAsync(jobId, CancellationToken.None))),
                     CancellationToken.None));
             }
 
@@ -312,8 +313,7 @@ public sealed partial class JobRunner
             CancellationToken.None));
         Sync(_store.UpdateTotalsAsync(
             jobId,
-            JobJson.Serialize(JobTotals.FromItems(
-                Sync(_store.LoadAllItemsAsync(jobId, CancellationToken.None)))),
+            JobJson.Serialize(Sync(_store.GetTotalsAsync(jobId, CancellationToken.None))),
             CancellationToken.None));
 
         var failureDetail = outcome.UndoFailed > 0
@@ -332,257 +332,6 @@ public sealed partial class JobRunner
                 ? JobErrorCodes.RollbackFailed
                 : null,
             ErrorDetail = failureDetail
-        };
-    }
-
-    /// <summary>Resets failed units and resumes the job (B.2). Failed units only.</summary>
-    public JobRetryResult RetryFailed(Document document, Guid jobId)
-    {
-        var job = Sync(_store.GetAsync(jobId, CancellationToken.None));
-        if (job is null)
-        {
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                ErrorCode = JobErrorCodes.JobNotFound,
-                ErrorDetail = "The job was not found"
-            };
-        }
-
-        var items = Sync(_store.LoadAllItemsAsync(jobId, CancellationToken.None));
-        var documentId = AgentDocumentIdentity.GetDocumentId(document);
-        if (!string.Equals(job.Spec.DocumentId, documentId, StringComparison.Ordinal))
-        {
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                ErrorCode = JobErrorCodes.DocumentMismatch,
-                ErrorDetail = JobErrors.DocumentMismatch(job.Spec.DocumentId, documentId).ToMessage(),
-                State = job.State,
-                Totals = JobTotals.FromItems(items)
-            };
-        }
-
-        if (job.State is not (JobState.CompletedWithFailures or JobState.Failed))
-        {
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                ErrorCode = JobErrorCodes.InvalidState,
-                ErrorDetail = JobErrors.InvalidState(
-                    "retry requires a job in CompletedWithFailures or Failed, but it is '" + job.State + "'",
-                    "call get_job_status; only jobs with failed units can be retried").ToMessage(),
-                State = job.State,
-                Totals = JobTotals.FromItems(items)
-            };
-        }
-
-        if (!_actions.TryGetValue(job.Spec.Action, out var action))
-        {
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                ErrorCode = JobErrorCodes.ActionUnknown,
-                ErrorDetail = JobErrors.ActionUnknown(job.Spec.Action).ToMessage(),
-                State = job.State,
-                Totals = JobTotals.FromItems(items)
-            };
-        }
-
-        var failed = items.Where(item => item.State == JobItemState.Failed).ToList();
-
-        if (failed.Count == 0)
-        {
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                TotalFailed = 0,
-                State = job.State,
-                Totals = JobTotals.FromItems(items),
-                ErrorCode = JobErrorCodes.ItemFailed,
-                ErrorDetail = "There are no failed units to retry [Action: run get_job_report to inspect the result]"
-            };
-        }
-
-        var saveError = PreflightSaveable(document, job.Spec.Options);
-        if (saveError is not null)
-        {
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                TotalFailed = failed.Count,
-                Attempted = 0,
-                State = job.State,
-                Totals = JobTotals.FromItems(items),
-                ErrorCode = saveError.Code,
-                ErrorDetail = saveError.ToMessage()
-            };
-        }
-
-        var largeGuard = ValidateLargeJob(failed.Count, job.Spec.Options);
-        if (largeGuard is not null)
-        {
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                TotalFailed = failed.Count,
-                Attempted = 0,
-                State = job.State,
-                Totals = JobTotals.FromItems(items),
-                ErrorCode = largeGuard.Code,
-                ErrorDetail = largeGuard.ToMessage()
-            };
-        }
-
-        // A failed unit may have failed in the dry run (readonly parameter, missing
-        // element) or in apply (preview stale). Retrying means re-evaluating the
-        // frozen unit against the current model, never reusing a failed preview.
-        var context = CreateContext(document, job.Spec.DocumentId, jobId, job.Spec, dryRun: true);
-        var updates = new List<JobItemUpdate>(failed.Count);
-        var reset = 0;
-        var stillFailed = 0;
-
-        foreach (var item in failed)
-        {
-            JobUnitPreview preview;
-            try
-            {
-                preview = action.Preview(context, ToUnit(item)) ?? new JobUnitPreview
-                {
-                    ErrorCode = item.ErrorCode ?? JobErrorCodes.ItemFailed,
-                    ErrorDetail = item.ErrorDetail ?? "The action returned no preview"
-                };
-            }
-            catch (Exception ex)
-            {
-                preview = new JobUnitPreview
-                {
-                    ErrorCode = item.ErrorCode ?? JobErrorCodes.ItemFailed,
-                    ErrorDetail = (item.ErrorDetail ?? "Preview failed") +
-                                  " (" + ex.GetType().Name + ": " + ex.Message + ")"
-                };
-            }
-
-            var state = !preview.Success
-                ? JobItemState.Failed
-                : preview.Skipped
-                    ? JobItemState.Skipped
-                    : JobItemState.Previewed;
-            if (state == JobItemState.Previewed)
-            {
-                reset++;
-            }
-            else if (state == JobItemState.Failed)
-            {
-                stillFailed++;
-            }
-
-            updates.Add(new JobItemUpdate
-            {
-                Seq = item.Seq,
-                State = state,
-                PreviewJson = JobJson.Serialize(preview),
-                ExpectedJson = preview.ExpectedJson,
-                ActualJson = preview.ActualJson,
-                UndoJson = preview.UndoJson,
-                ErrorCode = preview.ErrorCode,
-                ErrorDetail = preview.ErrorDetail,
-                IncrementAttempts = true
-            });
-        }
-
-        Sync(_store.UpdateItemsAsync(jobId, updates, CancellationToken.None));
-        var refreshed = Sync(_store.LoadAllItemsAsync(jobId, CancellationToken.None));
-        var totals = JobTotals.FromItems(refreshed);
-        Sync(_store.UpdateTotalsAsync(jobId, JobJson.Serialize(totals), CancellationToken.None));
-        JobLog.Info("RetryFailed",
-            "Job " + jobId.ToString("D") + ": attempted=" + failed.Count +
-            ", reset=" + reset + ", stillFailed=" + stillFailed);
-
-        var firstFailure = refreshed.FirstOrDefault(item => item.State == JobItemState.Failed);
-        if (reset == 0 && stillFailed == 0)
-        {
-            // Every failed unit already holds its target value: nothing to apply.
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                Reset = 0,
-                TotalFailed = failed.Count,
-                StillFailed = 0,
-                Attempted = failed.Count,
-                State = job.State,
-                Totals = totals
-            };
-        }
-
-        if (reset == 0)
-        {
-            // Nothing can be applied: stay in the terminal state, but return the
-            // real cause instead of a generic "no usable preview data".
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                Reset = 0,
-                TotalFailed = failed.Count,
-                StillFailed = stillFailed,
-                Attempted = failed.Count,
-                State = job.State,
-                Totals = totals,
-                ErrorCode = firstFailure?.ErrorCode ?? JobErrorCodes.ItemFailed,
-                ErrorDetail = firstFailure?.ErrorDetail ??
-                              "All failed units failed the fresh preview again"
-            };
-        }
-
-        var transition = Sync(_store.TransitionAsync(
-            jobId,
-            job.State,
-            JobState.Running,
-            null,
-            null,
-            CancellationToken.None));
-
-        if (transition is not null)
-        {
-            return new JobRetryResult
-            {
-                JobId = jobId,
-                Reset = 0,
-                TotalFailed = failed.Count,
-                StillFailed = stillFailed,
-                Attempted = failed.Count,
-                State = job.State,
-                Totals = totals,
-                ErrorCode = transition.Code,
-                ErrorDetail = transition.ToMessage()
-            };
-        }
-
-        Sync(_store.SetCancelRequestedAsync(jobId, false, CancellationToken.None));
-        Sync(_store.AppendEventAsync(
-            jobId,
-            JobEventTypes.Resumed,
-            "{\"retryFailed\":" + failed.Count + ",\"requeued\":" + reset + "}",
-            CancellationToken.None));
-        Sync(_store.MarkStartedAsync(jobId, DateTime.UtcNow, CancellationToken.None));
-
-        _activeJobId = jobId;
-        _wantsPump = true;
-        RunSlice(document, TimeSpan.FromMilliseconds(job.Spec.Options.SliceBudgetMs));
-
-        var updated = Sync(_store.GetAsync(jobId, CancellationToken.None));
-        _wantsPump = updated is not null && JobStateMachine.NeedsPump(updated.State);
-        var finalItems = Sync(_store.LoadAllItemsAsync(jobId, CancellationToken.None));
-
-        return new JobRetryResult
-        {
-            JobId = jobId,
-            Reset = reset,
-            TotalFailed = failed.Count,
-            StillFailed = stillFailed,
-            Attempted = failed.Count,
-            State = updated?.State ?? JobState.Running,
-            Totals = JobTotals.FromItems(finalItems)
         };
     }
 

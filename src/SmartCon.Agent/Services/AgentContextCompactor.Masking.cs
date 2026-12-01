@@ -1,3 +1,4 @@
+using System.Text.Encodings.Web;
 using System.Text.Json;
 using SmartCon.Core.Models.Agent;
 
@@ -5,15 +6,20 @@ namespace SmartCon.Agent.Services;
 
 public sealed partial class AgentContextCompactor
 {
+    private static readonly JsonSerializerOptions DigestJsonOptions = new()
+    {
+        // Не экранируем кириллицу в \uXXXX — экономит ~3x токенов в русских дайджестах.
+        Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+    };
+
     /// <summary>
-    /// Tool results that are never masked: discovery/loading meta results, stored
-    /// result reads and plan read-back are small and still needed verbatim.
+    /// Инструменты, чьи результаты никогда не маскируются: чтение сохранённых результатов
+    /// и отчёт выполнения плана. <c>find_tools</c> и <c>load_tool_pack</c> маскируются
+    /// как обычные шаги; при потере скилла <c>CollectSkillPacksToResend</c> вернёт пак для повторной отправки.
     /// </summary>
     private static readonly HashSet<string> ProtectedTools =
         new(StringComparer.Ordinal)
         {
-            "find_tools",
-            "load_tool_pack",
             "read_tool_result",
             "execute_plan"
         };
@@ -191,7 +197,7 @@ public sealed partial class AgentContextCompactor
             truncated = true,
             resultHandle,
             hint = handleHint
-        });
+        }, DigestJsonOptions);
     }
 
     private static string? FindHandle(JsonElement root)

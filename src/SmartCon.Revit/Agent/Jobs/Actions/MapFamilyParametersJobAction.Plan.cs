@@ -251,7 +251,8 @@ public sealed partial class MapFamilyParametersJobAction
                         Kind = "formula",
                         Parameter = target.Definition.Name,
                         Scope = ParameterScope(target),
-                        Formula = target.Formula
+                        Formula = target.Formula,
+                        ExpectedFormula = string.Empty
                     });
                 }
 
@@ -288,7 +289,8 @@ public sealed partial class MapFamilyParametersJobAction
                         Scope = ParameterScope(target),
                         TypeName = type.Name,
                         Storage = AgentFamilySpecs.StorageTypeName(targetValue.StorageType),
-                        Value = targetValue.ToRaw()
+                        Value = targetValue.ToRaw(),
+                        ExpectedValue = sourceValue.ToRaw()
                     });
                 }
 
@@ -383,7 +385,8 @@ public sealed partial class MapFamilyParametersJobAction
                     Kind = "formula",
                     Parameter = target.Definition.Name,
                     Scope = ParameterScope(target),
-                    Formula = target.Formula
+                    Formula = target.Formula,
+                    ExpectedFormula = formula ?? string.Empty
                 });
             }
 
@@ -634,7 +637,8 @@ public sealed partial class MapFamilyParametersJobAction
                 Kind = "formula",
                 Parameter = targetName,
                 Scope = targetScope,
-                Formula = null
+                Formula = null,
+                ExpectedFormula = formula ?? string.Empty
             });
         }
 
@@ -785,11 +789,12 @@ public sealed partial class MapFamilyParametersJobAction
                 && AgentFormulaRepointer.ReferencesParameter(finalFormula, name))
             .Take(4)
             .ToList();
+        var bridgedProtectedSet = new HashSet<string>(protectedSources, StringComparer.OrdinalIgnoreCase);
         var bridgedProtected = bridged
-            .Where(name => protectedSources.Contains(name, StringComparer.OrdinalIgnoreCase))
+            .Where(bridgedProtectedSet.Contains)
             .ToList();
         var bridgedOther = bridged
-            .Where(name => !bridgedProtected.Contains(name, StringComparer.OrdinalIgnoreCase))
+            .Where(name => !bridgedProtectedSet.Contains(name))
             .ToList();
         if (bridgedProtected.Count > 0)
         {
