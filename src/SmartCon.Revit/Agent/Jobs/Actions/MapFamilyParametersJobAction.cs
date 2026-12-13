@@ -31,7 +31,7 @@ public sealed partial class MapFamilyParametersJobAction : RevitJobActionBase
         new()
         {
             Path = "select",
-            AllowedKeys = new[] { "familyIds", "familyUniqueIds", "familyNames", "nameContains", "categoryIds", "categoryNames", "categories", "limit", "placedOnly" }
+            AllowedKeys = new[] { "familyIds", "familyUniqueIds", "familyNames", "nameContains", "nameStartsWith", "categoryIds", "categoryNames", "categories", "limit", "placedOnly", "unplacedOnly" }
         },
         new()
         {
@@ -106,7 +106,9 @@ public sealed partial class MapFamilyParametersJobAction : RevitJobActionBase
             FamilyJobSelectors.MergeCategoryNameAliases(
                 select.CategoryNames, select.Categories),
             select.Limit,
-            select.PlacedOnly);
+            select.PlacedOnly,
+            select.NameStartsWith,
+            select.UnplacedOnly);
         if (!selection.Success)
         {
             return ExpansionFail(selection.ErrorCode!, selection.ErrorDetail!);

@@ -129,6 +129,138 @@ public sealed partial class MapFamilyParametersJobAction
     }
 
     /// <summary>
+    /// Добавляет целевой параметр внутрь откатываемой транзакции Preview БЕЗ модификации внешнего файла ФОП на диске.
+    /// Если определение уже есть в открытом ФОП — использует его; если ещё отсутствует — создаёт временный
+    /// обычный параметр семейства с тем же именем/типом/группой/областью видимости (откатится вместе с транзакцией).
+    /// </summary>
+    private static PlanApplyError? EnsureProbeTargetParameter(
+        RevitFamilyManager manager,
+        Document projectDoc,
+        MapPlanEntry entry)
+    {
+        var source = FindParameter(manager, entry.Source);
+        if (source is null)
+        {
+            return ItemFailed(
+                "The mapped source parameter '" + (entry.SourceName ?? entry.Source.Name) +
+                "' disappeared while previewing. [Action: run the preview again]");
+        }
+
+        ForgeTypeId spec;
+        ForgeTypeId? resolvedGroup = null;
+        try
+        {
+            spec = source.Definition.GetDataType();
+            if (!string.IsNullOrWhiteSpace(entry.TargetGroup))
+            {
+                AgentFamilySpecs.TryResolveGroup(entry.TargetGroup, out resolvedGroup, out _);
+            }
+
+            resolvedGroup ??= source.Definition.GetGroupTypeId();
+        }
+        catch (Exception ex)
+        {
+            return ItemFailed(
+                "The source parameter spec could not be read (" + ex.GetType().Name + ": " + ex.Message +
+                "). [Action: run the preview again]");
+        }
+
+        Guid? targetGuid = null;
+        if (!string.IsNullOrWhiteSpace(entry.Target.SharedParameterGuid)
+            && Guid.TryParse(entry.Target.SharedParameterGuid, out var parsedGuid))
+        {
+            targetGuid = parsedGuid;
+        }
+
+        // Read-only поиск существующего определения в ФОП (никогда не вызываем Groups.Create/Definitions.Create в Preview).
+        ExternalDefinition? existing = null;
+        try
+        {
+            var file = projectDoc.Application.OpenSharedParameterFile();
+            if (file is not null)
+            {
+                existing = FindExistingDefinitionReadOnly(file, entry.TargetName, spec, targetGuid, out var mismatchError);
+                if (mismatchError is not null)
+                    return ItemFailed(mismatchError);
+            }
+        }
+        catch (Exception)
+        {
+            // Файл ФОП недоступен в Preview — проверяем формулу на временном параметре семейства.
+            existing = null;
+        }
+
+        try
+        {
+            if (existing is not null)
+            {
+                manager.AddParameter(existing, resolvedGroup!, entry.TargetIsInstance);
+            }
+            else
+            {
+                manager.AddParameter(entry.TargetName, resolvedGroup!, spec, entry.TargetIsInstance);
+            }
+        }
+        catch (Exception ex)
+        {
+            return ItemFailed(
+                "Revit refused to create the preview probe target parameter '" + entry.TargetName + "': " + ex.Message +
+                ". [Action: check the mapping spec and run the preview again]");
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Выполняет строго read-only поиск определения общего параметра в открытом ФОП без создания новых записей на диске.
+    /// </summary>
+    private static ExternalDefinition? FindExistingDefinitionReadOnly(
+        DefinitionFile file,
+        string name,
+        ForgeTypeId spec,
+        Guid? guid,
+        out string? mismatchError)
+    {
+        mismatchError = null;
+        foreach (DefinitionGroup candidate in file.Groups)
+        {
+            foreach (Definition definition in candidate.Definitions)
+            {
+                if (definition is not ExternalDefinition external)
+                    continue;
+
+                var sameGuid = guid.HasValue && external.GUID == guid.Value;
+                var sameName = string.Equals(external.Name, name, StringComparison.OrdinalIgnoreCase);
+                if (!sameGuid && !sameName)
+                    continue;
+
+                if (!SameDataType(external.GetDataType(), spec))
+                {
+                    mismatchError =
+                        "The shared parameter definition '" + external.Name + "' (" +
+                        external.GUID.ToString("D") + ") has a different data type (" +
+                        external.GetDataType().TypeId + ") than the mapped source (" +
+                        spec.TypeId + "). [Action: pick a matching target definition or fix the source spec]";
+                    return null;
+                }
+
+                if (guid.HasValue && external.GUID != guid.Value)
+                {
+                    mismatchError =
+                        "The shared parameter definition '" + external.Name + "' already exists with GUID " +
+                        external.GUID.ToString("D") + ", not " + guid.Value.ToString("D") +
+                        ". [Action: use the existing GUID or pick a different target parameter name]";
+                    return null;
+                }
+
+                return external;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Idempotent definition resolution: an existing definition (matched by GUID or
     /// name) is reused after its data type is confirmed; a missing one is created in
     /// the SmartCon group. Creating it writes to the external file, which the job

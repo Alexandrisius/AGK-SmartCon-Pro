@@ -338,6 +338,44 @@ public sealed class SqliteAgentJobStoreTests
             .GetAwaiter().GetResult());
     }
 
+    /// <summary>GetTotalsAsync должен считать авто-разрешённые сбои Revit по маркеру в apply_warnings_json.</summary>
+    [Fact]
+    public void GetTotals_CountsAutoResolvedFailuresFromApplyWarnings()
+    {
+        using var fixture = new DatabaseFixture();
+        fixture.Database.Initialize();
+        var store = CreateStore(fixture);
+        var job = store.CreateAsync(Spec(), CancellationToken.None).GetAwaiter().GetResult();
+
+        store.AddUnitsAsync(
+            job.JobId,
+            new[]
+            {
+                Unit(1, "fam-1", "{}"),
+                Unit(2, "fam-2", "{}")
+            },
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        var warnings = "[\"" + JobTotals.AutoResolvedFailureMarker + " warning 1\",\"" +
+                       JobTotals.AutoResolvedFailureMarker + " warning 2\",\"regular warning\"]";
+        store.UpdateItemsAsync(
+            job.JobId,
+            new[]
+            {
+                new JobItemUpdate { Seq = 1, State = JobItemState.Done, ApplyWarningsJson = warnings },
+                new JobItemUpdate { Seq = 2, State = JobItemState.Done, ApplyWarningsJson = "[\"regular only\"]" }
+            },
+            CancellationToken.None).GetAwaiter().GetResult();
+
+        var totals = store.GetTotalsAsync(job.JobId, CancellationToken.None).GetAwaiter().GetResult();
+        var fromItems = JobTotals.FromItems(
+            store.LoadAllItemsAsync(job.JobId, CancellationToken.None).GetAwaiter().GetResult());
+
+        Assert.Equal(2, totals.Done);
+        Assert.Equal(2, totals.AutoResolvedFailures);
+        Assert.Equal(2, fromItems.AutoResolvedFailures);
+    }
+
     private static SqliteAgentJobStore CreateStore(DatabaseFixture fixture) =>
         new(fixture.Database);
 

@@ -33,12 +33,12 @@ public sealed class ListProjectParametersTool : AgentReadToolBase
             "add_project_shared_parameter to check whether a parameter is already bound, and " +
             "after it to verify the binding. An empty list means the project has no project " +
             "parameters (valid, not an error).",
-        InputSchemaJson = @"{""type"":""object"",""properties"":{" + DocumentIdPropertyJson + @"""parameterNameContains"":{""type"":""string"",""description"":""Parameter name filter (case-insensitive substring)""},""categoryContains"":{""type"":""string"",""description"":""Category name filter (case-insensitive substring, matches any bound category)""},""limit"":{""type"":""integer"",""default"":50,""maximum"":500},""offset"":{""type"":""integer"",""default"":0},""fields"":{""type"":""array"",""description"":""Allowed: name,isShared,guid,bindingType,categories,parameterGroup,visible,definitionId. Returned keys match the requested names."",""items"":{""type"":""string""}}},""additionalProperties"":false}"
+        InputSchemaJson = @"{""type"":""object"",""properties"":{" + DocumentIdPropertyJson + @"""parameterNameContains"":{""type"":""string"",""description"":""Parameter name filter (case-insensitive substring)""},""categoryContains"":{""type"":""string"",""description"":""Category name filter (case-insensitive substring, matches any bound category)""},""compact"":{""type"":""boolean"",""default"":false,""description"":""Omit the categories array and return categoriesCount instead so all project bindings fit in one call""},""includeCategories"":{""type"":""boolean"",""default"":true,""description"":""When false, omit the categories array and return categoriesCount instead""},""limit"":{""type"":""integer"",""default"":50,""maximum"":500},""offset"":{""type"":""integer"",""default"":0},""fields"":{""type"":""array"",""description"":""Allowed: name,isShared,guid,bindingType,categories,categoriesCount,parameterGroup,visible,definitionId. Returned keys match the requested names."",""items"":{""type"":""string""}}},""additionalProperties"":false}"
     };
 
     private static readonly string[] AllowedFields =
     {
-        "name", "isShared", "guid", "bindingType", "categories", "parameterGroup", "visible",
+        "name", "isShared", "guid", "bindingType", "categories", "categoriesCount", "parameterGroup", "visible",
         "definitionId"
     };
 
@@ -54,6 +54,8 @@ public sealed class ListProjectParametersTool : AgentReadToolBase
 
         var nameContains = AgentJson.GetString(args, "parameterNameContains");
         var categoryContains = AgentJson.GetString(args, "categoryContains");
+        var compact = AgentJson.GetBool(args, "compact", false);
+        var includeCategories = !compact && AgentJson.GetBool(args, "includeCategories", true);
         var limit = AgentPaging.NormalizeLimit(
             AgentJson.GetInt(args, "limit", DefaultLimit),
             DefaultLimit,
@@ -86,7 +88,7 @@ public sealed class ListProjectParametersTool : AgentReadToolBase
         var projected = new List<Dictionary<string, object?>>();
         foreach (var row in page)
         {
-            projected.Add(Project(row, fields));
+            projected.Add(Project(row, fields, includeCategories));
         }
 
         var nextOffset = offset + projected.Count;
@@ -129,9 +131,13 @@ public sealed class ListProjectParametersTool : AgentReadToolBase
         return ToolResult.Ok(AgentJson.Serialize(payload), messageText);
     }
 
+    /// <summary>
+    /// Формирует JSON-строку проектного параметра; при compact/includeCategories=false заменяет длинный список категорий на categoriesCount.
+    /// </summary>
     private static Dictionary<string, object?> Project(
         AgentProjectParameterReader.ProjectParameterRow row,
-        IReadOnlyList<string> fields)
+        IReadOnlyList<string> fields,
+        bool includeCategories)
     {
         var full = new Dictionary<string, object?>
         {
@@ -140,13 +146,20 @@ public sealed class ListProjectParametersTool : AgentReadToolBase
             ["guid"] = row.Guid?.ToString("D"),
             ["bindingType"] = row.BindingType,
             ["categories"] = row.Categories,
+            ["categoriesCount"] = row.Categories.Count,
             ["parameterGroup"] = row.ParameterGroup,
             ["visible"] = row.Visible,
             ["definitionId"] = row.DefinitionId
         };
 
         if (fields.Count == 0)
+        {
+            if (!includeCategories)
+                full.Remove("categories");
+            else
+                full.Remove("categoriesCount");
             return full;
+        }
 
         var selected = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
         foreach (var field in fields)

@@ -56,6 +56,18 @@ public sealed partial class MapFamilyParametersJobAction
                 return Fail(FamilyMappingInvalid, error!);
             }
 
+            // Пробная проверка формул в откатываемой транзакции документа семейства (I-03b),
+            // чтобы синтаксические/единичные ошибки Revit (Invalid formula string) обнаруживались уже на Preview с именем параметра и формулой.
+            var formulaProbeError = ProbeFormulasInRollbackTransaction(
+                session.FamilyDoc,
+                context.Document,
+                plan,
+                context.CancellationToken);
+            if (formulaProbeError is not null)
+            {
+                return Fail(FamilyMappingInvalid, formulaProbeError);
+            }
+
             var previewWarnings = new List<string>(plan.Warnings);
             if (plan.Entries.Any(entry => entry.Scope == "instance"))
             {
@@ -352,7 +364,19 @@ public sealed partial class MapFamilyParametersJobAction
                         return ItemFailed(MissingTargetError(entry.TargetName));
                     }
 
-                    manager.SetFormula(formulaTarget, entry.FormulaToApply);
+                    try
+                    {
+                        manager.SetFormula(formulaTarget, entry.FormulaToApply);
+                    }
+                    catch (Exception formulaEx)
+                    {
+                        return ItemFailed(
+                            "Formula rejected for target '" + entry.TargetName + "' (from source '" +
+                            entry.SourceName + "'), formula=\"" + (entry.FormulaToApply ?? string.Empty) +
+                            "\": " + formulaEx.GetType().Name + ": " + formulaEx.Message +
+                            " [Action: fix the formula/unit or pass formulaSnapshot:true ONLY on this mapping]");
+                    }
+
                     continue;
                 }
 
@@ -376,7 +400,16 @@ public sealed partial class MapFamilyParametersJobAction
                     return ItemFailed(MissingTargetError(entry.TargetName));
                 }
 
-                manager.SetFormula(clearTarget, null);
+                try
+                {
+                    manager.SetFormula(clearTarget, null);
+                }
+                catch (Exception clearEx)
+                {
+                    return ItemFailed(
+                        "Could not clear formula on target '" + entry.TargetName + "': " +
+                        clearEx.GetType().Name + ": " + clearEx.Message);
+                }
             }
 
             foreach (var type in AgentFamilyReader.GetTypes(manager))
@@ -443,5 +476,82 @@ public sealed partial class MapFamilyParametersJobAction
                 }
             }
         }
+    }
+
+    /// <summary>
+    /// Проверяет применимость всех формульных маппингов через SetFormula внутри откатываемой транзакции документа семейства (I-03b),
+    /// возвращая точную ошибку с именем параметра и формулой до этапа Apply.
+    /// </summary>
+    private static string? ProbeFormulasInRollbackTransaction(
+        Document familyDoc,
+        Document projectDoc,
+        FamilyMapPlan plan,
+        CancellationToken ct)
+    {
+        var hasFormulas = plan.Entries.Any(entry => entry.Mode == "formula");
+        if (!hasFormulas)
+            return null;
+
+        var manager = familyDoc.FamilyManager;
+        using var tx = new Transaction(familyDoc, "SmartCon: preview formula probe");
+        tx.Start();
+        try
+        {
+            // Проход 1: добавляем отсутствующие целевые параметры в откатываемую транзакцию без записи в ФОП на диске.
+            foreach (var entry in plan.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (entry.CreateTarget && FindProbeTarget(manager, entry) is null)
+                {
+                    var createError = EnsureProbeTargetParameter(manager, projectDoc, entry);
+                    if (createError is not null)
+                        return createError.Detail;
+                }
+            }
+
+            // Проход 2: проверяем SetFormula для каждой формульной записи.
+            foreach (var entry in plan.Entries)
+            {
+                ct.ThrowIfCancellationRequested();
+                if (entry.Mode != "formula")
+                    continue;
+
+                var target = FindProbeTarget(manager, entry);
+                if (target is null)
+                    return MissingTargetError(entry.TargetName);
+
+                try
+                {
+                    manager.SetFormula(target, entry.FormulaToApply);
+                }
+                catch (Exception ex)
+                {
+                    return "Formula rejected on preview for target '" + entry.TargetName + "' (from source '" +
+                           entry.SourceName + "'), formula=\"" + (entry.FormulaToApply ?? string.Empty) +
+                           "\": " + ex.GetType().Name + ": " + ex.Message +
+                           " [Action: fix the formula/unit or pass formulaSnapshot:true ONLY on this mapping]";
+                }
+            }
+
+            return null;
+        }
+        finally
+        {
+            if (tx.HasStarted() && !tx.HasEnded())
+                tx.RollBack();
+        }
+    }
+
+    /// <summary>
+    /// Ищет целевой параметр внутри Preview-зонда формул: при createTarget с заданным GUID
+    /// допускает fallback-поиск по имени (для временного не-shared параметра, созданного без записи в ФОП).
+    /// </summary>
+    private static FamilyParameter? FindProbeTarget(RevitFamilyManager manager, MapPlanEntry entry)
+    {
+        var exact = FindParameter(manager, entry.Target);
+        if (exact is not null || !entry.CreateTarget || string.IsNullOrWhiteSpace(entry.Target.SharedParameterGuid))
+            return exact;
+
+        return FindParameter(manager, new MapFamilyParameterRef { Name = entry.TargetName, Scope = entry.Target.Scope });
     }
 }

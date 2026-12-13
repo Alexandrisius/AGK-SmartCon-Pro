@@ -186,12 +186,12 @@ public sealed class AgentJobMessagesTests : RevitApiTest
 
         await Assert.That(start.Success).IsTrue();
         await Assert.That(start.Message).IsEqualTo(
-            "Preview still running after 8 s. Call get_job_status (waitSeconds=10) to follow progress.");
+            "Preview still running after 8 s. Call get_job_status (waitSeconds=2700) to follow progress.");
         var data = start.Data!.Value;
         await Assert.That(data.GetProperty("state").GetString()).IsEqualTo("PreviewRunning");
         await Assert.That(data.GetProperty("mustVerify").GetBoolean()).IsTrue();
         await Assert.That(data.GetProperty("next").GetString()).IsEqualTo(
-            "wait: call get_job_status (waitSeconds=10) until state=PreviewReady");
+            "wait: call get_job_status (waitSeconds=2700) until state=PreviewReady");
         await Assert.That(watch.Elapsed).IsGreaterThanOrEqualTo(TimeSpan.FromSeconds(8));
 
         // The advice leads to the settled preview once the pump runs again.

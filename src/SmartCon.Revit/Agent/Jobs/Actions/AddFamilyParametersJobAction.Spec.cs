@@ -27,6 +27,10 @@ public sealed partial class AddFamilyParametersJobAction
 
         public string? NameContains { get; set; }
 
+        /// <summary>Фильтр по началу имени семейства (без учёта регистра).</summary>
+        [JsonPropertyName("nameStartsWith")]
+        public string? NameStartsWith { get; set; }
+
         public List<long>? CategoryIds { get; set; }
 
         /// <summary>
@@ -42,10 +46,13 @@ public sealed partial class AddFamilyParametersJobAction
 
         public int? Limit { get; set; }
 
-        /// <summary>Narrow the job to families with at least one placed instance
-        /// (live v18: «all families» = placed first, library later).</summary>
+        /// <summary>Ограничение выборки размещёнными семействами (для широких селекторов true по умолчанию; false включает и библиотеку).</summary>
         [JsonPropertyName("placedOnly")]
-        public bool PlacedOnly { get; set; }
+        public bool? PlacedOnly { get; set; }
+
+        /// <summary>Выбрать только неразмещённые библиотечные семейства (отдельный второй этап после размещённых).</summary>
+        [JsonPropertyName("unplacedOnly")]
+        public bool UnplacedOnly { get; set; }
     }
 
     private sealed class AddFamilyUnitArgs

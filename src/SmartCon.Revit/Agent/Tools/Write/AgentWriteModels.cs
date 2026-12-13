@@ -399,6 +399,9 @@ internal sealed class RemapMapping
     public RemapValue? Source { get; set; }
 
     public RemapValue? Target { get; set; }
+
+    /// <summary>Необязательный общий scope (instance|type) для обеих сторон пары, если не задан отдельно в source/target.</summary>
+    public string? Scope { get; set; }
 }
 
 internal sealed class RemapFilter

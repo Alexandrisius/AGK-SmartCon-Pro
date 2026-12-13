@@ -156,8 +156,18 @@ public static class ToolResultBudget
                 arrays.Add((name, array, array.Count));
         }
 
+        // Сохраняем исходный текст message до начала цикла, чтобы обновлять актуальный счётчик после каждого деления.
+        var originalMessage = root["message"] is JsonValue msgVal && msgVal.TryGetValue<string>(out var msgStr)
+            ? msgStr
+            : null;
+
+        // Обрезаем раздувшийся корневой массив warnings до перехода к AddEnvelope, иначе он выбьет minimal-режим и сотрёт метаданные пагинации.
+        TrimRootWarningsIfNeeded(root, data, maxCharacters, resultHandle);
+        if (root.ToJsonString(SerializerOptions).Length <= maxCharacters)
+            return root.ToJsonString(SerializerOptions);
+
         if (arrays.Count == 0)
-            return AddEnvelope(root, maxCharacters, resultHandle);
+            return AddEnvelope(root, maxCharacters, resultHandle, originalMessage);
 
         // The first trimmable array is the tool's primary page list (families,
         // elements, views...); its "returned" field must follow the trim, or the
@@ -176,13 +186,13 @@ public static class ToolResultBudget
                 .FirstOrDefault();
 
             if (largest.Array is null)
-                return AddEnvelope(root, maxCharacters, resultHandle);
+                return AddEnvelope(root, maxCharacters, resultHandle, originalMessage);
 
             // Never shrink an array to zero: a payload with families=[] and
             // familiesTotal=5 reads as "nothing found" (stress-test #3). At one
             // element the digest envelope takes over instead.
             if (largest.Array.Count <= 1)
-                return AddEnvelope(root, maxCharacters, resultHandle);
+                return AddEnvelope(root, maxCharacters, resultHandle, originalMessage);
 
             var keep = largest.Array.Count / 2;
             while (largest.Array.Count > keep)
@@ -201,8 +211,8 @@ public static class ToolResultBudget
             data["hint"] = resultHandle is null ? TruncationHint : BlobHint;
             if (resultHandle is not null)
                 data["resultHandle"] = resultHandle;
-            AppendTruncationNote(
-                root, largest.Name, largest.Array.Count, largest.OriginalCount, resultHandle);
+            UpdateTruncationNote(
+                root, originalMessage, largest.Name, largest.Array.Count, largest.OriginalCount, resultHandle);
         }
     }
 
@@ -228,25 +238,49 @@ public static class ToolResultBudget
     }
 
     /// <summary>
-    /// Keeps the top-level message truthful after trimming: a message like
-    /// "Returned details for 10 element(s)" must not be sent together with a
-    /// one-element payload.
+    /// Усекает чрезмерно длинный корневой массив warnings (свыше 10 записей), сохраняя счётчики warningsTotal/warningsReturned в data.
     /// </summary>
-    private static void AppendTruncationNote(
+    private static void TrimRootWarningsIfNeeded(
         JsonObject root,
+        JsonObject data,
+        int maxCharacters,
+        string? resultHandle)
+    {
+        if (root["warnings"] is not JsonArray warnings || warnings.Count <= 10)
+            return;
+
+        if (root.ToJsonString(SerializerOptions).Length <= maxCharacters)
+            return;
+
+        var originalCount = warnings.Count;
+        while (warnings.Count > 10)
+            warnings.RemoveAt(warnings.Count - 1);
+
+        warnings.Add("... +" + (originalCount - warnings.Count) + " more warning(s) omitted");
+        data["warningsTotal"] = originalCount;
+        data["warningsReturned"] = 10;
+        if (resultHandle is not null)
+            data["resultHandle"] = resultHandle;
+    }
+
+    /// <summary>
+    /// Обновляет пометку об усечении в message на основе исходного текста, чтобы счётчик returned всегда совпадал с финальной итерацией.
+    /// </summary>
+    private static void UpdateTruncationNote(
+        JsonObject root,
+        string? originalMessage,
         string arrayName,
         int returned,
         int total,
         string? resultHandle)
     {
-        if (root["message"] is not JsonValue messageValue
-            || !messageValue.TryGetValue<string>(out var message)
-            || message!.IndexOf("[truncated:", StringComparison.Ordinal) >= 0)
+        if (originalMessage is null
+            || originalMessage.IndexOf("[truncated:", StringComparison.Ordinal) >= 0)
         {
             return;
         }
 
-        root["message"] = message + " [truncated: " + returned + " of " + total + " " +
+        root["message"] = originalMessage + " [truncated: " + returned + " of " + total + " " +
                           arrayName + " returned" +
                           (resultHandle is null
                               ? "; narrow the request"
@@ -256,7 +290,8 @@ public static class ToolResultBudget
     private static string AddEnvelope(
         JsonObject root,
         int maxCharacters,
-        string? resultHandle = null)
+        string? resultHandle = null,
+        string? originalMessage = null)
     {
         if (root["data"] is not JsonObject data)
             return root.ToJsonString(SerializerOptions);
@@ -269,7 +304,8 @@ public static class ToolResultBudget
             ["hint"] = resultHandle is null ? TruncationHint : BlobHint
         };
 
-        foreach (var name in new[] { "total", "returned", "offset", "nextOffset", "dryRun" })
+        // Включаем hasMore в белый список пагинации, чтобы модель всегда знала, есть ли следующая страница.
+        foreach (var name in new[] { "total", "returned", "offset", "nextOffset", "hasMore", "dryRun" })
         {
             if (data[name] is { } value)
                 digest[name] = value.DeepClone();
@@ -311,11 +347,12 @@ public static class ToolResultBudget
         AppendStructure(digest, data);
 
         root["data"] = digest;
-        if (root["message"] is JsonValue messageValue
-            && messageValue.TryGetValue<string>(out var message)
-            && message!.IndexOf("[truncated:", StringComparison.Ordinal) < 0)
+        var baseMessage = originalMessage
+            ?? (root["message"] is JsonValue mv && mv.TryGetValue<string>(out var ms) ? ms : null);
+        if (baseMessage is not null
+            && baseMessage.IndexOf("[truncated:", StringComparison.Ordinal) < 0)
         {
-            root["message"] = message + " [truncated: payload replaced by a digest" +
+            root["message"] = baseMessage + " [truncated: payload replaced by a digest" +
                               (resultHandle is null
                                   ? "; narrow the request"
                                   : "; full result under resultHandle") + "]";
@@ -325,22 +362,35 @@ public static class ToolResultBudget
         if (json.Length <= maxCharacters)
             return json;
 
-        // Extremely long message/error text: keep only the essentials.
+        // В аварийном minimal-конверте сохраняем ключевые скаляры пагинации и итогов из digest.
+        var minimalData = new JsonObject
+        {
+            ["truncated"] = true,
+            ["hint"] = resultHandle is null ? TruncationHint : BlobHint
+        };
+        foreach (var name in new[] { "total", "returned", "offset", "nextOffset", "hasMore", "affected", "dryRun" })
+        {
+            if (digest[name] is { } scalar)
+                minimalData[name] = scalar.DeepClone();
+        }
+
+        foreach (var property in digest)
+        {
+            if (property.Key.EndsWith("Total", StringComparison.Ordinal) && property.Value is { } totalScalar)
+                minimalData[property.Key] = totalScalar.DeepClone();
+        }
+
+        if (resultHandle is not null)
+            minimalData["resultHandle"] = resultHandle;
+
         var minimal = new JsonObject
         {
             ["success"] = root["success"]?.DeepClone() ?? false,
             ["errorCode"] = root["errorCode"]?.DeepClone(),
             ["message"] = root["message"]?.DeepClone(),
             ["affectedCount"] = root["affectedCount"]?.DeepClone() ?? 0,
-            ["data"] = new JsonObject
-            {
-                ["truncated"] = true,
-                ["hint"] = resultHandle is null ? TruncationHint : BlobHint
-            }
+            ["data"] = minimalData
         };
-
-        if (resultHandle is not null)
-            ((JsonObject)minimal["data"]!)["resultHandle"] = resultHandle;
 
         if (root["_repairs"] is { } repairs)
             minimal["_repairs"] = repairs.DeepClone();

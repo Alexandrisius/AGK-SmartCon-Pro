@@ -156,7 +156,8 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
             return CompactBatch(
                 new List<object?> { payload }, 1, 1, 0,
                 "Family '" + family.Name + "'",
-                AgentJson.GetInt(args, "minParametersPerFamily", 0));
+                AgentJson.GetInt(args, "minParametersPerFamily", 0),
+                requestedCompact: true);
         }
 
         var json = AgentJson.Serialize(payload);
@@ -256,7 +257,8 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
         // same ids. When the full batch does not fit, every family is kept as a
         // COMPACT row (parameter name, guid, storage, instance flag, counts);
         // formulas and values stay one single-family call away.
-        if (!AgentJson.GetBool(args, "compact", false)
+        var requestedCompact = AgentJson.GetBool(args, "compact", false);
+        if (!requestedCompact
             && AgentJson.Serialize(batchPayload).GetRawText().Length <= BatchTargetCharacters)
         {
             return ToolResult.Ok(
@@ -265,7 +267,8 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
 
         return CompactBatch(
             families, familyIds.Count, okCount, failedCount, baseMessage,
-            AgentJson.GetInt(args, "minParametersPerFamily", 0));
+            AgentJson.GetInt(args, "minParametersPerFamily", 0),
+            requestedCompact);
     }
 
     private static void AttachSuppressedDialogs(
@@ -285,36 +288,50 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
             .ToList();
     }
 
+    /// <summary>
+    /// Формирует компактное представление пакета семейств. Отмечает degradedToCompact=true
+    /// только если компактный режим был навязан бюджетом контекста или параметры семейств были усечены.
+    /// </summary>
     private ToolResult CompactBatch(
         List<object?> families,
         int familyCount,
         int okCount,
         int failedCount,
         string baseMessage,
-        int minParametersPerFamily)
+        int minParametersPerFamily,
+        bool requestedCompact)
     {
         // Wave 11 (live run 6): the budget floor kept every family at a handful
         // of rows; the model re-read families one by one to see the full set.
         var shownFloor = Math.Max(MinShownParameters, Math.Min(50, minParametersPerFamily));
         var shown = int.MaxValue;
+        List<object?> compactRows;
         Dictionary<string, object?> payload;
         while (true)
         {
+            compactRows = BuildCompactRows(families, shown);
+            var truncatedInPass = compactRows
+                .OfType<Dictionary<string, object?>>()
+                .Any(row => row.GetValueOrDefault("parametersTruncated") is true);
+            var degradedInPass = !requestedCompact || truncatedInPass;
             payload = new Dictionary<string, object?>
             {
                 ["compact"] = true,
-                // Loud, not silent: the live migration missed the formula audit
-                // because the degradation was one phrase deep in the message.
-                ["degradedToCompact"] = true,
-                ["families"] = BuildCompactRows(families, shown),
+                // Флаг деградации ставим честно: только если компактность навязана бюджетом или часть параметров усечена.
+                ["degradedToCompact"] = degradedInPass,
+                ["families"] = compactRows,
                 ["familyCount"] = familyCount,
                 ["okCount"] = okCount,
                 ["failedCount"] = failedCount,
-                ["hint"] = "COMPACT degradation (the batch exceeded the context budget). Rows keep " +
-                           "parameter name, guid, storage, spec, group, instance flag, type count — " +
-                           "and the formula string on every formula-driven row (isDeterminedByFormula:" +
-                           "true), so the formula audit survives the degradation. For per-type values " +
-                           "call get_family_parameters with a single familyId."
+                ["hint"] = degradedInPass
+                    ? "COMPACT degradation (the batch exceeded the context budget). Rows keep " +
+                      "parameter name, guid, storage, spec, group, instance flag, type count — " +
+                      "and the formula string on every formula-driven row (isDeterminedByFormula:" +
+                      "true), so the formula audit survives the degradation. For per-type values " +
+                      "call get_family_parameters with a single familyId."
+                    : "Compact rows keep parameter name, guid, storage, spec, group, instance flag, " +
+                      "type count and formula strings. For per-type values call get_family_parameters " +
+                      "with a single familyId."
             };
             if (AgentJson.Serialize(payload).GetRawText().Length <= BatchTargetCharacters
                 || shown <= shownFloor)
@@ -327,11 +344,15 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
 
         var stillLarge = AgentJson.Serialize(payload).GetRawText().Length > BatchTargetCharacters;
         var shownCount = CountShownParameters(payload);
-        var truncatedAny = payload.OfType<Dictionary<string, object?>>()
+        var truncatedAny = compactRows
+            .OfType<Dictionary<string, object?>>()
             .Any(row => row.GetValueOrDefault("parametersTruncated") is true);
-        var messageText = "COMPACT DEGRADATION: the batch exceeded the context budget, so every family " +
-                          "is a compact row (formulas ride along on formula-driven rows; per-type " +
-                          "values do not). " + baseMessage + ": parameter name, " +
+        var degraded = !requestedCompact || truncatedAny;
+        var prefix = degraded
+            ? "COMPACT DEGRADATION: the batch exceeded the context budget, so every family " +
+              "is a compact row (formulas ride along on formula-driven rows; per-type values do not). "
+            : "Compact view (formulas ride along on formula-driven rows; per-type values do not). ";
+        var messageText = prefix + baseMessage + ": parameter name, " +
                           "guid, storage, instance flag" +
                           (shownCount.HasValue
                               ? ", " + shownCount.Value + " parameter(s) per family shown"
@@ -463,6 +484,8 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
         // answers "which documents embed these definitions" without unfiltered
         // parameter dumps.
         var namePrefix = AgentJson.GetString(args, "parameterNamePrefix")?.Trim();
+        // Фильтр sharedOnly: оставляем только общие (GUID-несущие) параметры семейства.
+        var sharedOnly = AgentJson.GetBool(args, "sharedOnly", false);
         var maxValues = AgentPaging.NormalizeLimit(
             AgentJson.GetInt(args, "maxValuesPerParameter", DefaultMaxValues),
             DefaultMaxValues,
@@ -536,6 +559,9 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
                 if (wantInstance.HasValue && parameter.IsInstance != wantInstance.Value)
                     continue;
 
+                if (sharedOnly && (!parameter.IsShared || parameter.GUID == Guid.Empty))
+                    continue;
+
                 if (!string.IsNullOrWhiteSpace(nameContains)
                     && !AgentFamilySpecs.ContainsNormalized(
                         parameter.Definition.Name,
@@ -594,6 +620,7 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
                 ["matchedCount"] = filtered.Count,
                 ["nameContains"] = string.IsNullOrWhiteSpace(nameContains) ? null : nameContains,
                 ["parameterNamePrefix"] = string.IsNullOrWhiteSpace(namePrefix) ? null : namePrefix,
+                ["sharedOnly"] = sharedOnly ? true : null,
                 ["typeCount"] = types.Count,
                 ["types"] = typeNames,
                 ["typesTruncated"] = types.Count > typeNames.Count,

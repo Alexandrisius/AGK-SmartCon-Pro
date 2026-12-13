@@ -51,8 +51,16 @@ internal static class FamilyJobSelectors
         public IReadOnlyList<RevitFamily> Families { get; init; } = Array.Empty<RevitFamily>();
 
         public IReadOnlyList<string> Warnings { get; init; } = Array.Empty<string>();
+
+        /// <summary>Количество неразмещённых библиотечных семейств, исключённых фильтром placedOnly.</summary>
+        public int UnplacedSkippedCount { get; init; }
     }
 
+    /// <summary>
+    /// Разрешает селектор семейств для семейных джоб. Для широких селекторов (categoryNames/nameContains/nameStartsWith
+    /// без явных familyNames/familyIds/familyUniqueIds) включает placedOnly=true по умолчанию, чтобы защитить проект от
+    /// случайной обработки неразмещённой библиотеки.
+    /// </summary>
     internal static FamilySelection Resolve(
         Document document,
         IReadOnlyList<long>? familyIds,
@@ -62,13 +70,23 @@ internal static class FamilyJobSelectors
         IReadOnlyList<long>? categoryIds,
         IReadOnlyList<string>? categoryNames,
         int? limit,
-        bool placedOnly = false)
+        bool? placedOnly = null,
+        string? nameStartsWith = null,
+        bool unplacedOnly = false)
     {
         if (limit.HasValue && limit.Value <= 0)
         {
             return Error(
                 JobErrorCodes.InvalidSpec,
                 "select.limit must be greater than zero. [Action: pass a positive limit or omit it]");
+        }
+
+        if (placedOnly == true && unplacedOnly)
+        {
+            return Error(
+                JobErrorCodes.InvalidSpec,
+                "select.placedOnly and select.unplacedOnly cannot both be true. " +
+                "[Action: set either placedOnly:true (live model) or unplacedOnly:true (library pass)]");
         }
 
         // Category NAMES resolve exactly like the set_parameters selector:
@@ -106,18 +124,25 @@ internal static class FamilyJobSelectors
             categoryIds = merged;
         }
 
-        var hasSelector = familyIds is { Count: > 0 }
-                          || familyUniqueIds is { Count: > 0 }
-                          || familyNames is { Count: > 0 }
+        var hasExplicitFamilyTargets = familyIds is { Count: > 0 }
+                                       || familyUniqueIds is { Count: > 0 }
+                                       || familyNames is { Count: > 0 };
+        var hasSelector = hasExplicitFamilyTargets
                           || !string.IsNullOrWhiteSpace(nameContains)
+                          || !string.IsNullOrWhiteSpace(nameStartsWith)
                           || categoryIds is { Count: > 0 };
         if (!hasSelector)
         {
             return Error(
                 JobErrorCodes.SelectorEmpty,
                 "The select block names no family: pass familyIds, familyUniqueIds, familyNames, " +
-                "nameContains or categoryIds. [Action: list the loaded families and narrow the selector]");
+                "nameContains, nameStartsWith or categoryIds. [Action: list the loaded families and narrow the selector]");
         }
+
+        // По умолчанию для широких селекторов (без явных familyNames/familyIds/familyUniqueIds)
+        // ограничиваем выборку только размещёнными в модели семействами (placedOnly=true).
+        var defaultedPlacedOnly = !placedOnly.HasValue && !unplacedOnly && !hasExplicitFamilyTargets;
+        var effectivePlacedOnly = placedOnly ?? defaultedPlacedOnly;
 
         // #433: familyNames resolve to whatever loaded family bears the name; names
         // that match nothing stay here and surface as warnings (or, when nothing at
@@ -137,8 +162,9 @@ internal static class FamilyJobSelectors
         var families = new List<RevitFamily>();
         var loadedNames = new List<string>();
         var skipped = 0;
+        var unplacedSkippedCount = 0;
         // Собираем размещённые семейства одним проходом коллектора ДО цикла (исключаем O(F * E) сканирование).
-        var placedFamilyIds = placedOnly ? PlacedFamilyIds(document) : null;
+        var placedFamilyIds = (effectivePlacedOnly || unplacedOnly) ? PlacedFamilyIds(document) : null;
         foreach (var element in new FilteredElementCollector(document).OfClass(typeof(RevitFamily)))
         {
             if (element is not RevitFamily family)
@@ -150,7 +176,7 @@ internal static class FamilyJobSelectors
             // NBSP-safe: the matched family clears its requested-name entry
             // even when the stored name carries a non-breaking space.
             pendingNames.RemoveWhere(requested => AgentNameMatch.EqualsNormalized(requested, family.Name));
-            if (!Matches(family, familyIds, familyNames, familyUniqueIds, nameContains, categoryIds))
+            if (!Matches(family, familyIds, familyNames, familyUniqueIds, nameContains, nameStartsWith, categoryIds))
             {
                 continue;
             }
@@ -161,9 +187,19 @@ internal static class FamilyJobSelectors
                 continue;
             }
 
-            if (placedFamilyIds is not null && !placedFamilyIds.Contains(family.Id.GetValue()))
+            if (placedFamilyIds is not null)
             {
-                continue;
+                var isPlaced = placedFamilyIds.Contains(family.Id.GetValue());
+                if (effectivePlacedOnly && !isPlaced)
+                {
+                    unplacedSkippedCount++;
+                    continue;
+                }
+
+                if (unplacedOnly && isPlaced)
+                {
+                    continue;
+                }
             }
 
             families.Add(family);
@@ -172,12 +208,21 @@ internal static class FamilyJobSelectors
         families.Sort((left, right) =>
             string.Compare(left.Name, right.Name, StringComparison.OrdinalIgnoreCase));
 
-        if (families.Count == 0 && placedOnly)
+        if (families.Count == 0 && effectivePlacedOnly)
         {
             return Error(
                 JobErrorCodes.SelectorEmpty,
-                "select.placedOnly: none of the matched families has placed instances. " +
-                "[Action: drop placedOnly to include the unplaced library, or check the selector]");
+                "select.placedOnly" + (defaultedPlacedOnly ? " (default for broad selectors)" : string.Empty) +
+                ": none of the " + unplacedSkippedCount + " matched family/families has placed instances. " +
+                "[Action: pass placedOnly:false (or unplacedOnly:true) to include the unplaced library, or check the selector]");
+        }
+
+        if (families.Count == 0 && unplacedOnly)
+        {
+            return Error(
+                JobErrorCodes.SelectorEmpty,
+                "select.unplacedOnly: all matched families have placed instances (0 unplaced). " +
+                "[Action: drop unplacedOnly or check the selector]");
         }
 
         if (families.Count == 0)
@@ -211,6 +256,16 @@ internal static class FamilyJobSelectors
             family.get_Parameter(BuiltInParameter.FAMILY_SHARED)?.AsInteger() == 1);
 
         var warnings = new List<string>();
+        if (unplacedSkippedCount > 0)
+        {
+            // Явно сообщаем в превью, сколько неразмещённых семейств библиотеки было отсечено placedOnly.
+            warnings.Add(
+                "unplacedSkippedCount=" + unplacedSkippedCount + ": " + unplacedSkippedCount +
+                " unplaced library family/families excluded (placedOnly=true" +
+                (defaultedPlacedOnly ? " by default for broad selectors" : string.Empty) +
+                "; pass placedOnly:false or unplacedOnly:true for a separate library pass).");
+        }
+
         if (sharedSelected > 0)
         {
             // Live migration run: a shared nested family was reported as
@@ -250,7 +305,12 @@ internal static class FamilyJobSelectors
                 "a family document cannot be opened for them.");
         }
 
-        return new FamilySelection { Families = families, Warnings = warnings };
+        return new FamilySelection
+        {
+            Families = families,
+            Warnings = warnings,
+            UnplacedSkippedCount = unplacedSkippedCount
+        };
     }
 
     /// <summary>
@@ -336,6 +396,7 @@ internal static class FamilyJobSelectors
         IReadOnlyList<string>? familyNames,
         IReadOnlyList<string>? familyUniqueIds,
         string? nameContains,
+        string? nameStartsWith,
         IReadOnlyList<long>? categoryIds)
     {
         if (familyIds is { Count: > 0 } && !familyIds.Contains(family.Id.GetValue()))
@@ -368,6 +429,12 @@ internal static class FamilyJobSelectors
 
         if (!string.IsNullOrWhiteSpace(nameContains)
             && family.Name.IndexOf(nameContains!, StringComparison.OrdinalIgnoreCase) < 0)
+        {
+            return false;
+        }
+
+        if (!string.IsNullOrWhiteSpace(nameStartsWith)
+            && !family.Name.StartsWith(nameStartsWith!, StringComparison.OrdinalIgnoreCase))
         {
             return false;
         }

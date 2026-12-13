@@ -478,6 +478,21 @@ public sealed class AgentProjectSharedParametersTests : RevitApiTest
         await Assert.That(missing.ErrorCode).IsEqualTo("parameter_not_found");
     }
 
+    /// <summary>Проверяет, что compact=true в list_project_parameters опускает массив categories и отдаёт categoriesCount.</summary>
+    [Test]
+    public async Task List_CompactMode_OmitsCategoriesArrayAndReturnsCount()
+    {
+        SeedDefinition("SC_Proj_Compact", SpecTypeId.String.Text);
+        var add = Add(
+            "{\"name\":\"SC_Proj_Compact\",\"spec\":\"text\"," +
+            "\"categories\":[\"OST_PipeCurves\",\"OST_Walls\"],\"dryRun\":false}");
+        await Assert.That(add.Success).IsTrue();
+
+        var compact = SingleRow(List("{\"parameterNameContains\":\"SC_Proj_Compact\",\"compact\":true}"));
+        await Assert.That(compact.GetProperty("categoriesCount").GetInt32()).IsEqualTo(2);
+        await Assert.That(compact.TryGetProperty("categories", out _)).IsFalse();
+    }
+
     [Test]
     public async Task Add_SharedFamilyParameter_ReportsProjectBindingAndDivergence()
     {

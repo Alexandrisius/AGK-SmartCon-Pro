@@ -99,29 +99,76 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
         }
     }
 
-    /// <summary>Whitelisted failure ids, collected once per process through
-    /// reflection: the failure lives under different ids/classes on different
-    /// Revit versions and every variant must resolve (live v18).</summary>
-    private static HashSet<FailureDefinitionId>? _whitelistedIds;
+    /// <summary>
+    /// Известные безопасные сбои отсоединения систем, разрешаемые через ResolveFailure (собираются через reflection для совместимости R19–R26).
+    /// </summary>
+    private static Dictionary<FailureDefinitionId, string>? _disconnectWhitelistedIds;
 
-    private static HashSet<FailureDefinitionId> WhitelistedIds()
+    /// <summary>
+    /// Безопасные предупреждения открытия/регенерации семейства (включая UnstableConstraintInFamily),
+    /// которые гасятся исключительно через DeleteWarning без удаления геометрических зависимостей.
+    /// </summary>
+    private static Dictionary<FailureDefinitionId, string>? _warningOnlyWhitelistedIds;
+
+    /// <summary>
+    /// Возвращает карту сбоев отсоединения от систем, разрешаемых через DetachElements/default resolution.
+    /// </summary>
+    private static Dictionary<FailureDefinitionId, string> DisconnectWhitelistedIds()
     {
-        if (_whitelistedIds is not null)
-            return _whitelistedIds;
+        if (_disconnectWhitelistedIds is not null)
+            return _disconnectWhitelistedIds;
 
-        var ids = new HashSet<FailureDefinitionId>();
-        foreach (var (containerName, propertyNames) in new[]
-                 {
-                     (containerName: "SystemsFailures", propertyNames: new[]
-                     {
-                         "FamilyDoesntMatchSystemProperties",
-                         "FamilyDoesntMatchSystemPropertiesWasDisconnected"
-                     }),
-                     (containerName: "FamilyFailures", propertyNames: new[]
-                     {
-                         "FamilyDoesntMatchSystemPropertiesDisconnected"
-                     })
-                 })
+        _disconnectWhitelistedIds = CollectFailureIds(new[]
+        {
+            (containerName: "SystemsFailures", propertyNames: new[]
+            {
+                "FamilyDoesntMatchSystemProperties",
+                "FamilyDoesntMatchSystemPropertiesWasDisconnected"
+            }),
+            (containerName: "FamilyFailures", propertyNames: new[]
+            {
+                "FamilyDoesntMatchSystemPropertiesDisconnected"
+            })
+        });
+        return _disconnectWhitelistedIds;
+    }
+
+    /// <summary>
+    /// Возвращает карту безопасных предупреждений семейства, для которых допустим только DeleteWarning (без изменения геометрии).
+    /// </summary>
+    private static Dictionary<FailureDefinitionId, string> WarningOnlyWhitelistedIds()
+    {
+        if (_warningOnlyWhitelistedIds is not null)
+            return _warningOnlyWhitelistedIds;
+
+        _warningOnlyWhitelistedIds = CollectFailureIds(new[]
+        {
+            (containerName: "DimensionFailures", propertyNames: new[]
+            {
+                "UnstableConstraintInFamily",
+                "RegenConstraintUnsatisfiedWarn",
+                "EqualityConstraintsUnsatisfiedWarn"
+            }),
+            (containerName: "SketchFailures", propertyNames: new[]
+            {
+                "LineSlightlyOffAxis"
+            }),
+            (containerName: "InaccurateFailures", propertyNames: new[]
+            {
+                "InaccurateLine"
+            })
+        });
+        return _warningOnlyWhitelistedIds;
+    }
+
+    /// <summary>
+    /// Собирает идентификаторы BuiltInFailures через reflection, чтобы отсутствующие в конкретной версии Revit свойства безопасно пропускались.
+    /// </summary>
+    private static Dictionary<FailureDefinitionId, string> CollectFailureIds(
+        (string containerName, string[] propertyNames)[] specs)
+    {
+        var ids = new Dictionary<FailureDefinitionId, string>();
+        foreach (var (containerName, propertyNames) in specs)
         {
             var container = Type.GetType(
                 "Autodesk.Revit.DB.BuiltInFailures+" + containerName + ", RevitAPI");
@@ -132,17 +179,19 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
             {
                 try
                 {
-                    if (container.GetProperty(propertyName)?.GetValue(null) is FailureDefinitionId id)
-                        ids.Add(id);
+                    if (container.GetProperty(propertyName)?.GetValue(null) is FailureDefinitionId id
+                        && !ids.ContainsKey(id))
+                    {
+                        ids[id] = propertyName;
+                    }
                 }
                 catch (Exception)
                 {
-                    // A version without this variant: skip it.
+                    // В данной версии Revit этого свойства нет — пропускаем.
                 }
             }
         }
 
-        _whitelistedIds = ids;
         return ids;
     }
 
@@ -152,6 +201,10 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
 
         public int WhitelistMatches { get; private set; }
 
+        /// <summary>
+        /// Обрабатывает сообщения FailuresAccessor в фазе 2 (Application.FailuresProcessing):
+        /// сбои систем разрешает через ResolveFailure, безопасные предупреждения геометрии гасит через DeleteWarning без удаления зависимостей.
+        /// </summary>
         public FailureProcessingResult Process(FailuresAccessor accessor)
         {
             var messages = accessor.GetFailureMessages();
@@ -160,19 +213,34 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
                 return FailureProcessingResult.Continue;
             }
 
-            var whitelisted = WhitelistedIds();
-            var resolved = false;
+            var disconnectWhitelisted = DisconnectWhitelistedIds();
+            var warningWhitelisted = WarningOnlyWhitelistedIds();
+            var resolvedDisconnect = false;
+            var dismissedWhitelistedWarning = false;
             var blocked = false;
             var warningsToDismiss = new List<FailureMessageAccessor>();
 
-            // Первый проход: разрешаем только whitelisted-сбои и собираем сопутствующие Warning,
-            // но НЕ удаляем Warning до подтверждения, что транзакция действительно содержит наш сбой.
+            // Первый проход: разрешаем whitelisted-сбои систем, гасим whitelisted-предупреждения геометрии и фиксируем неизвестные сбои.
             foreach (var message in messages)
             {
-                if (whitelisted.Contains(message.GetFailureDefinitionId()))
+                var failureId = message.GetFailureDefinitionId();
+                if (disconnectWhitelisted.TryGetValue(failureId, out var disconnectName))
                 {
                     WhitelistMatches++;
-                    resolved |= ResolveWhitelisted(accessor, message);
+                    resolvedDisconnect |= ResolveWhitelisted(accessor, message, disconnectName);
+                    continue;
+                }
+
+                if (warningWhitelisted.TryGetValue(failureId, out var warningName))
+                {
+                    WhitelistMatches++;
+                    if (DismissWhitelistedWarning(accessor, message, warningName))
+                    {
+                        dismissedWhitelistedWarning = true;
+                        continue;
+                    }
+
+                    blocked = true;
                     continue;
                 }
 
@@ -182,10 +250,15 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
                     continue;
                 }
 
+                // Диагностика неподавленной ошибки семейства в лог, чтобы видеть точный Guid при отказе EditFamily/LoadFamily.
+                SmartCon.Core.Logging.SmartConLogger.Debug(
+                    "AgentFamilyFailuresSuppressor: unwhitelisted failure severity=" +
+                    message.GetSeverity() + " guid=" + failureId.Guid + " text=\"" +
+                    (message.GetDescriptionText() ?? string.Empty) + "\"");
                 blocked = true;
             }
 
-            if (!resolved)
+            if (!resolvedDisconnect && !dismissedWhitelistedWarning)
             {
                 // Ни одного нашего сбоя нет — оставляем все предупреждения нетронутыми.
                 return FailureProcessingResult.Continue;
@@ -211,13 +284,68 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
                 }
             }
 
-            // Реальные ошибки сохраняют стандартную обработку (честный откат транзакции).
-            return blocked
-                ? FailureProcessingResult.Continue
-                : FailureProcessingResult.ProceedWithCommit;
+            // Для DeleteWarning без ResolveFailure достаточно Continue (предупреждения уже удалены из accessor).
+            // Для ResolveFailure требуется ProceedWithCommit, иначе Revit покажет диалог повторно.
+            if (blocked)
+            {
+                return FailureProcessingResult.Continue;
+            }
+
+            return resolvedDisconnect
+                ? FailureProcessingResult.ProceedWithCommit
+                : FailureProcessingResult.Continue;
         }
 
-        private bool ResolveWhitelisted(FailuresAccessor accessor, FailureMessageAccessor message)
+        /// <summary>
+        /// Гасит безопасное предупреждение геометрии семейства строго через DeleteWarning, не удаляя геометрические зависимости.
+        /// </summary>
+        private bool DismissWhitelistedWarning(
+            FailuresAccessor accessor,
+            FailureMessageAccessor message,
+            string failureName)
+        {
+            var description = message.GetDescriptionText() ?? string.Empty;
+            var severity = message.GetSeverity();
+            if (severity != FailureSeverity.Warning)
+            {
+                SmartCon.Core.Logging.SmartConLogger.Warn(
+                    "Whitelisted family warning '" + failureName + "' arrived with severity " +
+                    severity + " (guid=" + message.GetFailureDefinitionId().Guid +
+                    ", text=\"" + description + "\") — refusing to remove constraints automatically " +
+                    "[Action: inspect the family constraints manually in the Family Editor]");
+                return false;
+            }
+
+            try
+            {
+                accessor.DeleteWarning(message);
+                if (Suppressed.Count <= 50)
+                {
+                    Suppressed.Add(new AgentSuppressedFailure(
+                        failureName,
+                        description,
+                        "warning dismissed (constraints kept)"));
+                }
+
+                SmartCon.Core.Logging.SmartConLogger.Debug(
+                    "AgentFamilyFailuresSuppressor: dismissed warning '" + failureName +
+                    "' without modifying constraints");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                SmartCon.Core.Logging.SmartConLogger.Warn(
+                    "Whitelisted family warning '" + failureName + "' could not be dismissed: " +
+                    ex.GetType().Name + ": " + ex.Message +
+                    " [Action: inspect the family in the Family Editor]");
+                return false;
+            }
+        }
+
+        private bool ResolveWhitelisted(
+            FailuresAccessor accessor,
+            FailureMessageAccessor message,
+            string failureName)
         {
             try
             {
@@ -231,7 +359,7 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
 
                 accessor.ResolveFailure(message);
                 Suppressed.Add(new AgentSuppressedFailure(
-                    "FamilyDoesntMatchSystemProperties",
+                    failureName,
                     message.GetDescriptionText() ?? string.Empty,
                     "disconnect confirmed (default)"));
                 return true;
@@ -250,7 +378,7 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
                     {
                         accessor.DeleteWarning(message);
                         Suppressed.Add(new AgentSuppressedFailure(
-                            "FamilyDoesntMatchSystemProperties",
+                            failureName,
                             message.GetDescriptionText() ?? string.Empty,
                             "dismissed (default)"));
                         return true;

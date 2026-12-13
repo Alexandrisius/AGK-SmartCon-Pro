@@ -24,7 +24,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
     private const int RollbackFamilyCount = 5;
     private const string FamilyPrefix = "SC_JobFam_";
     private const string MapSpec =
-        "{\"select\":{\"nameContains\":\"SC_JobFam_\"},\"mappings\":[{\"source\":{\"name\":\"Ширина\"},\"target\":{\"name\":\"Высота\"}}]}";
+        "{\"select\":{\"nameContains\":\"SC_JobFam_\",\"placedOnly\":false},\"mappings\":[{\"source\":{\"name\":\"Ширина\"},\"target\":{\"name\":\"Высота\"}}]}";
 
     private Document? _document;
     private RevitTransactionService? _transactions;
@@ -288,7 +288,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         UseSharedParameterFile();
         const string targetName = "ЦельНовая";
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"Ширина\"},\"target\":{\"name\":\"" + targetName +
             "\"},\"createTarget\":true}]}";
 
@@ -365,7 +365,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         UseSharedParameterFile();
         const string targetName = "Площадь_новая";
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"" + FamilySeed.AreaParam + "\"},\"target\":{\"name\":\"" +
             targetName + "\"},\"mode\":\"formula\",\"createTarget\":true}]}";
 
@@ -433,7 +433,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         }
 
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"Ширина\"},\"target\":{\"name\":\"НетТакойЦели\"}}]}";
 
         var preview = Runner.Start(
@@ -471,7 +471,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         // type-scoped target with the same name and createTarget=true — the apply
         // would die in AddParameter, so the preview must fail with the collision.
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"Ширина\"},\"target\":{\"name\":\"" +
             FamilySeed.InstanceParam + "\",\"scope\":\"type\"},\"createTarget\":true}]}";
 
@@ -516,7 +516,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         // and that second mapping must become a reported skip, not a unit failure.
         const string targetName = "ЦельНовая";
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"Ширина\"},\"target\":{\"name\":\"" + targetName +
             "\"},\"createTarget\":true}," +
             "{\"source\":{\"name\":\"НетТакогоПараметра\"},\"target\":{\"name\":\"ЦельПропущена\"}," +
@@ -613,7 +613,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         }
 
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"" + FamilySeed.HeightParam + "\"},\"target\":{\"name\":\"ЦельВысота\"},\"createTarget\":true}," +
             "{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"},\"target\":{\"name\":\"ЦельШирина\"},\"createTarget\":true,\"mode\":\"formula_repointed\"}]}";
 
@@ -815,6 +815,55 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
             "PLACEDONLY DID NOT REFUSE: the job started with state " + preview.Job!.State);
     }
 
+    /// <summary>
+    /// Широкий селектор без явного placedOnly по умолчанию включает placedOnly=true,
+    /// а явные unplacedOnly=true и nameStartsWith находят неразмещённые библиотечные семейства.
+    /// </summary>
+    [Test]
+    public async Task FamilyJob_BroadSelector_DefaultsPlacedOnlyTrue_AndSupportsUnplacedOnlyAndPrefix()
+    {
+        if (!SeedFamilies(1))
+        {
+            Skip.Test("Family template or family document creation is unavailable");
+        }
+
+        // Без placedOnly широкий селектор nameContains должен сработать как placedOnly=true
+        // и вернуть selector_empty на документе с одними неразмещёнными семействами.
+        var defaultPreview = Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "map_family_parameters",
+                Mode = JobMode.Preview,
+                SpecJson =
+                    "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+                    "{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"},\"target\":{\"name\":\"" + FamilySeed.HeightParam + "\"}}]}",
+                Options = Options(batchSize: 1)
+            },
+            Doc);
+
+        await Assert.That(defaultPreview.Success).IsFalse();
+        await Assert.That(defaultPreview.Error?.Code).IsEqualTo(JobErrorCodes.SelectorEmpty);
+        await Assert.That(defaultPreview.Error!.Message.Contains("placedOnly")).IsTrue();
+
+        // Явные unplacedOnly:true + nameStartsWith находят библиотечное семейство.
+        var librarySelection = FamilyJobSelectors.Resolve(
+            Doc,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            null,
+            placedOnly: null,
+            nameStartsWith: FamilyPrefix,
+            unplacedOnly: true);
+
+        await Assert.That(librarySelection.Success).IsTrue();
+        await Assert.That(librarySelection.Families.Count).IsEqualTo(1);
+    }
+
     [Test]
     public async Task ProjectBinding_SameGuid_MergesWithFamilyValue()
     {
@@ -946,7 +995,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         // ended CompletedWithFailures and retry_failed_items could never pick
         // the unit. An honest no-op must stay Skipped and the job Completed.
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"НетТакогоПараметра\"},\"target\":{\"name\":\"ЦельNoOp\"}," +
             "\"createTarget\":true,\"skipIfSourceMissing\":true}]}";
 
@@ -1031,7 +1080,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         }
 
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"},\"target\":{\"name\":\"ЦельСрез\"}," +
             "\"createTarget\":true,\"mode\":\"values\"}]}";
 
@@ -1158,7 +1207,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         }
 
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"" + FamilySeed.CodeParam + "\"},\"target\":{\"name\":\"ЦельЛитерал\"}," +
             "\"createTarget\":true,\"mode\":\"formula_repointed\"}]}";
 
@@ -1258,7 +1307,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         }
 
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             // Protected pair: values move, the name never enters the rewrite list.
             "{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"},\"target\":{\"name\":\"ЦельЗащищ\"}," +
             "\"createTarget\":true,\"mode\":\"values\",\"formulaProtect\":true}," +
@@ -1349,7 +1398,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         // into 17 signature groups. matchInstanceSource inherits the scope from
         // THIS family's source parameter — ONE job covers everything.
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"parameters\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"parameters\":[" +
             "{\"name\":\"ЦельТипСкоуп\",\"storageType\":\"text\",\"matchInstanceSource\":\"" + FamilySeed.WidthParam + "\"}," +
             "{\"name\":\"ЦельЭкземпляр\",\"storageType\":\"text\",\"matchInstanceSource\":\"" + FamilySeed.InstanceParam + "\"}]}";
 
@@ -1458,7 +1507,7 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
         }
 
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"parameters\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"parameters\":[" +
             "{\"name\":\"KRTRS_Завод-изготовитель\",\"storageType\":\"text\"," +
             "\"formula\":\"" + sourceName + "\"}]}";
 

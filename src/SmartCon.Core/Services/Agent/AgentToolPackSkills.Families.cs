@@ -139,16 +139,18 @@ public static partial class AgentToolPackSkills
 9. «Массовая правка по десяткам/сотням семейств» — `start_job(action:""map_family_parameters"")`
    (до 200 family units); поштучный тул — для 1–5 семейств.
 10. «Переведи семейство на ФОП заказчика» (семейный путь по умолчанию):
-   отбор ЦЕЛИ — `find_families_with_parameter(includeInstanceParameters:true,
-   parameterScope:""family+"")` — модельные семейства с размещёнными экземплярами, ВКЛЮЧАЯ
+   отбор ЦЕЛИ — `find_families_with_parameter(includeInstanceParameters:true, placedOnly:true,
+   parameterScope:""family+"", summaryOnly:true)` — ТОЛЬКО размещённые модельные семейства, ВКЛЮЧАЯ
    вложенные ОБЩИЕ (familyIsShared — обычные Family проекта: один reload обновляет всех;
-   не-Общие вложения из проекта недостижимы) (марки — отдельно, только по просьбе) →
-   `list_shared_parameters(nameContains:""<часть имени ФОП>"")` → `add_family_parameter(items:[{name,
-   storageType, isShared:true, createDefinition:true, group:""PG_DATA""}, …])` ОДНИМ вызовом →
-   `start_job(action:""map_family_parameters"")` с `createTarget:true`; mode ПО КАЖДОЙ ПАРЕ:
-   формульный источник → `formula_repointed` (формула переносится на цели; createTarget в той же
-   джобе; lookup-таблицы не трогаются), иначе `values` (срез — превью предупредит) → read-back.
-   Спецификация берёт поля-семейные параметры; проектные привязки не нужны.
+   не-Общие вложения из проекта недостижимы) (марки и неразмещённая библиотека — отдельно, только по просьбе) →
+   `list_shared_parameters(nameContains:""<часть имени ФОП>"")` →
+   `start_job(action:""map_family_parameters"", spec:{select:{categoryNames:[…], placedOnly:true}, mappings:[…]})`
+   с `createTarget:true` и `skipIfSourceMissing:true` (одной джобой: `createTarget` наследует scope
+   тип/экземпляр от источника, формульный источник авто-эскалируется в `formula_repointed`, исходные
+   формулы не трогаются) → read-back (`get_family_parameters(sharedOnly:true, compact:true)`).
+   Для **системных семейств** (трубы, воздуховоды, стены — у них нет `.rfa`) сверь существующие проектные
+   привязки целевого ФОП с исходным стандартом (`list_project_parameters(compact:true)`): при расхождении
+   `type↔instance` выровняй через `rebind_project_parameter`, затем перенеси значения через `remap_parameter_values`.
 11. «Сколько семейств на PREFIX_/BP_/BIM_»: `find_families_with_parameter(parameterName:""PREFIX_"",
    match:""prefix"", includeInstanceParameters:true, compact:true, summary:true)` → `byPrefix`,
    `familiesWithoutAnyShared`; перенос — `replace_family_parameter` (не `map_family_parameters`:

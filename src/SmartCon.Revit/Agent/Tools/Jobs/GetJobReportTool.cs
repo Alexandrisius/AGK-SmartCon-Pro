@@ -136,10 +136,10 @@ public sealed class GetJobReportTool : IAgentTool
             autoResolvedFailures = report.AutoResolvedFailures,
             errorCode = report.ErrorCode,
             errorDetail = report.ErrorDetail,
-            offset,
-            limit,
-            hasMore = report.HasMore,
-            nextOffset = report.NextOffset,
+            offset = includeItems ? offset : 0,
+            limit = includeItems ? limit : 0,
+            hasMore = includeItems && report.HasMore,
+            nextOffset = includeItems ? report.NextOffset : (int?)null,
             items = includeItems ? report.Items : null
         };
 
@@ -169,7 +169,7 @@ public sealed class GetJobReportTool : IAgentTool
         return ToolResult.Ok(
             JobToolPayloads.Serialize(payload),
             message,
-            affectedCount: report.Items.Count,
+            affectedCount: includeItems ? report.Items.Count : 0,
             warnings: report.Warnings.Count == 0 ? null : report.Warnings);
     }
 

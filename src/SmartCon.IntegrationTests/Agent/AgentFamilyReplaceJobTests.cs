@@ -195,7 +195,7 @@ public sealed class AgentFamilyReplaceJobTests : RevitApiTest
         var targetGuid = UseSharedParameterFileWithSameNameDefinition();
 
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"replacements\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"replacements\":[" +
             "{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"},\"target\":{\"name\":\"" +
             FamilySeed.WidthParam + "\",\"guid\":\"" + targetGuid.ToString("D") + "\"}}]}";
 
@@ -329,7 +329,7 @@ public sealed class AgentFamilyReplaceJobTests : RevitApiTest
     }
 
     private static string ReplaceSpec(string targetName) =>
-        "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"replacements\":[" +
+        "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"replacements\":[" +
         "{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"},\"target\":{\"name\":\"" + targetName +
         "\"}}]}";
 

@@ -157,15 +157,16 @@ public sealed partial class ToolStormTracker
             return false;
         }
 
-        // The result carries the EFFECTIVE offset/limit (defaults and the cap
-        // applied), so two spellings of the same page share one key.
+        // Учитываем path, project, offset и limit, чтобы разная проекция одного и того же блока не давала ложный дубль.
         data.TryGetProperty("path", out var path);
         data.TryGetProperty("offset", out var offsetValue);
         data.TryGetProperty("limit", out var limitValue);
+        data.TryGetProperty("project", out var projectValue);
         var pathText = path.ValueKind == JsonValueKind.String ? path.GetString()! : "<root>";
         var offset = Text(offsetValue);
         var limit = Text(limitValue);
-        var key = handle.GetString() + "\n" + pathText + "\n" + offset + "\n" + limit;
+        var projectText = FormatProject(projectValue);
+        var key = handle.GetString() + "\n" + pathText + "\n" + projectText + "\n" + offset + "\n" + limit;
 
         var rounds = Rounds(_readRounds, key);
         if (rounds.Count == 0)
@@ -176,10 +177,34 @@ public sealed partial class ToolStormTracker
 
         hints.Add(
             "This same page was already read in round(s) " + Join(rounds) + " (handle " +
-            handle.GetString() + ", path " + pathText + ", offset " + offset + ", limit " + limit +
+            handle.GetString() + ", path " + pathText +
+            (projectText.Length > 0 ? ", project [" + projectText + "]" : string.Empty) +
+            ", offset " + offset + ", limit " + limit +
             "); its content is already in the conversation above — do not read it again.");
         Remember(rounds, round);
         return true;
+    }
+
+    /// <summary>
+    /// Сериализует массив project из ответа read_tool_result в стабильную строку для ключа дедупликации.
+    /// </summary>
+    private static string FormatProject(JsonElement projectValue)
+    {
+        if (projectValue.ValueKind != JsonValueKind.Array)
+            return string.Empty;
+
+        var parts = new List<string>();
+        foreach (var item in projectValue.EnumerateArray())
+        {
+            if (item.ValueKind == JsonValueKind.String)
+            {
+                var text = item.GetString();
+                if (!string.IsNullOrEmpty(text))
+                    parts.Add(text!);
+            }
+        }
+
+        return string.Join(",", parts);
     }
 
     private static string Text(JsonElement value) =>

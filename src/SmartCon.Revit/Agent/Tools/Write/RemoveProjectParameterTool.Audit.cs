@@ -140,13 +140,12 @@ public sealed partial class RemoveProjectParameterTool
                     if (field is null)
                         continue;
 
+                    // Матчим поля спецификаций строго по ParameterId == DefinitionId (без ColumnHeading, который даёт ложные binding_in_use).
                     var parameterId = field.ParameterId;
                     var byId = parameterId is not null
                                && parameterId != ElementId.InvalidElementId
                                && parameterId.GetValue() == row.DefinitionId;
-                    var byName = !byId && string.Equals(
-                        field.ColumnHeading, row.Name, StringComparison.OrdinalIgnoreCase);
-                    if (!byId && !byName)
+                    if (!byId)
                         continue;
 
                     AddUsageName(names, schedule.Name);
@@ -232,10 +231,10 @@ public sealed partial class RemoveProjectParameterTool
                 if (parameterId.GetValue() == row.DefinitionId)
                     return true;
 
-                if (doc.GetElement(parameterId) is ParameterElement ruleParameter
-                    && string.Equals(
-                        ruleParameter.GetDefinition().Name, row.Name,
-                        StringComparison.OrdinalIgnoreCase))
+                // Для общих параметров дополнительно сверяем по GUID, но не матчим чужой ParameterElement только по совпадению имени.
+                if (row.Guid.HasValue
+                    && doc.GetElement(parameterId) is SharedParameterElement sharedRule
+                    && sharedRule.GuidValue == row.Guid.Value)
                 {
                     return true;
                 }

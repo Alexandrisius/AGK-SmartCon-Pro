@@ -107,9 +107,13 @@ public sealed class ReadToolResultTool : IAgentTool
             nextOffset,
             truncated = nextOffset is not null,
             content = content.Substring(offset, length),
+            // В hint явно напоминаем повторить path и project, иначе продолжение с offset применится к сырому корню.
             hint = nextOffset is null
                 ? "End of the stored result."
-                : "Call read_tool_result with offset=" + nextOffset + " to continue."
+                : "Call read_tool_result with the same handle" +
+                  (string.IsNullOrWhiteSpace(path) ? string.Empty : ", path=\"" + path + "\"") +
+                  (projected ? ", project=" + JsonSerializer.Serialize(project) : string.Empty) +
+                  " and offset=" + nextOffset + " to continue."
         };
 
         SmartConLogger.Debug(

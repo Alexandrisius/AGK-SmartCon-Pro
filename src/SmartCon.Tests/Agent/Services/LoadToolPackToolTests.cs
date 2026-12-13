@@ -529,4 +529,36 @@ public sealed class LoadToolPackToolTests
         Assert.False(result.Success);
         Assert.Equal("pack_reserved_empty", result.ErrorCode);
     }
+
+    /// <summary>Повторная загрузка пака не должна дублировать уже отправленные inputSchema инструментов.</summary>
+    [Fact]
+    public async Task Execute_FiltersPackTwice_DeduplicatesSentToolSchemas()
+    {
+        var session = new AgentSessionContext();
+        var tool = CreateTool(session, FiltersRegistry());
+
+        // В FiltersRegistry 9 инструментов, а лимит MaxSchemas = 8:
+        // первый вызов отдаёт 8 схем, второй — 1 оставшуюся (и 8 в schemasAlreadySent),
+        // третий — 0 схем (и все 9 в schemasAlreadySent).
+        var first = await tool.ExecuteAsync(
+            Context(), Parse("{\"pack\":\"filters\"}"), CancellationToken.None);
+        Assert.True(first.Success);
+        Assert.Equal(8, first.Data!.Value.GetProperty("schemas").GetArrayLength());
+        Assert.True(first.Data!.Value.GetProperty("schemasTruncated").GetBoolean());
+
+        var second = await tool.ExecuteAsync(
+            Context(), Parse("{\"pack\":\"filters\"}"), CancellationToken.None);
+        Assert.True(second.Success);
+        var secondData = second.Data!.Value;
+        Assert.Equal(1, secondData.GetProperty("schemas").GetArrayLength());
+        Assert.Equal(8, secondData.GetProperty("schemasAlreadySent").GetArrayLength());
+        Assert.False(secondData.GetProperty("schemasTruncated").GetBoolean());
+
+        var third = await tool.ExecuteAsync(
+            Context(), Parse("{\"pack\":\"filters\"}"), CancellationToken.None);
+        Assert.True(third.Success);
+        var thirdData = third.Data!.Value;
+        Assert.Equal(0, thirdData.GetProperty("schemas").GetArrayLength());
+        Assert.Equal(9, thirdData.GetProperty("schemasAlreadySent").GetArrayLength());
+    }
 }

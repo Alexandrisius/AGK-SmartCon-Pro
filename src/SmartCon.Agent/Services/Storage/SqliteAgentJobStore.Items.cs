@@ -106,12 +106,16 @@ ORDER BY seq;";
 SELECT state,
        COUNT(*),
        COALESCE(SUM(not_verifiable), 0),
-       COALESCE(SUM(CASE WHEN error_code = @staleCode THEN 1 ELSE 0 END), 0)
+       COALESCE(SUM(CASE WHEN error_code = @staleCode THEN 1 ELSE 0 END), 0),
+       COALESCE(SUM(CASE WHEN apply_warnings_json IS NOT NULL
+                         THEN (LENGTH(apply_warnings_json) - LENGTH(REPLACE(apply_warnings_json, @autoMarker, ''))) / LENGTH(@autoMarker)
+                         ELSE 0 END), 0)
 FROM job_items
 WHERE job_id = @jobId
 GROUP BY state;";
             command.Parameters.AddWithValue("@jobId", jobId.ToString("D"));
             command.Parameters.AddWithValue("@staleCode", JobErrorCodes.PreviewStale);
+            command.Parameters.AddWithValue("@autoMarker", JobTotals.AutoResolvedFailureMarker);
 
             var total = 0;
             var previewed = 0;
@@ -127,6 +131,7 @@ GROUP BY state;";
             var stale = 0;
             var pending = 0;
             var incomplete = 0;
+            var autoResolvedFailures = 0;
 
             using var reader = command.ExecuteReader();
             while (reader.Read())
@@ -135,9 +140,11 @@ GROUP BY state;";
                 var count = reader.GetInt32(1);
                 var notVerif = reader.GetInt32(2);
                 var staleCount = reader.GetInt32(3);
+                var autoResolvedCount = reader.GetInt32(4);
 
                 total += count;
                 notVerifiable += notVerif;
+                autoResolvedFailures += autoResolvedCount;
 
                 if (state is JobItemState.Previewed or JobItemState.Applying or JobItemState.Done
                     or JobItemState.Skipped or JobItemState.Failed or JobItemState.Mismatch
@@ -203,7 +210,8 @@ GROUP BY state;";
                 AppliedBefore = appliedBefore,
                 Stale = stale,
                 Pending = pending,
-                Incomplete = incomplete
+                Incomplete = incomplete,
+                AutoResolvedFailures = autoResolvedFailures
             });
         }
     }

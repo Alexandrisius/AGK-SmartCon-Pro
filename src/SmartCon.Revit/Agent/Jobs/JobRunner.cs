@@ -33,6 +33,8 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
     private readonly Dictionary<Guid, HashSet<int>> _finalVerifiedSeqs = new();
     /// <summary>Последний проверенный Seq упавшего юнита в RetryFailed для продолжения хвоста при срабатывании лимита 15 с.</summary>
     private readonly Dictionary<Guid, int> _retryCursorSeqs = new();
+    /// <summary>Момент последнего предупреждения WarnWhenStalled на джобу (cooldown 60 с против спама в smartcon.log).</summary>
+    private readonly Dictionary<Guid, DateTime> _lastStalledWarnUtc = new();
 
     private Guid? _activeJobId;
     private volatile bool _sliceInFlight;
@@ -272,6 +274,7 @@ public sealed partial class JobRunner : IJobScheduler, IJobRecovery
                     _previewWarnings.Remove(jobId);
                     _finalVerifiedSeqs.Remove(jobId);
                     _retryCursorSeqs.Remove(jobId);
+                    _lastStalledWarnUtc.Remove(jobId);
                 }
 
                 Sync(_store.AppendEventAsync(jobId, JobEventTypes.Cancelled, null, CancellationToken.None));

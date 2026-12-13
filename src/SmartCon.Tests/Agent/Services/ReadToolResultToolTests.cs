@@ -257,6 +257,47 @@ public sealed class ReadToolResultToolTests
         Assert.Equal("offset_out_of_range", result.ErrorCode);
     }
 
+    /// <summary>Проекция массива объектов должна возвращать построчный массив записей, а не колоночный объект.</summary>
+    [Fact]
+    public async Task Execute_ProjectionOverArray_ReturnsRowOrientedObjects()
+    {
+        var tool = CreateTool(
+            "{\"data\":{\"parameters\":[{\"name\":\"A\",\"isShared\":true,\"extra\":1},{\"name\":\"B\",\"isShared\":false,\"extra\":2}]}}");
+
+        var result = await tool.ExecuteAsync(
+            Context(),
+            Parse("{\"handle\":\"call_1\",\"path\":\"data.parameters\",\"project\":[\"name\",\"isShared\"]}"),
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        using var projected = JsonDocument.Parse(result.Data!.Value.GetProperty("content").GetString()!);
+        Assert.Equal(JsonValueKind.Array, projected.RootElement.ValueKind);
+        Assert.Equal(2, projected.RootElement.GetArrayLength());
+        Assert.Equal("A", projected.RootElement[0].GetProperty("name").GetString());
+        Assert.True(projected.RootElement[0].GetProperty("isShared").GetBoolean());
+        Assert.Equal("B", projected.RootElement[1].GetProperty("name").GetString());
+        Assert.False(projected.RootElement[1].GetProperty("isShared").GetBoolean());
+    }
+
+    /// <summary>Подсказка пагинации read_tool_result должна напоминать повторить path и project.</summary>
+    [Fact]
+    public async Task Execute_TruncatedProjectedResult_HintIncludesPathAndProject()
+    {
+        var tool = CreateTool(
+            "{\"data\":{\"parameters\":[{\"name\":\"" + new string('x', 80) + "\",\"isShared\":true}]}}");
+
+        var result = await tool.ExecuteAsync(
+            Context(),
+            Parse("{\"handle\":\"call_1\",\"path\":\"data.parameters\",\"project\":[\"name\",\"isShared\"],\"limit\":20}"),
+            CancellationToken.None);
+
+        Assert.True(result.Success);
+        var hint = result.Data!.Value.GetProperty("hint").GetString()!;
+        Assert.Contains("path=\"data.parameters\"", hint, StringComparison.Ordinal);
+        Assert.Contains("project=[\"name\",\"isShared\"]", hint, StringComparison.Ordinal);
+        Assert.Contains("offset=20", hint, StringComparison.Ordinal);
+    }
+
     private sealed class FakeBlobStore : IAgentToolResultBlobStore
     {
         private readonly string? _payload;

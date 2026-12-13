@@ -73,9 +73,21 @@ public sealed partial class JobRunner
             return;
         }
 
-        var idleSeconds = (DateTime.UtcNow - job.UpdatedAt).TotalSeconds;
+        var now = DateTime.UtcNow;
+        var idleSeconds = (now - job.UpdatedAt).TotalSeconds;
         if (idleSeconds > 30)
         {
+            // Ограничиваем частоту предупреждений до одного раза в 60 с на джобу, чтобы не забивать smartcon.log.
+            lock (_gate)
+            {
+                if (_lastStalledWarnUtc.TryGetValue(job.JobId, out var lastWarn)
+                    && (now - lastWarn).TotalSeconds < 60)
+                {
+                    return;
+                }
+
+                _lastStalledWarnUtc[job.JobId] = now;
+            }
             SmartConLogger.Warn(
                 "Job " + job.JobId.ToString("D") + " has not advanced for " +
                 idleSeconds.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) +
@@ -100,6 +112,7 @@ public sealed partial class JobRunner
                 _previewWarnings.Remove(job.JobId);
                 _finalVerifiedSeqs.Remove(job.JobId);
                 _retryCursorSeqs.Remove(job.JobId);
+                _lastStalledWarnUtc.Remove(job.JobId);
             }
 
             Sync(_store.MarkFinishedAsync(job.JobId, JobState.Failed, code, detail, CancellationToken.None));

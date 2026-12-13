@@ -130,6 +130,14 @@ internal static class AgentResultPath
                 return null;
         }
 
+        // Если базовый узел — массив объектов (например data.parameters или data.families),
+        // возвращаем построчный массив [{"name":...,"isShared":...}], чтобы постраничная обрезка по offset
+        // не разрывала колонки между страницами.
+        if (baseNode is JsonArray baseArray)
+        {
+            return ProjectArray(baseArray, paths, out error);
+        }
+
         var result = new JsonObject();
         foreach (var path in paths)
         {
@@ -150,6 +158,66 @@ internal static class AgentResultPath
         }
 
         return result;
+    }
+
+    /// <summary>
+    /// Проецирует массив записей в построчный JsonArray из JsonObject по заданным путям.
+    /// Проверяет, что каждый запрошенный путь существует хотя бы у одного элемента непустого массива.
+    /// </summary>
+    private static JsonArray? ProjectArray(
+        JsonArray baseArray,
+        IReadOnlyList<string> paths,
+        out string? error)
+    {
+        error = null;
+        var parsedPaths = new List<(string Path, string[] Segments)>(paths.Count);
+        foreach (var path in paths)
+        {
+            var segments = SplitPath(path);
+            if (segments.Length == 0)
+            {
+                error = "Projection path is empty.";
+                return null;
+            }
+
+            parsedPaths.Add((path, segments));
+        }
+
+        var matchedAny = new bool[parsedPaths.Count];
+        var rows = new JsonArray();
+        foreach (var item in baseArray)
+        {
+            var row = new JsonObject();
+            for (var p = 0; p < parsedPaths.Count; p++)
+            {
+                var (path, segments) = parsedPaths[p];
+                if (TryResolveProjected(item, segments, 0, out var value))
+                {
+                    matchedAny[p] = true;
+                    row[path] = Clone(value);
+                }
+                else
+                {
+                    row[path] = null;
+                }
+            }
+
+            rows.Add(row);
+        }
+
+        if (baseArray.Count > 0)
+        {
+            for (var p = 0; p < parsedPaths.Count; p++)
+            {
+                if (!matchedAny[p])
+                {
+                    error = "Path '" + parsedPaths[p].Path + "' was not found in the stored result.";
+                    return null;
+                }
+            }
+        }
+
+        return rows;
     }
 
     private static bool TryResolveProjected(

@@ -378,4 +378,35 @@ public sealed partial class AgentFamilyReadToolsTests
         await Assert.That(emptyData.GetProperty("matchedCount").GetInt32()).IsEqualTo(0);
         await Assert.That(emptyData.GetProperty("parameters").GetArrayLength()).IsEqualTo(0);
     }
+
+    /// <summary>
+    /// Проверяет, что sharedOnly=true в get_family_parameters отсекает необщие параметры семейства,
+    /// а summaryOnly=true в find_families_with_parameter возвращает агрегаты без списка семейств.
+    /// </summary>
+    [Test]
+    public async Task GetFamilyParameters_SharedOnly_AndFindFamilies_SummaryOnly()
+    {
+        var getTool = new GetFamilyParametersTool(new StubRevitContext(Doc));
+        var sharedOnly = getTool.ExecuteForTests(
+            Doc,
+            Parse("{\"familyId\":" + Seed.FamilyId + ",\"sharedOnly\":true,\"includeValues\":false}"),
+            CancellationToken.None);
+
+        await Assert.That(sharedOnly.Success).IsTrue();
+        var parameters = Data(sharedOnly).GetProperty("parameters").EnumerateArray().ToList();
+        // Ширина/Высота — необщие параметры семейства; с sharedOnly=true ни одного необщего параметра быть не должно.
+        await Assert.That(parameters.All(p => p.GetProperty("isShared").GetBoolean())).IsTrue();
+
+        var findTool = new FindFamiliesWithParameterTool(new StubRevitContext(Doc));
+        var summary = findTool.ExecuteForTests(
+            Doc,
+            Parse("{\"parameterName\":\"" + FamilySeed.WidthParam + "\",\"summaryOnly\":true}"),
+            CancellationToken.None);
+
+        await Assert.That(summary.Success).IsTrue();
+        var summaryData = Data(summary);
+        await Assert.That(summaryData.GetProperty("summaryOnly").GetBoolean()).IsTrue();
+        await Assert.That(summaryData.GetProperty("total").GetInt32()).IsGreaterThanOrEqualTo(1);
+        await Assert.That(summaryData.TryGetProperty("families", out _)).IsFalse();
+    }
 }

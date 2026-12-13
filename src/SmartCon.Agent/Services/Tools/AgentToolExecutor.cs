@@ -130,6 +130,8 @@ public sealed partial class AgentToolExecutor : IToolExecutor
             || string.Equals(previous, current, StringComparison.Ordinal)
             || result.ErrorCode is null
             || !result.ErrorCode.EndsWith("_not_found", StringComparison.Ordinal)
+            || string.Equals(result.ErrorCode, "parameter_not_found", StringComparison.Ordinal)
+            || string.Equals(result.ErrorCode, "definition_not_found", StringComparison.Ordinal)
             || (result.Message?.IndexOf("documentVersion", StringComparison.Ordinal) ?? -1) >= 0)
         {
             return result;

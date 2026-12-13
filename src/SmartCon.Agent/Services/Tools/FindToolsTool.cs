@@ -63,12 +63,14 @@ public sealed partial class FindToolsTool : IAgentTool
     };
 
     private readonly IToolRouter _router;
+    private readonly AgentSessionContext? _sessionContext;
 
     private IToolRegistry? _registry;
 
-    public FindToolsTool(IToolRouter router)
+    public FindToolsTool(IToolRouter router, AgentSessionContext? sessionContext = null)
     {
         _router = router ?? throw new ArgumentNullException(nameof(router));
+        _sessionContext = sessionContext;
         Definition = BuildDefinition();
     }
 
@@ -447,7 +449,7 @@ public sealed partial class FindToolsTool : IAgentTool
         return false;
     }
 
-    private static List<Dictionary<string, object?>> Cards(
+    private List<Dictionary<string, object?>> Cards(
         IEnumerable<AgentToolDefinition> definitions,
         IReadOnlyList<string> fields,
         AgentToolContext context,
@@ -475,6 +477,14 @@ public sealed partial class FindToolsTool : IAgentTool
                            : AgentToolPacks.PackOfTool(definition.Name)?.Name;
             var hasSkill = !string.IsNullOrEmpty(packName)
                            && AgentToolPackSkills.TryGet(packName!, out _);
+            var includesInputSchema = selected.Any(
+                f => string.Equals(f, "inputSchema", StringComparison.OrdinalIgnoreCase));
+            var schemaExplicitlyRequested = fields.Any(
+                f => string.Equals(f, "inputSchema", StringComparison.OrdinalIgnoreCase));
+            var schemaAlreadySent = includesInputSchema
+                                    && !schemaExplicitlyRequested
+                                    && _sessionContext is not null
+                                    && _sessionContext.SentToolSchemas.Contains(definition.Name);
             var card = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
             {
                 ["name"] = definition.Name,
@@ -489,9 +499,19 @@ public sealed partial class FindToolsTool : IAgentTool
                 ["examples"] = definition.Examples,
                 ["synonyms"] = definition.Synonyms,
                 ["timeoutMs"] = definition.TimeoutMs,
-                ["alreadyAvailable"] = context.ActiveToolNames.Contains(definition.Name),
-                ["inputSchema"] = ParseSchema(definition.InputSchemaJson)
+                ["alreadyAvailable"] = context.ActiveToolNames.Contains(definition.Name)
             };
+            if (schemaAlreadySent)
+            {
+                // Схема уже в контексте этой сессии — не дублируем 9 КБ JSON повторно.
+                card["schemaAlreadySent"] = true;
+            }
+            else if (includesInputSchema)
+            {
+                card["inputSchema"] = ParseSchema(definition.InputSchemaJson);
+                _sessionContext?.SentToolSchemas.Add(definition.Name);
+            }
+
             if (definition.BatchAnalogue is not null)
                 card["batchAnalogue"] = definition.BatchAnalogue;
 
@@ -501,6 +521,9 @@ public sealed partial class FindToolsTool : IAgentTool
                 if (card.TryGetValue(field, out var value))
                     projected[field] = value;
             }
+
+            if (schemaAlreadySent)
+                projected["schemaAlreadySent"] = true;
 
             result.Add(projected);
         }

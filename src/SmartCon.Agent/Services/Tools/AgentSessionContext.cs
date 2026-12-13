@@ -123,6 +123,12 @@ public sealed class AgentSessionContext
     public HashSet<string> SentPackSkills { get; } = new(StringComparer.Ordinal);
 
     /// <summary>
+    /// Имена инструментов, чья полная JSON-схема inputSchema уже была отправлена в этой сессии
+    /// через find_tools или load_tool_pack (защищает контекст от повторной отправки 9 КБ схем вроде start_job).
+    /// </summary>
+    public HashSet<string> SentToolSchemas { get; } = new(StringComparer.Ordinal);
+
+    /// <summary>
     /// Marks a tool as loaded and moves it to the most-recent position, so an
     /// explicit load or an actual call survives the request cap even when the
     /// conversation has already loaded more tools than one request can carry.
@@ -192,6 +198,7 @@ public sealed class AgentSessionContext
         LoadedToolNames.Clear();
         PendingToolNames.Clear();
         SentPackSkills.Clear();
+        SentToolSchemas.Clear();
         FrozenToolNames.Clear();
         ToolSetFrozen = false;
         LastDocumentVersion = null;

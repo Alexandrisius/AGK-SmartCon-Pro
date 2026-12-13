@@ -200,11 +200,13 @@ public static partial class AgentToolPackSkills
 
 ### Карта тулов
 - `set_parameters` — `items[{elementId, parameter|guid, value, scope: instance|type, unit}]` ≤500, `dryRun`, `atomic`.
-- `remap_parameter_values` — перенос: `mapping[{source{name,guid,scope}, target{name,guid,scope}}]` ≤20,
+- `remap_parameter_values` — перенос: `mapping[{source{name,guid,scope}, target{name,guid,scope}, scope?}]` ≤20
+  (`scope` на уровне пары — shorthand для обеих сторон),
   `filter{categories,levelIds,typeIds,familyIds,familyNames,limit}` ≤500; `offset` листает дальше
   limit (повторяйте до исчезновения `hasMore`). `familyNames` — стабильный ключ размещённых
   экземпляров (familyId меняется при каждой перезагрузке семейства).
-- `list_project_parameters` — проектные биндинги: имя, isShared, GUID, bindingType, категории.
+- `list_project_parameters` — проектные биндинги: имя, isShared, GUID, bindingType, категории
+  (`compact:true` или `includeCategories:false` возвращает `categoriesCount` вместо длинных списков, чтобы все биндинги влезли в один вызов).
 - `get_parameter_usage` — обратный индекс: имена[]/guids[]/`namePrefix` → в каких
   спецификациях полем и в каких фильтрах видов участвует каждый параметр (одним вызовом;
   матрица влияния для миграции/удаления, вместо обхода по одному GUID).
@@ -261,6 +263,10 @@ public static partial class AgentToolPackSkills
 4. Новый общий параметр: `list_shared_parameters` → `add_project_shared_parameter` → `list_project_parameters`.
    Ответ `shared_parameter_file_missing` — ФОП не подключён: спросите у пользователя путь и вызовите
    `set_shared_parameter_file(path, dryRun:true)` → после подтверждения `dryRun:false` → повторите шаг.
+5. Системные семейства (трубы, воздуховоды, стены) при миграции ФОП — «перепривяжи некорректные параметры проекта чтобы были аналогами исходных»:
+   `list_project_parameters(compact:true)` → сопоставь существующие целевые привязки с исходными по `bindingType` (тип↔экземпляр) и категориям →
+   выровняй расхождения через `rebind_project_parameter` (значения сбросятся, поэтому перепривязка строго ДО переноса) →
+   перенеси значения `remap_parameter_values` с нужным `scope`. Не удаляй посторонние параметры шаблона без явной просьбы пользователя.
 
 ### Что нельзя
 - Писать числовое значение без единиц и удивляться масштабу.

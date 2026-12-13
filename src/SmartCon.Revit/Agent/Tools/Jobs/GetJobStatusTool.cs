@@ -159,13 +159,15 @@ public sealed class GetJobStatusTool : IAgentTool
             includeWarnings: false);
         var totals = JobToolPayloads.Totals(job);
         var summary = totals.Done + " done, " + totals.Skipped + " skipped, " +
-                      totals.Failed + " failed, " + totals.Mismatch + " mismatch";
+                      totals.Failed + " failed, " + totals.Mismatch + " mismatch" +
+                      (totals.AutoResolvedFailures > 0
+                          ? ", " + totals.AutoResolvedFailures + " AUTO-RESOLVED Revit dialog(s)"
+                          : string.Empty);
 
-        // ETA in the message: a long job must be distinguishable from a hung one
-        // without waiting for a timeout (live agent run: 200+ units, no signal).
+        // Показываем ETA только пока джоба реально выполняется, используя фактический остаток юнитов.
         var pace = JobToolPayloads.PaceOf(job, totals);
-        var pending = totals.Pending + totals.Previewed;
-        var etaText = pace is null || pending <= 0
+        var pending = JobToolPayloads.RemainingUnits(job, totals);
+        var etaText = !JobStateMachine.NeedsPump(job.State) || pace is null || pending <= 0
             ? string.Empty
             : " Pace: " + pace.Value.ToString("0.##", CultureInfo.InvariantCulture) +
               " unit(s)/min, ~" + Math.Ceiling(pending / pace.Value) + " min left for " +

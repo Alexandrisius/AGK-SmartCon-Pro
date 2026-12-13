@@ -361,4 +361,56 @@ public sealed class ToolResultBudgetTests
 
         Assert.Equal(json, ToolResultBudget.InjectResultHandle(json, "call_7"));
     }
+
+    /// <summary>После нескольких делений массива пополам message должен содержать финальный счётчик returned, а не значение 1-й итерации.</summary>
+    [Fact]
+    public void Serialize_MultiHalving_UpdatesMessageCountToFinalReturned()
+    {
+        var parameters = Enumerable.Range(0, 64)
+            .Select(i => new { name = "Param_" + i, payload = new string('p', 120) })
+            .ToArray();
+        var result = ToolResult.Ok(
+            JsonSerializer.SerializeToElement(new { total = 64, returned = 64, parameters }),
+            "Read 64 of 64");
+
+        var json = ToolResultBudget.Serialize(result, maxCharacters: 2500, resultHandle: "call_1");
+
+        using var doc = JsonDocument.Parse(json);
+        var data = doc.RootElement.GetProperty("data");
+        var actualReturned = data.GetProperty("parametersReturned").GetInt32();
+        Assert.True(actualReturned < 32, "expected more than one halving, got " + actualReturned);
+        var message = doc.RootElement.GetProperty("message").GetString()!;
+        Assert.Contains("[truncated: " + actualReturned + " of 64 parameters returned", message, StringComparison.Ordinal);
+    }
+
+    /// <summary>Огромный корневой массив warnings не должен выбивать minimal-конверт и стирать hasMore/nextOffset.</summary>
+    [Fact]
+    public void Serialize_HugeRootWarnings_PreservesHasMoreAndNextOffset()
+    {
+        var warnings = Enumerable.Range(0, 120)
+            .Select(i => "Element " + i + ": No parameter with GUID 11c1d256-baa8-490d-86b8-16414179335b found on element.")
+            .ToArray();
+        var result = ToolResult.Ok(
+            JsonSerializer.SerializeToElement(new
+            {
+                offset = 0,
+                hasMore = true,
+                nextOffset = 500,
+                total = 500,
+                returned = 500,
+                skipped = new[] { new { id = 1, reason = "empty" } }
+            }),
+            "25 change(s) applied, 475 skipped, 0 failed.",
+            affectedCount: 25,
+            warnings: warnings);
+
+        var json = ToolResultBudget.Serialize(result, maxCharacters: 3000, resultHandle: "call_w");
+
+        Assert.True(json.Length <= 3000, "trimmed json must fit budget, was " + json.Length);
+        using var doc = JsonDocument.Parse(json);
+        var data = doc.RootElement.GetProperty("data");
+        Assert.True(data.GetProperty("hasMore").GetBoolean());
+        Assert.Equal(500, data.GetProperty("nextOffset").GetInt32());
+        Assert.Equal(120, data.GetProperty("warningsTotal").GetInt32());
+    }
 }

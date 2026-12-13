@@ -63,6 +63,7 @@ internal static class JobToolPayloads
             // #432: applied targets no project-side read can verify; separate from
             // mismatch ("unknown" is not "wrong").
             notVerified = totals.NotVerifiable,
+            autoResolvedFailures = totals.AutoResolvedFailures,
             undone = totals.Undone,
             undoFailed = totals.UndoFailed,
             appliedBefore = totals.AppliedBefore,
@@ -81,7 +82,7 @@ internal static class JobToolPayloads
                 ? (int)((job.FinishedAt ?? job.UpdatedAt) - job.StartedAt.Value).TotalMilliseconds
                 : (int?)(null),
             unitsPerMinute = PaceOf(job, totals),
-            interruptedUnits = job.CancelRequested ? totals.Pending + totals.Previewed : 0,
+            interruptedUnits = job.CancelRequested ? RemainingUnits(job, totals) : 0,
             previewDigest = preview?.Digest,
             previewExpiresAtUtc = preview?.ExpiresAtUtc,
             sample = includeSample ? preview?.Sample : null,
@@ -105,6 +106,18 @@ internal static class JobToolPayloads
             next = NextHint(job)
         };
     }
+
+    /// <summary>
+    /// Возвращает фактическое число оставшихся юнитов для текущей активной фазы джобы
+    /// (totals.Previewed является накопительным счётчиком и не должен суммироваться с Pending).
+    /// </summary>
+    internal static int RemainingUnits(JobRecord job, JobTotals totals) =>
+        job.State switch
+        {
+            JobState.PreviewRunning => totals.Pending,
+            JobState.Running or JobState.Cancelling => Math.Max(0, totals.WillChange - totals.Done),
+            _ => 0
+        };
 
     internal static double? PaceOf(JobRecord job, JobTotals totals)
     {
@@ -191,9 +204,9 @@ internal static class JobToolPayloads
 
         return job.State switch
         {
-            JobState.PreviewRunning => "wait: call get_job_status (waitSeconds=10) until state=PreviewReady",
-        JobState.PreviewReady => PreviewReadyHint(job),
-        JobState.Running => "wait: call get_job_status (waitSeconds=10) until a terminal state",
+            JobState.PreviewRunning => "wait: call get_job_status (waitSeconds=2700) until state=PreviewReady",
+            JobState.PreviewReady => PreviewReadyHint(job),
+            JobState.Running => "wait: call get_job_status (waitSeconds=2700) until a terminal state",
         JobState.Cancelling => "wait: the runner is stopping between units",
         JobState.Interrupted =>
             "resume: call start_job with action, resumeJobId, dryRun=false",

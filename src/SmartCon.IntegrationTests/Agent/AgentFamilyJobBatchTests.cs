@@ -26,7 +26,7 @@ public sealed partial class AgentFamilyJobBatchTests : RevitApiTest
     private const string FamilyPrefix = "SC_JobBatch_";
 
     private static readonly string MapSpec =
-        "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+        "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
         "{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"}," +
         "\"target\":{\"name\":\"" + FamilySeed.HeightParam + "\"}}]}";
 
@@ -385,7 +385,7 @@ public sealed partial class AgentFamilyJobBatchTests : RevitApiTest
                 dryRun = true,
                 spec = new
                 {
-                    select = new { categoryNames = new[] { categoryName } },
+                    select = new { categoryNames = new[] { categoryName }, placedOnly = false },
                     mappings = new[]
                     {
                         new
@@ -444,7 +444,7 @@ public sealed partial class AgentFamilyJobBatchTests : RevitApiTest
         dryRun = true,
         spec = new
         {
-            select = new { nameContains = FamilyPrefix },
+            select = new { nameContains = FamilyPrefix, placedOnly = false },
             mappings = new[]
             {
                 new

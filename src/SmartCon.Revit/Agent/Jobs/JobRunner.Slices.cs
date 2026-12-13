@@ -99,6 +99,8 @@ public sealed partial class JobRunner
             if (updates.Count > 0)
             {
                 Sync(_store.UpdateItemsAsync(job.JobId, updates, CancellationToken.None));
+                // Обновляем jobs.updated_at и lease во время длинного превью, чтобы WarnWhenStalled не спамил о «зависшей» джобе.
+                Sync(_store.RenewLeaseAsync(job.JobId, DateTime.UtcNow.AddSeconds(60), CancellationToken.None));
             }
 
             if (IsOverBudget(started, budget) || singleBatchPerSlice)

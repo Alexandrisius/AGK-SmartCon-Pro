@@ -183,6 +183,13 @@ public sealed partial class AgentOrchestrator
     /// </summary>
     private void UnmarkSkillPacksOutsideProjection(AgentCompactionResult compaction)
     {
+        if (compaction.Changed)
+        {
+            // Любая компакция могла замаскировать ранние ответы find_tools/load_tool_pack со схемами,
+            // даже если ни один pack-skill не покинул проекцию — сбрасываем кэш отправленных схем.
+            _sessionContext.SentToolSchemas.Clear();
+        }
+
         if (compaction.SkillPacksToResend.Count == 0)
             return;
 
@@ -194,9 +201,11 @@ public sealed partial class AgentOrchestrator
         }
 
         if (removed.Count > 0)
+        {
             SmartConLogger.Info(
                 "Agent pack skill(s) left the projection after compaction and will be " +
                 "re-sent on the next load or write: " + string.Join(", ", removed));
+        }
     }
 
     /// <summary>

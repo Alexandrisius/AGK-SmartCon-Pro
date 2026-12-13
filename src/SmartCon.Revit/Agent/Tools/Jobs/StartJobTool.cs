@@ -39,7 +39,7 @@ public sealed class StartJobTool : IAgentTool
             "viewIds": { "type": "array", "items": { "type": "integer" } },
             "elementIds": { "type": "array", "items": { "type": "integer" } },
             "nameContains": { "type": "string" },
-            "nameStartsWith": { "type": "string" },
+            "nameStartsWith": { "type": "string", "description": "Prefix match on name (supported by rename_views and family jobs)" },
             "nameEndsWith": { "type": "string" },
             "viewTypes": { "type": "array", "items": { "type": "string" } },
             "types": { "type": "array", "items": { "type": "string" } },
@@ -63,7 +63,8 @@ public sealed class StartJobTool : IAgentTool
             "familyNames": { "type": "array", "items": { "type": "string" }, "maxItems": 200, "description": "Family names to include; stable across reloads (preferred over familyIds which change on every reload). set_parameters: any-of — one job over several families" },
             "categoryIds": { "type": "array", "items": { "type": "integer" } },
             "categoryNames": { "type": "array", "items": { "type": "string" }, "description": "Category display names, OST_* enum names or ids; set_parameters and the family jobs (add_family_parameter, map_family_parameters) accept them; the alias \"categories\" works on the same actions" },
-            "placedOnly": { "type": "boolean", "default": false, "description": "Family jobs only: narrow the job to families with at least one placed instance - \"migrate all families\" means the placed ones first, the unplaced library is a separate later stage" },
+            "placedOnly": { "type": "boolean", "description": "Family jobs only: narrow to families with at least one placed instance. Defaults to TRUE for broad selectors (categoryNames/nameContains/nameStartsWith without familyNames/familyIds) so the unplaced library is skipped unless you pass placedOnly:false" },
+            "unplacedOnly": { "type": "boolean", "default": false, "description": "Family jobs only: narrow to UNPLACED library families (for a separate second stage after placed families)" },
             "typeIds": { "type": "array", "items": { "type": "integer" } },
             "familyName": { "type": "string" },
             "typeName": { "type": "string" },
@@ -131,10 +132,10 @@ public sealed class StartJobTool : IAgentTool
               },
               "mode": { "type": "string", "enum": ["values", "formula", "formula_repointed"] },
               "typeNames": { "type": "array", "items": { "type": "string" } },
-              "createTarget": { "type": "boolean", "default": false, "description": "Create the missing target parameter from a shared definition (source spec/group); a definition written to the shared parameter file is not reverted by job undo" },
+              "createTarget": { "type": "boolean", "default": false, "description": "Create the missing target parameter from a shared definition (inherits the source's scope — type or instance — as well as spec and group unless targetGroup overrides the group); a definition written to the shared parameter file is not reverted by job undo" },
               "skipIfSourceMissing": { "type": "boolean", "default": false, "description": "A mapping whose source parameter is absent in a family becomes a reported skip instead of failing that family unit - one universal mapping list covers families with different parameter signatures" },
               "formulaSnapshot": { "type": "boolean", "default": false, "description": "Intentional static snapshot of a formula-driven source: opts the mapping OUT of the values-to-formula_repointed auto-escalation" },
-              "formulaProtect": { "type": "boolean", "default": false, "description": "Never rewrite this mapping's source name inside OTHER parameters' formulas - the hybrid duplicate keeps reading the original source (e.g. a size_lookup key argument) until the removal stage; values still transfer. Note: size_lookup key arguments match table columns BY ORDER (Autodesk docs), so a plain repoint is value-safe when the target carries the same values - this flag is the explicit hybrid choice" },
+              "formulaProtect": { "type": "boolean", "default": false, "description": "Affects ONLY the target formulas built by formula_repointed (existing source parameter formulas are NEVER modified): never rewrite this mapping's source name inside OTHER target formulas - the hybrid duplicate keeps reading the original source (e.g. a size_lookup key argument) until the removal stage; values still transfer. Note: size_lookup key arguments match table columns BY ORDER (Autodesk docs), so a plain repoint is value-safe when the target carries the same values - this flag is the explicit hybrid choice" },
               "targetGroup": { "type": "string", "description": "Parameter group for a createTarget parameter (PG_DATA, PG_TEXT, PG_GEOMETRY, ...); without it the created target inherits the SOURCE's group - a vendor text parameter sitting in the wrong group would drag the duplicate there too. The family-side group only: a project shared-parameter binding of the same GUID still owns what the properties palette shows" },
               "formulaUnit": { "type": "string", "description": "Explicit unit constant for formula_repointed when the target spec differs from the source (Autodesk: a bare 1 makes Revit guess units): formulaUnit=mm wraps a Length formula as '(F) / 1 mm' (number of mm) or a Number as '(F) * 1 mm' (length). Use for a customer parameter of a different data type" }
             }
@@ -443,11 +444,11 @@ public sealed class StartJobTool : IAgentTool
                     : " " + JobToolPayloads.PreviewReadyHint(job)),
             JobState.PreviewRunning =>
                 "Preview still running after " + (SettleWaitMs / 1000) +
-                " s. Call get_job_status (waitSeconds=10) to follow progress.",
+                " s. Call get_job_status (waitSeconds=2700) to follow progress.",
             JobState.Running =>
                 "Job still running: " + totals.Done + " done, " + totals.Failed + " failed, " +
                 totals.Mismatch + " mismatch" + PaceText(job, totals) +
-                ". Call get_job_status (waitSeconds=10) until the state " +
+                ". Call get_job_status (waitSeconds=2700) until the state " +
                 "is terminal and mustVerify=false; do not report it as finished before that.",
             JobState.Completed or JobState.CompletedWithFailures or JobState.CompletedUnverified =>
                 "Job finished: " + job.State + " — " + totals.Done + " done, " + totals.Skipped +
@@ -486,11 +487,14 @@ public sealed class StartJobTool : IAgentTool
     /// </summary>
     private static string PaceText(JobRecord job, JobTotals totals)
     {
+        if (!JobStateMachine.NeedsPump(job.State))
+            return string.Empty;
+
         var pace = JobToolPayloads.PaceOf(job, totals);
         if (pace is null)
             return string.Empty;
 
-        var pending = totals.Pending + totals.Previewed;
+        var pending = JobToolPayloads.RemainingUnits(job, totals);
         return pending <= 0
             ? " (pace " + pace.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) + " unit(s)/min)"
             : " (pace " + pace.Value.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +

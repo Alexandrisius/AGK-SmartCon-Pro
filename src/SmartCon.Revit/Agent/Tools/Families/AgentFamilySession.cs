@@ -27,14 +27,15 @@ internal sealed partial class AgentFamilySession : IDisposable
         Document projectDoc,
         RevitFamily family,
         Document familyDoc,
-        SmartCon.Core.Services.Interfaces.IRevitContext? revitContext)
+        SmartCon.Core.Services.Interfaces.IRevitContext? revitContext,
+        AgentFamilyFailuresSuppressor failures)
     {
         ProjectDoc = projectDoc;
         FamilyDoc = familyDoc;
         FamilyName = family.Name;
         _revitContext = revitContext;
-        // Подавляем известные безопасные предупреждения при загрузке/редактировании семейства.
-        _failures = AgentFamilyFailuresSuppressor.Begin(projectDoc);
+        // Используем уже подписанный до EditFamily подавитель сбоев на всё время сессии (EditFamily + правка + LoadFamily).
+        _failures = failures;
     }
 
     public Document ProjectDoc { get; }
@@ -65,124 +66,6 @@ internal sealed partial class AgentFamilySession : IDisposable
     /// same job is refused the same way, so the job runner stops the job on it.
     /// </summary>
     internal const string PermissionDenied = "permission_denied";
-
-    /// <summary>
-    /// Upper bound for waiting until the project accepts edits again. Revit keeps
-    /// a project read-only while one of its family documents is open; a close
-    /// normally restores writability at once, so the wait only matters for a close
-    /// that is still settling and turns a race into one honest refusal.
-    /// </summary>
-    private static readonly TimeSpan EditableWait = TimeSpan.FromSeconds(1);
-
-    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
-    private static Document OpenWithDialogSuppression(
-        Document projectDoc,
-        RevitFamily family,
-        SmartCon.Core.Services.Interfaces.IRevitContext revitContext,
-        WriteOutcome outcome)
-    {
-        using var dialogs = AgentFamilyDialogSuppressor.Begin(revitContext);
-        var familyDoc = projectDoc.EditFamily(family);
-        foreach (var dialog in dialogs.Suppressed)
-        {
-            outcome.Warnings.Add(
-                "Revit dialog auto-dismissed while opening the family: '" +
-                dialog.DialogId + "' (" + dialog.Answer + ").");
-        }
-
-        return familyDoc;
-    }
-
-    /// <summary>
-    /// Открывает документ семейства через EditFamily с подавлением модальных диалогов
-    /// и самовосстановлением от зависших сиротских документов семейств.
-    /// </summary>
-    internal static Document? OpenFamilyDocumentWithSelfHeal(
-        Document projectDoc,
-        RevitFamily family,
-        WriteOutcome outcome,
-        SmartCon.Core.Services.Interfaces.IRevitContext? revitContext)
-    {
-        Document? familyDoc;
-        try
-        {
-            familyDoc = revitContext is SmartCon.Revit.Context.IRevitUIContext
-                ? OpenWithDialogSuppression(projectDoc, family, revitContext, outcome)
-                : projectDoc.EditFamily(family);
-        }
-        catch (Autodesk.Revit.Exceptions.InvalidOperationException ex)
-        {
-            var healed = AgentFamilyDocCloser.CloseOrphanFamilyDocuments(projectDoc);
-            if (healed > 0)
-            {
-                SmartConLogger.Warn(
-                    "family_open_conflict while opening '" + family.Name + "': closed " + healed +
-                    " orphan family document(s) left over from an interrupted operation and retried once " +
-                    "[Action: if it still refuses, check the Family Editor manually]");
-                try
-                {
-                    familyDoc = revitContext is SmartCon.Revit.Context.IRevitUIContext
-                        ? OpenWithDialogSuppression(projectDoc, family, revitContext, outcome)
-                        : projectDoc.EditFamily(family);
-                    outcome.Warnings.Add(
-                        "family_open_conflict self-healed: " + healed +
-                        " orphan family document(s) from an interrupted operation were closed.");
-                }
-                catch (Exception retryEx)
-                {
-                    Fail(
-                        outcome,
-                        "family_open_conflict",
-                        "Revit refused to open the family document even after closing " + healed +
-                        " orphan family document(s): " + retryEx.Message,
-                        "Close the Family Editor for '" + family.Name + "' (or the other pending " +
-                        "SmartCon operation) and retry.");
-                    return null;
-                }
-            }
-            else
-            {
-                Fail(
-                    outcome,
-                    "family_open_conflict",
-                    "Revit refused to open the family document: " + ex.Message,
-                    "Close the Family Editor for '" + family.Name + "' (or the other pending " +
-                    "SmartCon operation) and retry.");
-                return null;
-            }
-        }
-        catch (Autodesk.Revit.Exceptions.ArgumentException ex)
-        {
-            Fail(
-                outcome,
-                "family_not_editable",
-                "Revit refused to open the family document: " + ex.Message,
-                "Use list_families and pick a loadable, editable family.");
-            return null;
-        }
-        catch (Exception ex)
-        {
-            Fail(
-                outcome,
-                "family_open_failed",
-                "The family document could not be opened: " + ex.GetType().Name + ": " + ex.Message,
-                "Close the Family Editor and retry; if the problem repeats, check the family " +
-                "in the Family Editor manually.");
-            return null;
-        }
-
-        if (familyDoc is null)
-        {
-            Fail(
-                outcome,
-                "family_open_failed",
-                "Revit did not return a family document for '" + family.Name + "'.",
-                "Close the Family Editor and retry.");
-            return null;
-        }
-
-        return familyDoc;
-    }
 
     public static AgentFamilySession? Open(
         Document projectDoc,
@@ -216,15 +99,31 @@ internal sealed partial class AgentFamilySession : IDisposable
             return null;
         }
 
-        var familyDoc = OpenFamilyDocumentWithSelfHeal(projectDoc, family, outcome, revitContext);
-        if (familyDoc is null)
+        // Подписываем подавитель Revit Failures ДО вызова EditFamily, чтобы перехватывать UnstableConstraintInFamily при открытии.
+        var failures = AgentFamilyFailuresSuppressor.Begin(projectDoc);
+        try
         {
-            return null;
-        }
+            var familyDoc = OpenFamilyDocumentWithSelfHeal(projectDoc, family, outcome, revitContext, failures);
+            if (familyDoc is null)
+            {
+                if (failures.Suppressed.Count > 0)
+                {
+                    outcome.Warnings.AddRange(failures.WarningLines());
+                }
 
-        var session = new AgentFamilySession(projectDoc, family, familyDoc, revitContext);
-        session.AddSection("open", "ok", "family document opened in the background");
-        return session;
+                failures.Dispose();
+                return null;
+            }
+
+            var session = new AgentFamilySession(projectDoc, family, familyDoc, revitContext, failures);
+            session.AddSection("open", "ok", "family document opened in the background");
+            return session;
+        }
+        catch
+        {
+            failures.Dispose();
+            throw;
+        }
     }
 
     public void AddSection(string section, string status, string? reason = null) =>

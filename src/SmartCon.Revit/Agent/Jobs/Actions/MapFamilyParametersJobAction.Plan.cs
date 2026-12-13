@@ -175,6 +175,8 @@ public sealed partial class MapFamilyParametersJobAction
 
                 error = PlanCreateTarget(
                     mapping,
+                    mode,
+                    sourceFormulaDriven,
                     familyDoc,
                     source,
                     manager,
@@ -460,6 +462,8 @@ public sealed partial class MapFamilyParametersJobAction
     /// </summary>
     private static string? PlanCreateTarget(
         MapFamilyMappingSpec mapping,
+        string mode,
+        bool sourceFormulaDriven,
         Document familyDoc,
         FamilyParameter source,
         RevitFamilyManager manager,
@@ -475,28 +479,8 @@ public sealed partial class MapFamilyParametersJobAction
     {
         ct.ThrowIfCancellationRequested();
 
-        var mode = string.IsNullOrWhiteSpace(mapping.Mode)
-            ? "values"
-            : mapping.Mode!.Trim().ToLowerInvariant();
-
-        // Same auto-escalation as the regular path: a formula-driven source
-        // never lands as a silent values snapshot.
-        var sourceFormulaDriven = AgentFamilyReader.IsFormulaDriven(source);
-        if (mode == "values" && sourceFormulaDriven && !mapping.FormulaSnapshot)
-        {
-            plan.Warnings.Add(
-                label + "source '" + source.Definition.Name +
-                "' is FORMULA-DRIVEN — mode=values auto-escalated to formula_repointed so the " +
-                "created duplicate recalculates (pass formulaSnapshot:true to keep an intentional " +
-                "snapshot).");
-            mode = "formula_repointed";
-        }
-
-        if (sourceFormulaDriven)
-        {
-            plan.FormulaDrivenSources.Add(source.Definition.Name);
-        }
-
+        // Режим mode (включая авто-эскалацию values→formula_repointed) и sourceFormulaDriven
+        // уже вычислены в BuildPlan — повторная авто-эскалация и дублирование warning'а не нужны.
         var formula = mode is "formula" or "formula_repointed" ? source.Formula : null;
         if (mode is "formula" or "formula_repointed")
         {

@@ -274,12 +274,13 @@ public sealed partial class JobRunner
         }
     }
 
-    /// <summary>Удаляет кэш номеров финальной верификации после завершения или отмены задачи.</summary>
+    /// <summary>Удаляет кэш номеров финальной верификации и таймера stalled-предупреждений после завершения или отмены задачи.</summary>
     private void ClearFinalVerifiedSeqs(Guid jobId)
     {
         lock (_gate)
         {
             _finalVerifiedSeqs.Remove(jobId);
+            _lastStalledWarnUtc.Remove(jobId);
         }
     }
 }

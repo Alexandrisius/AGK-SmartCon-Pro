@@ -187,6 +187,29 @@ public sealed class AgentRemapFamilyFilterTests : RevitApiTest
         await Assert.That(result.Message!).Contains("list_families");
     }
 
+    /// <summary>
+    /// Проверяет поддержку shorthand scope на уровне пары и то, что неразрешимая вторая пара
+    /// не переводит элемент в failed при наличии успешно применённой первой пары.
+    /// </summary>
+    [Test]
+    public async Task Remap_ShorthandScopeAndPartialUnresolvedPair_SucceedsWithoutFailingElement()
+    {
+        var result = Run(
+            "{\"mapping\":[" +
+            "{\"source\":{\"name\":\"" + SourceParameter + "\"},\"target\":{\"name\":\"" + TargetParameter + "\"},\"scope\":\"instance\"}," +
+            "{\"source\":{\"name\":\"НетТакогоИсточника\"},\"target\":{\"name\":\"НетТакойЦели\"},\"scope\":\"instance\"}" +
+            "],\"filter\":{\"familyNames\":[\"" + Seed.FamilyName + "\"]},\"dryRun\":false}");
+
+        await Assert.That(result.Success).IsTrue();
+        var data = Data(result);
+        await Assert.That(data.GetProperty("changed").GetArrayLength()).IsEqualTo(2);
+        await Assert.That(data.GetProperty("failed").GetArrayLength()).IsEqualTo(0);
+        await Assert.That(TargetOf(0)).IsEqualTo("Текст1");
+        await Assert.That(TargetOf(1)).IsEqualTo("Текст2");
+        await Assert.That(result.Warnings.Any(w => w.Contains("НетТакойЦели", StringComparison.Ordinal))).IsTrue();
+        await Assert.That(data.GetProperty("unresolvedPairs").GetArrayLength()).IsEqualTo(1);
+    }
+
     private ToolResult Run(string json) =>
         new RemapParameterValuesTool(new StubRevitContext(Doc), _transactions!, _changeSets!)
             .ExecuteForTests(Parse(json), approved: true, CancellationToken.None);

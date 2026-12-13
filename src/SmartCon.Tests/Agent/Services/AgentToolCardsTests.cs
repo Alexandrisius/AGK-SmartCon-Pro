@@ -240,7 +240,6 @@ public sealed class AgentToolCardsTests
         var expectedBatchedTools = new HashSet<string>(StringComparer.Ordinal)
         {
             "set_parameters",
-            "remap_parameter_values",
             "rename_views",
             "map_family_parameters",
             "replace_family_parameter"

@@ -187,13 +187,18 @@ internal static partial class AgentFamilyReader
 
         try
         {
+            // Подавляем безопасные предупреждения открытия семейства (например, UnstableConstraintInFamily) на read-пути.
+            using var failures = AgentFamilyFailuresSuppressor.Begin(projectDoc);
             familyDoc = projectDoc.EditFamily(family);
         }
         catch (Autodesk.Revit.Exceptions.InvalidOperationException ex)
         {
+            SmartCon.Core.Logging.SmartConLogger.Warn(
+                "Read-only EditFamily refused for '" + family.Name + "': " + ex.Message +
+                " [Action: open the family manually in Revit Family Editor to check for blocking warnings or open editor]");
             errorCode = "family_open_conflict";
             message = "Revit refused to open the family document: " + ex.Message +
-                      " Close the Family Editor and retry.";
+                      " Close the Family Editor (if open) or check for unsuppressed Revit warnings and retry.";
             return false;
         }
         catch (Autodesk.Revit.Exceptions.ArgumentException ex)

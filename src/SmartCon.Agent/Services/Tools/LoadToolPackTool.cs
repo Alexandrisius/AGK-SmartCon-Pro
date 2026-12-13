@@ -228,14 +228,36 @@ public sealed partial class LoadToolPackTool : IAgentTool
             .ToDictionary(group => group.Key, group => group.Count());
         var remainingAvailable = definitions.Count - availableNow;
 
-        // Schemas of the tools this call touched: after a session restart the model
-        // otherwise needs find_tools again just to learn the signatures (external
-        // run 6, P2). Bounded so a big pack cannot flood the context.
+        // Отправляем полные схемы только для тех тулов, чьи схемы ещё не были показаны в этой сессии
+        // (иначе find_tools + load_tool_pack трижды кладут в контекст 9 КБ схему start_job).
         var schemaNames = new HashSet<string>(loaded, StringComparer.Ordinal);
         schemaNames.UnionWith(alreadyLoaded);
-        var schemas = definitions
-            .Where(definition => schemaNames.Contains(definition.Name))
-            .Take(MaxSchemas)
+        var schemasAlreadySent = new List<string>();
+        var schemasToSend = new List<AgentToolDefinition>();
+        var schemasTruncated = false;
+        foreach (var definition in definitions)
+        {
+            if (!schemaNames.Contains(definition.Name))
+                continue;
+
+            if (_sessionContext.SentToolSchemas.Contains(definition.Name))
+            {
+                schemasAlreadySent.Add(definition.Name);
+                continue;
+            }
+
+            if (schemasToSend.Count < MaxSchemas)
+            {
+                schemasToSend.Add(definition);
+                _sessionContext.SentToolSchemas.Add(definition.Name);
+            }
+            else
+            {
+                schemasTruncated = true;
+            }
+        }
+
+        var schemas = schemasToSend
             .Select(definition => new
             {
                 name = definition.Name,
@@ -307,7 +329,8 @@ public sealed partial class LoadToolPackTool : IAgentTool
             counting = "catalogTotal = coreTools + loadedTools + inRequestTools + " +
                        "remainingAvailable",
             schemas,
-            schemasTruncated = schemaNames.Count > schemas.Count,
+            schemasAlreadySent = schemasAlreadySent.Count == 0 ? null : schemasAlreadySent,
+            schemasTruncated,
             appliedTo,
             hint = appliedTo == "none"
                 ? "All requested tools are already available in this request."

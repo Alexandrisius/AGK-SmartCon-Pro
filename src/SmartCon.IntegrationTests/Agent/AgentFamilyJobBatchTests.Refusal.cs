@@ -185,8 +185,9 @@ public sealed partial class AgentFamilyJobBatchTests
         await Assert.That(items.Single(item => item.Seq == 2).State).IsEqualTo(JobItemState.Pending);
         await Assert.That(items.Single(item => item.Seq == 3).State).IsEqualTo(JobItemState.Pending);
 
-        // The bounded wait is what makes the refusal honest instead of a lost race.
-        await Assert.That(watch.ElapsedMilliseconds).IsGreaterThanOrEqualTo(950);
+        // Отказ возвращается немедленно без Thread.Sleep на однопоточном Revit API
+        // (блокировка главного потока всё равно не освободит чужую транзакцию).
+        await Assert.That(watch.ElapsedMilliseconds).IsLessThan(5000);
 
         blocker.RollBack();
         runner.Start(PreviewSpec(DocumentId, MapSpec), Doc);
@@ -241,7 +242,7 @@ public sealed partial class AgentFamilyJobBatchTests
 
         await Assert.That(slice.State).IsEqualTo(JobState.Failed);
         await Assert.That(slice.Error!.Code).IsEqualTo(JobErrorCodes.DocumentReadOnly);
-        await Assert.That(watch.ElapsedMilliseconds).IsGreaterThanOrEqualTo(950);
+        await Assert.That(watch.ElapsedMilliseconds).IsLessThan(5000);
 
         job = await store.GetAsync(jobId, CancellationToken.None);
         await Assert.That(job!.State).IsEqualTo(JobState.Failed);

@@ -39,7 +39,7 @@ public sealed partial class AgentFamilyJobTests
         }
 
         var spec =
-            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"mappings\":[" +
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
             "{\"source\":{\"name\":\"" + FamilySeed.InstanceParam + "\"}," +
             "\"target\":{\"name\":\"" + targetName + "\"},\"createTarget\":true}]}";
 

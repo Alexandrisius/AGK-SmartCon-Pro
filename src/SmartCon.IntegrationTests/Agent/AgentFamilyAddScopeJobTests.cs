@@ -269,13 +269,13 @@ public sealed class AgentFamilyAddScopeJobTests : RevitApiTest
     };
 
     private static string AddSpec() =>
-        "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"},\"parameters\":[" +
+        "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"parameters\":[" +
         "{\"name\":\"" + CountDuplicate + "\",\"storageType\":\"number\"}," +
         "{\"name\":\"" + LengthDuplicate + "\",\"storageType\":\"length\"," +
         "\"formula\":\"" + FamilySeed.WidthParam + " * 2\"}]}";
 
     private static string ScopeSpec(string parameter, bool isInstance) =>
-        "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\"}," +
+        "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false}," +
         "\"parameterRef\":{\"name\":\"" + parameter + "\"},\"isInstance\":" +
         (isInstance ? "true" : "false") + "}";
 }

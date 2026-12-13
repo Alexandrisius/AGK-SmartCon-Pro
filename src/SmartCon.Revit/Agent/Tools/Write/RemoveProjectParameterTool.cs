@@ -53,13 +53,14 @@ public sealed partial class RemoveProjectParameterTool : AgentWriteToolBase
     protected override bool ManagesOwnTransactions => false;
 
     /// <summary>
-    /// Возвращает элемент определения параметра для захвата в workshared-модели при deleteDefinition=true.
+    /// Возвращает элемент определения параметра для захвата в workshared-модели при deleteDefinition=true
+    /// или при удалении необщего параметра проекта (REVIT-136670 требует doc.Delete(ParameterElement.Id)).
     /// </summary>
     protected override IEnumerable<ElementId> CollectWriteTargets(
         Document document,
         JsonElement args)
     {
-        if (document.IsFamilyDocument || !AgentJson.GetBool(args, "deleteDefinition", false))
+        if (document.IsFamilyDocument)
             yield break;
 
         var name = AgentJson.GetString(args, "name")?.Trim();
@@ -69,7 +70,7 @@ public sealed partial class RemoveProjectParameterTool : AgentWriteToolBase
             yield break;
 
         var row = FindRow(document, name, guid);
-        if (row is not null)
+        if (row is not null && (!row.IsShared || AgentJson.GetBool(args, "deleteDefinition", false)))
             yield return ElementIdCompat.Create(row.DefinitionId);
     }
 
@@ -247,6 +248,7 @@ public sealed partial class RemoveProjectParameterTool : AgentWriteToolBase
         }
 
         bool removed;
+        var removedViaParameterElement = false;
         try
         {
             removed = doc.ParameterBindings.Remove(mapDefinition);
@@ -260,6 +262,39 @@ public sealed partial class RemoveProjectParameterTool : AgentWriteToolBase
             return;
         }
 
+        // Известный баг Revit (REVIT-136670): BindingMap.Remove возвращает false для необщих параметров проекта.
+        // Официальный workaround Autodesk — удалить связанный необщий ParameterElement через doc.Delete(id).
+        if (!removed && !row.IsShared)
+        {
+            var element = doc.GetElement(ElementIdCompat.Create(row.DefinitionId));
+            if (element is ParameterElement nonSharedParam && nonSharedParam is not SharedParameterElement)
+            {
+                if (WorksharingScope.TryGetBlock(nonSharedParam.Id, out var ownershipBlock))
+                {
+                    Fail(outcome, "worksharing_blocked",
+                        "Cannot remove non-shared project parameter '" + row.Name + "' because of worksharing: " +
+                        ownershipBlock.Reason,
+                        "[Action: sync/relinquish the workset and retry]");
+                    return;
+                }
+
+                try
+                {
+                    var deleted = doc.Delete(nonSharedParam.Id);
+                    removed = deleted is { Count: > 0 };
+                    removedViaParameterElement = removed;
+                }
+                catch (Exception ex)
+                {
+                    Fail(outcome, "binding_failed",
+                        "Revit refused to delete non-shared ParameterElement for '" + row.Name + "': " +
+                        ex.GetType().Name + ": " + ex.Message,
+                        "[Action: remove it manually in Manage -> Project Parameters]");
+                    return;
+                }
+            }
+        }
+
         if (!removed)
         {
             Fail(outcome, "binding_failed",
@@ -268,7 +303,7 @@ public sealed partial class RemoveProjectParameterTool : AgentWriteToolBase
             return;
         }
 
-        if (deleteDefinition)
+        if (deleteDefinition && !removedViaParameterElement)
         {
             var element = doc.GetElement(ElementIdCompat.Create(row.DefinitionId));
             if (element is ParameterElement parameterElement)

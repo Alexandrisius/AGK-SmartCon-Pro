@@ -545,4 +545,37 @@ public sealed class ToolStormTrackerTests
             "calls of start_job in round(s) 9 and 2 time(s) before the last compaction: this tool takes several items",
             hint, StringComparison.Ordinal);
     }
+
+    /// <summary>Чтение того же handle/path/offset/limit с разным project не должно считаться повторным чтением.</summary>
+    [Fact]
+    public void Observe_ReadToolResult_DifferentProjections_DoesNotWarn()
+    {
+        var tracker = new ToolStormTracker();
+        var first = ToolResult.Ok(
+            JsonSerializer.SerializeToElement(new
+            {
+                handle = "call_1",
+                path = "data.parameters",
+                project = new[] { "name", "isShared" },
+                offset = 0,
+                limit = 8000
+            }),
+            "ok");
+        var second = ToolResult.Ok(
+            JsonSerializer.SerializeToElement(new
+            {
+                handle = "call_1",
+                path = "data.parameters",
+                project = new[] { "name" },
+                offset = 0,
+                limit = 8000
+            }),
+            "ok");
+
+        Assert.Empty(tracker.Observe(null, "read_tool_result", "{}", first, 1));
+        Assert.Empty(tracker.Observe(null, "read_tool_result", "{}", second, 2));
+        // Повтор точно такой же проекции уже должен предупредить.
+        var dupHint = Assert.Single(tracker.Observe(null, "read_tool_result", "{}", second, 3));
+        Assert.Contains("project [name]", dupHint, StringComparison.Ordinal);
+    }
 }

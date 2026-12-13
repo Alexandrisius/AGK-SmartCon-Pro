@@ -180,9 +180,12 @@ public abstract partial class AgentWriteToolBase
                 outcome.Warnings,
                 data,
                 affectedCount: outcome.AffectedCount);
+        // Подсказка о stale documentVersion имеет смысл только для ID-сущностей (элементы, виды, семейства), но не для parameter_not_found / definition_not_found.
         if (!outcome.Success
             && outcome.ErrorCode is not null
-            && outcome.ErrorCode.EndsWith("_not_found", StringComparison.Ordinal))
+            && outcome.ErrorCode.EndsWith("_not_found", StringComparison.Ordinal)
+            && !string.Equals(outcome.ErrorCode, "parameter_not_found", StringComparison.Ordinal)
+            && !string.Equals(outcome.ErrorCode, "definition_not_found", StringComparison.Ordinal))
         {
             result = result.WithMessageSuffix(
                 AgentDocumentState.NotFoundHint(outcome.DocumentVersion));

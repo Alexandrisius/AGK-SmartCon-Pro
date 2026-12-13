@@ -40,7 +40,7 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
             "copies type defaults only.",
         Risk = AgentToolRisk.Write,
         SupportsDryRun = true,
-        InputSchemaJson = @"{""type"":""object"",""properties"":{""mapping"":{""type"":""array"",""minItems"":1,""maxItems"":20,""items"":{""type"":""object"",""properties"":{""source"":{""type"":""object"",""properties"":{""name"":{""type"":""string""},""guid"":{""type"":""string""},""scope"":{""type"":""string""}},""additionalProperties"":false},""target"":{""type"":""object"",""properties"":{""name"":{""type"":""string""},""guid"":{""type"":""string""},""scope"":{""type"":""string""}},""additionalProperties"":false}},""required"":[""target""],""additionalProperties"":false}},""filter"":{""type"":""object"",""properties"":{""categories"":{""type"":""array"",""items"":{""type"":""string""}},""levelIds"":{""type"":""array"",""items"":{""type"":""integer""}},""typeIds"":{""type"":""array"",""items"":{""type"":""integer""}},""elementIds"":{""type"":""array"",""items"":{""type"":""integer""},""description"":""Exact element ids to process - repeat ONLY for the failed elements instead of the whole selection""},""familyIds"":{""type"":""array"",""items"":{""type"":""integer"",""maxItems"":50,""description"":""Placed instances of these loadable families; combine with familyNames""}},""familyNames"":{""type"":""array"",""items"":{""type"":""string""},""maxItems"":50,""description"":""Placed instances of these loadable families by NAME (the stable key — familyId changes on every reload); every name must resolve""},""limit"":{""type"":""integer"",""default"":500}},""additionalProperties"":false},""offset"":{""type"":""integer"",""default"":0,""description"":""Skip the first N matching elements (paging with limit; repeat until hasMore=false)""},""dryRun"":{""type"":""boolean"",""default"":true},""atomic"":{""type"":""boolean"",""default"":false}},""required"":[""mapping""],""additionalProperties"":false}"
+        InputSchemaJson = @"{""type"":""object"",""properties"":{""mapping"":{""type"":""array"",""minItems"":1,""maxItems"":20,""items"":{""type"":""object"",""properties"":{""source"":{""type"":""object"",""properties"":{""name"":{""type"":""string""},""guid"":{""type"":""string""},""scope"":{""type"":""string""}},""additionalProperties"":false},""target"":{""type"":""object"",""properties"":{""name"":{""type"":""string""},""guid"":{""type"":""string""},""scope"":{""type"":""string""}},""additionalProperties"":false},""scope"":{""type"":""string"",""description"":""Optional shorthand scope (instance|type) applied to both source and target when omitted inside them""}},""required"":[""target""],""additionalProperties"":false}},""filter"":{""type"":""object"",""properties"":{""categories"":{""type"":""array"",""items"":{""type"":""string""}},""levelIds"":{""type"":""array"",""items"":{""type"":""integer""}},""typeIds"":{""type"":""array"",""items"":{""type"":""integer""}},""elementIds"":{""type"":""array"",""items"":{""type"":""integer""},""description"":""Exact element ids to process - repeat ONLY for the failed elements instead of the whole selection""},""familyIds"":{""type"":""array"",""items"":{""type"":""integer"",""maxItems"":50,""description"":""Placed instances of these loadable families; combine with familyNames""}},""familyNames"":{""type"":""array"",""items"":{""type"":""string""},""maxItems"":50,""description"":""Placed instances of these loadable families by NAME (the stable key — familyId changes on every reload); every name must resolve""},""limit"":{""type"":""integer"",""default"":500}},""additionalProperties"":false},""offset"":{""type"":""integer"",""default"":0,""description"":""Skip the first N matching elements (paging with limit; repeat until hasMore=false)""},""dryRun"":{""type"":""boolean"",""default"":true},""atomic"":{""type"":""boolean"",""default"":false}},""required"":[""mapping""],""additionalProperties"":false}"
     };
 
     protected override void Apply(
@@ -166,26 +166,41 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
 
         var failedElements = 0;
         var resolutionFailedElements = 0;
+        // Агрегируем ошибки разрешения пар вместо спама per-element строк в outcome.Warnings (иначе warnings > 40 КБ стирают hasMore/nextOffset).
+        var unresolvedCounts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var setWarnings = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var element in elements)
         {
             ct.ThrowIfCancellationRequested();
 
+            var familyName = (element as FamilyInstance)?.Symbol?.FamilyName;
             var report = new WriteItemReport
             {
                 Id = element.Id.GetValue(),
-                Name = element.Category?.Name
+                Name = string.IsNullOrEmpty(familyName)
+                    ? element.Category?.Name
+                    : element.Category?.Name + " (" + familyName + ")"
             };
 
             var anyApplied = false;
+            var anyResolved = false;
             string? resolutionFailure = null;
+            string? resolutionDetail = null;
             foreach (var pair in mapping)
             {
                 var change = ApplyPair(
-                    doc, element, pair, outcome,
-                    out var parameterName, out var owner, out var pairFailure);
-                resolutionFailure ??= pairFailure;
+                    doc, element, pair, unresolvedCounts, setWarnings,
+                    out var parameterName, out var owner, out var pairResolved,
+                    out var pairFailure, out var pairDetail);
+                anyResolved |= pairResolved;
+                if (resolutionFailure is null && pairFailure is not null)
+                {
+                    resolutionFailure = pairFailure;
+                    resolutionDetail = pairDetail;
+                }
+
                 if (change is null)
-                    continue; // skipped with a reason recorded by ApplyPair
+                    continue;
 
                 anyApplied = true;
                 report.Detail = (report.Detail is null ? string.Empty : report.Detail + "; ") +
@@ -208,25 +223,45 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
             }
 
             if (anyApplied)
-                outcome.Batch.Changed.Add(report);
-            else if (resolutionFailure is not null)
             {
-                // A typo in a parameter name/scope is not "nothing to copy": every
-                // element was skipped for a broken mapping, and reporting success
-                // with noChanges let the model announce a migration that never ran.
+                outcome.Batch.Changed.Add(report);
+            }
+            else if (!anyResolved && resolutionFailure is not null)
+            {
+                // Относим элемент в Failed только если НИ ОДНА пара не разрешилась на этом элементе;
+                // если другая пара валидно разрешилась (пустая/совпадает), элемент идёт в Skipped.
                 failedElements++;
                 resolutionFailedElements++;
                 report.ErrorCode = resolutionFailure;
-                report.Reason = "No mapping pair could be applied: the source or target " +
-                                "parameter did not resolve for this element.";
+                report.Reason = resolutionDetail ?? "No mapping pair could be applied: the source or target parameter did not resolve for this element.";
                 outcome.Batch.Failed.Add(report);
             }
             else
             {
-                failedElements++;
-                report.Reason = "No mapping pair could be applied to this element.";
+                report.Reason = "No mapping pair needed an update on this element (source empty or already matches).";
                 outcome.Batch.Skipped.Add(report);
             }
+        }
+
+        // Публикуем сжатую агрегированную сводку неразрешённых пар (макс. 10 строк в warnings + полный список в data).
+        if (unresolvedCounts.Count > 0)
+        {
+            var topUnresolved = unresolvedCounts
+                .OrderByDescending(pair => pair.Value)
+                .Take(10)
+                .ToList();
+            outcome.Data["unresolvedPairs"] = topUnresolved
+                .Select(pair => new { detail = pair.Key, count = pair.Value })
+                .ToList();
+            foreach (var entry in topUnresolved)
+            {
+                outcome.Warnings.Add(entry.Key + " (" + entry.Value + " element(s)).");
+            }
+        }
+
+        foreach (var entry in setWarnings.OrderByDescending(pair => pair.Value).Take(10))
+        {
+            outcome.Warnings.Add(entry.Key + " (" + entry.Value + " element(s)).");
         }
 
         // Live v18 (final weak-model report): type-scoped families make EVERY
@@ -241,8 +276,7 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
             foreach (var report in outcome.Batch.Failed)
             {
                 report.ErrorCode = null;
-                report.Reason = "Type-scoped source/target parameters: no instance-level " +
-                                "value to copy on this element (the type values live in the family).";
+                report.Reason = "Type-scoped or absent source/target parameters on this element.";
                 outcome.Batch.Skipped.Add(report);
                 reclassified.Add(report);
             }
@@ -253,9 +287,8 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
             resolutionFailedElements = 0;
             failedElements -= reclassified.Count;
             outcome.Warnings.Add(
-                reclassified.Count + " element(s) skipped: their source parameters are " +
-                "type-scoped — instance-level remap has nothing to copy (type values are " +
-                "already in the family duplicates).");
+                reclassified.Count + " element(s) skipped: their source/target parameters did not " +
+                "resolve at this scope (type-scoped values live in the family).");
         }
 
         // The passing ids in one place: the model no longer has to read two
@@ -279,66 +312,85 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
             return;
         }
 
-        if (resolutionFailedElements > 0 && outcome.AffectedCount == 0)
+        // Проваливаем страницу целиком только если НИ ОДИН элемент на странице не применился и не разрешился (skipped == 0).
+        // Если на части страницы пары валидно разрешились (skipped > 0), страница завершается успешно с честной статистикой, чтобы не ломать пагинацию.
+        if (resolutionFailedElements > 0 && outcome.AffectedCount == 0 && outcome.Batch.Skipped.Count == 0)
         {
             outcome.Success = false;
             outcome.ErrorCode ??= "parameter_not_found";
             outcome.Message =
-                "None of the " + resolutionFailedElements + " element(s) could be remapped: " +
-                "the source or target parameter did not resolve (see failed[]). " +
+                "None of the " + elements.Count + " element(s) on this page could be remapped " +
+                "(" + resolutionFailedElements + " failed, 0 skipped): " +
+                "the source or target parameter did not resolve (see unresolvedPairs / failed[]). " +
                 "[Action: check the parameter name and scope; a type parameter needs scope=type]";
         }
     }
 
+    /// <summary>
+    /// Применяет одну пару source→target на элементе, фиксируя в агрегированных счётчиках причины отсутствия/конвертации без спама per-element warnings.
+    /// </summary>
     private static (string OldValue, string NewValue)? ApplyPair(
         Document doc,
         Element element,
         RemapMapping pair,
-        WriteOutcome outcome,
+        Dictionary<string, int> unresolvedCounts,
+        Dictionary<string, int> setWarnings,
         out string parameterName,
         out Element owner,
-        out string? resolutionFailure)
+        out bool pairResolved,
+        out string? resolutionFailure,
+        out string? resolutionDetail)
     {
         parameterName = string.Empty;
         owner = element;
+        pairResolved = false;
         resolutionFailure = null;
+        resolutionDetail = null;
 
         if (pair.Target is null)
             return null;
 
+        var targetScope = pair.Target.Scope ?? pair.Scope;
+        var targetLabel = pair.Target.Name ?? pair.Target.Guid ?? "?";
         var targetResolution = AgentParameterWriteHelper.Resolve(
-            doc, element, pair.Target.Name, pair.Target.Guid, pair.Target.Scope);
+            doc, element, pair.Target.Name, pair.Target.Guid, targetScope);
         if (!targetResolution.Ok)
         {
-            outcome.Warnings.Add(
-                "Element " + element.Id.GetValue() + ": " + targetResolution.Reason);
             resolutionFailure = targetResolution.ErrorCode ?? "parameter_not_found";
+            resolutionDetail = "target '" + targetLabel + "': " + targetResolution.Reason;
+            // Ключ агрегации не должен содержать ElementId элемента, иначе 200 элементов не свернутся в одну строку.
+            var aggregateKey = "target '" + targetLabel + "' (" + (targetScope ?? "auto") + "): " + resolutionFailure;
+            IncrementCount(unresolvedCounts, aggregateKey);
             return null;
         }
 
         var target = targetResolution.Parameter!;
         parameterName = (targetResolution.IsTypeScope ? "type:" : "instance:") +
-                        (target.Definition?.Name ?? pair.Target.Name ?? pair.Target.Guid ?? "?");
+                        (target.Definition?.Name ?? targetLabel);
         if (targetResolution.IsTypeScope && target.Element is not null)
             owner = target.Element;
 
         if (pair.Source is null)
         {
-            outcome.Warnings.Add(
-                "Element " + element.Id.GetValue() + ": source parameter is not specified.");
+            IncrementCount(unresolvedCounts, "source is not specified for target '" + targetLabel + "'");
             return null;
         }
 
+        var sourceScope = pair.Source.Scope ?? pair.Scope;
+        var sourceLabel = pair.Source.Name ?? pair.Source.Guid ?? "?";
         var sourceResolution = AgentParameterWriteHelper.Resolve(
-            doc, element, pair.Source.Name, pair.Source.Guid, pair.Source.Scope);
+            doc, element, pair.Source.Name, pair.Source.Guid, sourceScope);
         if (!sourceResolution.Ok)
         {
-            outcome.Warnings.Add(
-                "Element " + element.Id.GetValue() + ": " + sourceResolution.Reason);
             resolutionFailure = sourceResolution.ErrorCode ?? "parameter_not_found";
+            resolutionDetail = "source '" + sourceLabel + "': " + sourceResolution.Reason;
+            // Ключ агрегации не должен содержать ElementId элемента, иначе 200 элементов не свернутся в одну строку.
+            var aggregateKey = "source '" + sourceLabel + "' (" + (sourceScope ?? "auto") + "): " + resolutionFailure;
+            IncrementCount(unresolvedCounts, aggregateKey);
             return null;
         }
 
+        pairResolved = true;
         var source = sourceResolution.Parameter!;
         var sourceValue = AgentParameterWriteHelper.Describe(source);
         if (string.IsNullOrEmpty(sourceValue))
@@ -347,27 +399,26 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
         if (!AgentParameterWriteHelper.TryConvertValue(
                 source, target, null, out var text, out var conversionReason))
         {
-            outcome.Warnings.Add("Element " + element.Id.GetValue() + ": " + conversionReason);
+            IncrementCount(setWarnings, "conversion '" + sourceLabel + "'->'" + targetLabel + "': " + conversionReason);
             return null;
         }
 
         var before = AgentParameterWriteHelper.RawValue(target);
-        // No-op detection compares against the INTENDED value: reading the
-        // target right after Set (no Regenerate inside the loop) returns stale
-        // data for family parameters of placed instances, so a real copy used
-        // to collapse into "skipped, 0 changes" while the value DID land
-        // (v14 pilot — the instance-value migration path).
         if (string.Equals(before, text, StringComparison.Ordinal))
             return null;
 
         if (!AgentParameterWriteHelper.TrySet(target, text, "raw", out var errorCode, out var reason))
         {
-            outcome.Warnings.Add("Element " + element.Id.GetValue() + ": " + errorCode + " — " + reason);
+            IncrementCount(setWarnings, "set '" + targetLabel + "': " + errorCode + " — " + reason);
             return null;
         }
 
         return (before, text);
     }
+
+    /// <summary>Увеличивает счётчик агрегированных предупреждений по ключу.</summary>
+    private static void IncrementCount(Dictionary<string, int> counts, string key) =>
+        counts[key] = counts.TryGetValue(key, out var existing) ? existing + 1 : 1;
 
     private static bool TryResolveCategories(
         Document doc,

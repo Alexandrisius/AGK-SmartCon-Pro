@@ -93,6 +93,12 @@ internal sealed class AgentFamilyDialogSuppressor : IDisposable
         {
             Suppressed.Add(new AgentSuppressedDialog(dialogId, message, answer));
         }
+
+        // Логируем каждый перехваченный диалог для диагностики открытий семейств в smartcon.log.
+        SmartCon.Core.Logging.SmartConLogger.Debug(
+            "AgentFamilyDialogSuppressor: dialog='" + dialogId + "' type=" +
+            args.GetType().Name + " answer=" + answer +
+            (message.Length > 0 ? " msg=\"" + (message.Length > 160 ? message.Substring(0, 160) : message) + "\"" : string.Empty));
     }
 
     public void Dispose()

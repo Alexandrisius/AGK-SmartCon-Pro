@@ -120,6 +120,12 @@ public sealed class JobTotals
     /// <summary>Units still in flight (Pending/Applying/Undoing): a job with these is not finished.</summary>
     public int Incomplete { get; init; }
 
+    /// <summary>Количество автоматически разрешённых предупреждений/сбоев Revit (из apply_warnings_json).</summary>
+    public int AutoResolvedFailures { get; init; }
+
+    /// <summary>Маркер строк авто-разрешённых сбоев Revit (совпадает с AgentFamilyFailuresSuppressor.WarningLines).</summary>
+    public const string AutoResolvedFailureMarker = "Revit failure auto-resolved";
+
     public static JobTotals FromItems(IReadOnlyList<JobItem> items)
     {
         var totals = new JobTotals { Total = items.Count };
@@ -136,10 +142,12 @@ public sealed class JobTotals
         var stale = 0;
         var pending = 0;
         var incomplete = 0;
+        var autoResolvedFailures = 0;
 
         foreach (var item in items)
         {
             notVerifiable += item.NotVerifiable;
+            autoResolvedFailures += CountAutoResolved(item.ApplyWarningsJson);
 
             if (item.State is JobItemState.Previewed or JobItemState.Applying or JobItemState.Done
                 or JobItemState.Skipped or JobItemState.Failed or JobItemState.Mismatch
@@ -209,8 +217,26 @@ public sealed class JobTotals
             AppliedBefore = appliedBefore,
             Stale = stale,
             Pending = pending,
-            Incomplete = incomplete
+            Incomplete = incomplete,
+            AutoResolvedFailures = autoResolvedFailures
         };
+    }
+
+    /// <summary>Подсчитывает число авто-разрешённых сбоев Revit в сериализованном apply_warnings_json юнита.</summary>
+    private static int CountAutoResolved(string? applyWarningsJson)
+    {
+        if (string.IsNullOrEmpty(applyWarningsJson))
+            return 0;
+
+        var count = 0;
+        var index = 0;
+        while ((index = applyWarningsJson!.IndexOf(AutoResolvedFailureMarker, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += AutoResolvedFailureMarker.Length;
+        }
+
+        return count;
     }
 }
 

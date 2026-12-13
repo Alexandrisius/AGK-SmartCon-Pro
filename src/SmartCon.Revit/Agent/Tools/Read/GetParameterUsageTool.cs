@@ -43,8 +43,9 @@ public sealed class GetParameterUsageTool : AgentReadToolBase
             "are resolved from the document's ParameterElements (shared parameters embedded by " +
             "loaded families included) and from project bindings by name; a name with neither " +
             "is reported as notFound=true — it may still live in family documents " +
-            "(find_families_with_parameter). Schedule fields are matched by parameter id and by " +
-            "column heading; filter rules by rule parameter id and definition name.",
+            "(find_families_with_parameter). Schedule fields are matched strictly by parameter id " +
+            "(not column heading, to avoid false positives on renamed columns); filter rules by rule " +
+            "parameter id (and GUID for shared parameters).",
         Risk = AgentToolRisk.Read,
         SupportsDryRun = false,
         InputSchemaJson = @"{""type"":""object"",""properties"":{" + DocumentIdPropertyJson +
@@ -229,8 +230,9 @@ public sealed class GetParameterUsageTool : AgentReadToolBase
             ["nextOffset"] = pageNextOffset,
             ["usedAnywhereCount"] = usedAnywhere,
             ["note"] =
-                "Schedules are matched by field parameter id and by column heading; filters by " +
-                "rule parameter id and definition name. notFound means neither a document " +
+                "Schedules are matched strictly by field parameter id (never by column heading, " +
+                "so unrelated bindings on other categories never false-match); filters by rule " +
+                "parameter id (and GUID for shared parameters). notFound means neither a document " +
                 "definition nor a project binding carries the name/GUID — the parameter may " +
                 "still live inside family documents (find_families_with_parameter). " +
                 "Templates are skipped."
@@ -379,7 +381,13 @@ public sealed class GetParameterUsageTool : AgentReadToolBase
                     if (field is null)
                         continue;
 
+                    // Матчим поля спецификаций строго по ParameterId (и по GUID для shared, если DefinitionId не совпал), без ColumnHeading.
                     var fieldParameterId = field.ParameterId?.GetValue();
+                    var fieldSharedGuid = field.ParameterId is not null
+                                          && field.ParameterId != ElementId.InvalidElementId
+                                          && doc.GetElement(field.ParameterId) is SharedParameterElement fieldShared
+                        ? fieldShared.GuidValue
+                        : (Guid?)null;
                     foreach (var target in targets)
                     {
                         if (target.NotFound)
@@ -387,9 +395,11 @@ public sealed class GetParameterUsageTool : AgentReadToolBase
 
                         var byId = target.DefinitionId.HasValue
                                    && fieldParameterId == target.DefinitionId.Value;
-                        var byName = !byId && string.Equals(
-                            field.ColumnHeading, target.Name, StringComparison.OrdinalIgnoreCase);
-                        if (!byId && !byName)
+                        var byGuid = !byId
+                                     && target.Guid.HasValue
+                                     && fieldSharedGuid.HasValue
+                                     && target.Guid.Value == fieldSharedGuid.Value;
+                        if (!byId && !byGuid)
                             continue;
 
                         if (!result.TryGetValue(target.Key, out var list))
@@ -512,7 +522,17 @@ public sealed class GetParameterUsageTool : AgentReadToolBase
                     return true;
                 }
 
-                if (doc.GetElement(parameterId) is ParameterElement ruleParameter
+                // Для общих параметров сверяем по GUID; по голому имени матчим только если DefinitionId не известен.
+                if (target.Guid.HasValue
+                    && doc.GetElement(parameterId) is SharedParameterElement sharedRule
+                    && sharedRule.GuidValue == target.Guid.Value)
+                {
+                    return true;
+                }
+
+                if (!target.DefinitionId.HasValue
+                    && !target.Guid.HasValue
+                    && doc.GetElement(parameterId) is ParameterElement ruleParameter
                     && string.Equals(
                         ruleParameter.GetDefinition().Name, target.Name,
                         StringComparison.OrdinalIgnoreCase))
