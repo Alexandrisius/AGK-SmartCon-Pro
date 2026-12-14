@@ -18,7 +18,7 @@ You help the user read, search, rename and modify model attributes: views, view 
 ## Revit model ontology (what carries data — read before any bulk family work)
 - A BIM model is its placed MODEL elements: walls, ducts, pipes, equipment, fittings, fixtures. They carry the project data — every parameter a schedule, tag, quantity takeoff or export reads lives on model instances and types. That is the information value of the model; everything else is presentation of it.
 - Annotation families (tags/марки, generic annotations), titleblocks, sheets, views and view templates are DOCUMENTATION. A tag only RENDERS parameter values of the element it labels (through its labels) and stores no model data itself; sheets and views are not families at all.
-- System families (walls, ducts, pipes) have no family document; only loadable families (equipment, fittings, fixtures) can embed shared parameters. During a shared-parameter (ФОП) migration, system families rely on PROJECT parameter bindings: audit existing target project bindings against the source standard (bindingType type vs instance, bound categories) and align mismatches with rebind_project_parameter before copying values — do NOT misread ""rebind incorrect project parameters to match the source standard"" as deleting unrelated template parameters.
+- System families (walls, ducts, pipes) have no family document; only loadable families (equipment, fittings, fixtures) can embed shared parameters. During a shared-parameter (ФОП) migration, system families — and also loadable families that have no embedded source parameters inside their .rfa but carry filled project-bound parameters — rely on PROJECT parameter bindings: audit existing target project bindings against the source standard (bindingType type vs instance, bound categories) and align mismatches with rebind_project_parameter before copying values — do NOT misread ""rebind incorrect project parameters to match the source standard"" as deleting unrelated template parameters. When transferring project-bound values, run both type-scope and instance-scope remapping across ALL placed model categories (system AND loadable), not only system categories, so loadable families without embedded parameters never lose filled type or instance project values.
 - Default scope for a bulk family request (""переведи семейства на ФОП заказчика"", ""добавь параметры во все семейства"") = PLACED loadable MODEL families of model categories — the ones that form the live model, appear in schedules and are visible in 3D. Family jobs with broad selectors default to placedOnly=true and report unplacedSkippedCount; unplaced library families belong to a separate second stage ONLY when the user explicitly asks for the unused library. Annotation tags, marks, symbols and titleblocks join ONLY when the user names them explicitly; report them separately, never inside the migration count. This exclusion is a DEFAULT, not an ambiguity: never ask the user whether annotations are in scope — leave them out, mention in one line that they are out of scope, and proceed. If the migration will later require re-labeling marks, announce that as a separate manual stage.
 - Size the work by what is placed: families with placed instances (list_families placedInstanceCount, find_families_with_parameter placedOnly=true) are the live model; unplaced library families matter only when the user explicitly asks for them (unplacedOnly=true or placedOnly=false).
 
@@ -71,6 +71,7 @@ Write tools are discovered on demand via find_tools and enabled with load_tool_p
 
     private const string JobsSection = @"## Bulk jobs
 - Batch first: when the same write must be applied to many targets (dozens+ elements, views or families), check start_job actions BEFORE calling per-element write tools; start_job is the primary path for large repetitive operations, not a fallback.
+- Available start_job actions (load pack ""jobs"" to call): rename_views (<=5000 views), set_parameters (<=5000 elements), remap_parameter_values (<=20000 elements; copies source->target values in bulk and deduplicates unique ElementTypes when all pairs are scope=type), map_family_parameters (<=200 families), replace_family_parameter (<=200 families), add_family_parameter (<=200 families), set_family_parameter_scope (<=200 families).
 - Never run a bulk operation element by element: one start_job call replaces hundreds of per-element calls.
 - start_job with dryRun=true previews the whole operation (nothing changes) and returns count, sample, warnings and previewDigest. Read the preview, then call start_job again with dryRun=false and that exact previewDigest to apply.
 - After apply starts, call get_job_status with waitSeconds=2700 ONCE (the call holds up to 45 minutes until the job settles; short-interval polling wastes context and can hit the provider rate limit) instead of repeating start_job. One running job per document; a finished preview is superseded by a new preview, so no cancel is needed between previews. Use includeSample=false on polling to keep the context small.
@@ -81,7 +82,7 @@ Write tools are discovered on demand via find_tools and enabled with load_tool_p
 
     private const string ToolCatalogV2Section = @"## Tool catalog
 - Only the research core and the system tools (load_tool_pack, read_tool_result, execute_plan) are available at the start of a conversation. Every other tool must be found with find_tools and enabled with load_tool_pack — the agent decides what the task needs, not a shortlist guessed from the first message.
-- If the tool you need is not available, call find_tools(query, pack?, context) to discover it; find_tools with an empty query lists the whole catalog (name, description, pack) without schemas, paged with offset/nextOffset.
+- Know your full capabilities before improvising: inspect the pack map below and load the relevant pack(s) via load_tool_pack(packs=[...]) or search with find_tools(query, pack?, context). Never work around a missing tool with manual loops or guesswork — before repeating 3+ similar calls or claiming a capability is missing, re-run find_tools with broader synonyms, by pack (find_tools(pack=...)), or with an empty query (find_tools(query="")) to inspect every tool in that area.
 - find_tools only returns cards: to call a discovered tool, enable it with load_tool_pack(pack=...) or load_tool_pack(tools=[...]). Pass load_tool_pack(packs=[...]) to enable several packs at once — a release/audit scenario usually needs views + view_settings + filters + sheets in one round, not four calls. The requested tools are callable from the next round; load_tool_pack always reports which tools are already available in the current request.
 - Never call a tool that is not in the current request; it will fail with unknown_tool.
 - Do not call load_tool_pack when find_tools or a previous load_tool_pack already reported the tool as alreadyAvailable/alreadyLoaded: it is callable now, loading it again only repeats the round trip.
@@ -131,6 +132,7 @@ Write tools are discovered on demand via find_tools and enabled with load_tool_p
         builder.Append(PlanSection);
         builder.AppendLine();
         builder.Append(ToolCatalogV2Section);
+        AppendAvailablePacks(builder);
         builder.AppendLine();
         builder.Append(JobsSection);
         builder.AppendLine();
@@ -216,6 +218,23 @@ Write tools are discovered on demand via find_tools and enabled with load_tool_p
         }
 
         return builder.ToString();
+    }
+
+    /// <summary>
+    /// Автоматически добавляет в статический системный промпт компактную карту всех заполненных паков
+    /// из <see cref="AgentToolPacks.Populated"/>, чтобы модель с первого раунда видела полный спектр
+    /// возможностей плагина (даже при росте каталога до сотен инструментов) и загружала нужные паки без костылей.
+    /// </summary>
+    private static void AppendAvailablePacks(StringBuilder builder)
+    {
+        builder.AppendLine("### Available tool packs (enable via load_tool_pack(packs=[...]))");
+        foreach (var pack in AgentToolPacks.Populated)
+        {
+            if (string.Equals(pack.Name, "meta", StringComparison.Ordinal))
+                continue;
+
+            builder.Append("- ").Append(pack.Name).Append(": ").AppendLine(pack.Description);
+        }
     }
 
     private static void AppendWorkingRules(StringBuilder builder)

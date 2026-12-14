@@ -58,6 +58,12 @@ public sealed class JobReport
     /// </summary>
     public int AutoResolvedFailures { get; init; }
 
+    /// <summary>
+    /// Разбивка авто-разрешённых отказов Revit по имени/типу (отсортирована по убыванию частоты),
+    /// чтобы в отчёте не терялись доминирующие типы отказов за одним первым примером.
+    /// </summary>
+    public IReadOnlyDictionary<string, int>? AutoResolvedByKind { get; init; }
+
     /// <summary>Failures grouped by error code, so 500 units are not a manual scan.</summary>
     public IReadOnlyList<JobErrorGroup> Errors { get; init; } = Array.Empty<JobErrorGroup>();
 

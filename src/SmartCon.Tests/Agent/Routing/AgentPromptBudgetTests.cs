@@ -75,11 +75,12 @@ public sealed class AgentPromptBudgetTests
         var schemaTokens = AgentTokenEstimator.EstimateText(schemas.ToString());
         var staticPrompt = AgentSystemPrompt.BuildStatic();
         var staticTokens = AgentTokenEstimator.EstimateText(staticPrompt);
-        var parts = packTokens + coreTokens + schemaTokens;
+        // Карта паков теперь включена прямо в AgentSystemPrompt.BuildStatic(), поэтому не считаем packTokens дважды.
+        var parts = coreTokens + schemaTokens;
 
         _output.WriteLine(
             "packs=" + packTokens + " core=" + coreTokens + " alwaysSchemas=" + schemaTokens +
-            " partsTotal=" + parts + " staticPrompt=" + staticTokens +
+            " core+schemas=" + parts + " staticPrompt(withPacks)=" + staticTokens +
             " full=" + (parts + staticTokens));
         _output.WriteLine(
             "packs=" + AgentToolPacks.All.Count + " core=" +
@@ -88,13 +89,16 @@ public sealed class AgentPromptBudgetTests
         Assert.Equal(24, AgentToolPacks.All.Count);
         Assert.Equal(11, AgentToolPacks.CoreToolNames.Count);
         Assert.Equal(3, AgentToolPacks.SystemToolNames.Count);
+        Assert.Contains("### Available tool packs", staticPrompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("- meta:", staticPrompt, StringComparison.Ordinal);
+        Assert.DoesNotContain("- worksets:", staticPrompt, StringComparison.Ordinal);
         Assert.True(
-            parts <= PromptTokenGate,
-            "packs+core+schemas " + parts.ToString(CultureInfo.InvariantCulture) +
+            parts + packTokens <= PromptTokenGate,
+            "packs+core+schemas " + (parts + packTokens).ToString(CultureInfo.InvariantCulture) +
             " tokens > " + PromptTokenGate);
         Assert.True(
             parts + staticTokens <= PromptTokenGate,
-            "static+packs+core+schemas " + (parts + staticTokens).ToString(CultureInfo.InvariantCulture) +
+            "static(withPacks)+core+schemas " + (parts + staticTokens).ToString(CultureInfo.InvariantCulture) +
             " tokens > " + PromptTokenGate);
     }
 }

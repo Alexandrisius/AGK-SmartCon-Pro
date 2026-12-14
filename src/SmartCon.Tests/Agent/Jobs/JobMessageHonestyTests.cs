@@ -2,6 +2,7 @@ using System.Text.Json;
 using Moq;
 using SmartCon.Core.Models.Agent.Jobs;
 using SmartCon.Core.Services.Interfaces.Agent;
+using SmartCon.Revit.Agent.Jobs;
 using SmartCon.Revit.Agent.Jobs.Actions;
 using SmartCon.Revit.Agent.Tools.Families;
 using SmartCon.Revit.Agent.Tools.Jobs;
@@ -330,5 +331,62 @@ public sealed class JobMessageHonestyTests
         // The bare default survives only for rows with no reason at all.
         Assert.Contains("already_matches ×1", line, StringComparison.Ordinal);
         Assert.DoesNotContain("already_matches ×3", line, StringComparison.Ordinal);
+    }
+
+    /// <summary>Проверяет группировку авто-разрешённых отказов Revit по типу (с сортировкой по частоте).</summary>
+    [Fact]
+    public void SummarizeAutoResolved_GroupsByFailureKindInFrequencyOrder()
+    {
+        var items = new[]
+        {
+            new JobItem
+            {
+                Seq = 1,
+                UnitKey = "fam-1",
+                Label = "fam-1",
+                State = JobItemState.Done,
+                ApplyWarningsJson = JobJson.Serialize(new[]
+                {
+                    "Revit failure auto-resolved while editing the family: 'UnstableConstraintInFamily' — \"Зависимости\"",
+                    "Revit failure auto-resolved while editing the family: 'FamilyDoesntMatchSystemProperties' — \"Отсоединено\""
+                })
+            },
+            new JobItem
+            {
+                Seq = 2,
+                UnitKey = "fam-2",
+                Label = "fam-2",
+                State = JobItemState.Done,
+                ApplyWarningsJson = JobJson.Serialize(new[]
+                {
+                    "Revit failure auto-resolved while editing the family: 'FamilyDoesntMatchSystemProperties' — \"Отсоединено\"",
+                    "Revit failure auto-resolved while editing the family: 'CannotJoinElementsWarn' — \"Не удалось сохранить\"",
+                    "Revit failure auto-resolved while editing the family: dialog 'Dialog_Revit_DocWarnDialog' (commandlink1) — \"msg\""
+                })
+            }
+        };
+
+        var (total, byKind, warning) = JobReportBuilder.SummarizeAutoResolved(items);
+
+        Assert.Equal(5, total);
+        Assert.NotNull(byKind);
+        Assert.Equal(4, byKind!.Count);
+        Assert.Equal("FamilyDoesntMatchSystemProperties", byKind.Keys.First());
+        Assert.Equal(2, byKind["FamilyDoesntMatchSystemProperties"]);
+        Assert.Equal(1, byKind["UnstableConstraintInFamily"]);
+        Assert.Equal(1, byKind["CannotJoinElementsWarn"]);
+        Assert.Equal(1, byKind["Dialog_Revit_DocWarnDialog"]);
+        Assert.NotNull(warning);
+        Assert.Contains("FamilyDoesntMatchSystemProperties ×2", warning!, StringComparison.Ordinal);
+        Assert.Contains("CannotJoinElementsWarn ×1", warning!, StringComparison.Ordinal);
+        Assert.Contains("UnstableConstraintInFamily ×1", warning!, StringComparison.Ordinal);
+        Assert.Contains("Dialog_Revit_DocWarnDialog ×1", warning!, StringComparison.Ordinal);
+
+        // Пустой набор возвращает (0, null, null), а пустые кавычки не дают пустой ключ.
+        var empty = JobReportBuilder.SummarizeAutoResolved(Array.Empty<JobItem>());
+        Assert.Equal(0, empty.Total);
+        Assert.Null(empty.ByKind);
+        Assert.Null(empty.Warning);
+        Assert.Equal("unknown", JobReportBuilder.ExtractAutoResolvedKind("Revit failure auto-resolved: '   ' — text"));
     }
 }

@@ -124,40 +124,10 @@ public sealed class JobReportBuilder
             warnings.Add(mismatches + " unit(s) no longer match the expected values in the model");
         }
 
-        // Live v18 wave 8: the write path auto-resolves benign Revit failure
-        // prompts (the system-disconnect confirm on family reload). That is an
-        // operator-facing decision made by the tool, so the report must say it
-        // LOUDLY instead of burying it in per-unit rows. The TOTAL counts every
-        // dialog (validator P2: the suppressor lines carry no family name, so
-        // dedup-by-text would collapse N identical dialogs into 1); only the
-        // quoted samples are deduplicated.
-        var autoResolvedSamples = new List<string>();
-        var autoResolvedTotal = 0;
-        foreach (var item in items)
+        var (autoResolvedTotal, autoResolvedByKind, autoResolvedWarning) = SummarizeAutoResolved(items);
+        if (autoResolvedWarning is not null)
         {
-            foreach (var warning in ApplyWarningsOf(item))
-            {
-                if (warning.IndexOf(AutoResolvedMarker, StringComparison.Ordinal) < 0)
-                {
-                    continue;
-                }
-
-                autoResolvedTotal++;
-                if (!autoResolvedSamples.Contains(warning, StringComparer.Ordinal))
-                {
-                    autoResolvedSamples.Add(warning);
-                }
-            }
-        }
-
-        if (autoResolvedTotal > 0)
-        {
-            warnings.Add(
-                autoResolvedTotal + " Revit failure prompt(s) were AUTO-RESOLVED while editing families " +
-                "('" + string.Join("'; '", autoResolvedSamples.Take(2)) +
-                (autoResolvedSamples.Count > 2 ? "'; …" : string.Empty) +
-                ") — the units completed anyway. [Action: review the affected families in the Family Editor " +
-                "if system membership matters]");
+            warnings.Add(autoResolvedWarning);
         }
 
         if (totals.NotVerifiable > 0)
@@ -205,6 +175,7 @@ public sealed class JobReportBuilder
             Items = page,
             Warnings = warnings,
             AutoResolvedFailures = autoResolvedTotal,
+            AutoResolvedByKind = autoResolvedByKind,
             ErrorCode = job.ErrorCode,
             ErrorDetail = job.ErrorDetail,
             Truthful = mismatches == 0,
@@ -374,6 +345,85 @@ public sealed class JobReportBuilder
 
     /// <summary>Marker of the suppressor's warning lines (AgentFamilyFailuresSuppressor.WarningLines).</summary>
     private const string AutoResolvedMarker = "Revit failure auto-resolved";
+
+    /// <summary>
+    /// Группирует все авто-разрешённые отказы Revit по типу (сортировка по убыванию частоты)
+    /// и формирует сводное предупреждение со всеми типами отказов, чтобы в отчёте не терялась
+    /// доминирующая причина за одним первым примером.
+    /// </summary>
+    internal static (int Total, IReadOnlyDictionary<string, int>? ByKind, string? Warning) SummarizeAutoResolved(
+        IReadOnlyList<JobItem> items)
+    {
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
+        var total = 0;
+        foreach (var item in items)
+        {
+            foreach (var warning in ApplyWarningsOf(item))
+            {
+                if (warning.IndexOf(AutoResolvedMarker, StringComparison.Ordinal) < 0)
+                {
+                    continue;
+                }
+
+                total++;
+                var kind = ExtractAutoResolvedKind(warning);
+                counts[kind] = counts.TryGetValue(kind, out var existing) ? existing + 1 : 1;
+            }
+        }
+
+        if (total == 0)
+        {
+            return (0, null, null);
+        }
+
+        var ordered = counts
+            .OrderByDescending(pair => pair.Value)
+            .ThenBy(pair => pair.Key, StringComparer.Ordinal)
+            .ToList();
+        var byKind = ordered.ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        var breakdown = string.Join(", ", ordered.Select(pair => pair.Key + " ×" + pair.Value));
+        var summary =
+            total + " Revit failure prompt(s) were AUTO-RESOLVED while editing families: " +
+            breakdown +
+            " — the units completed anyway. [Action: review the affected families in the Family Editor " +
+            "if system membership or geometry joins matter]";
+        return (total, byKind, summary);
+    }
+
+    /// <summary>
+    /// Извлекает короткий тип авто-разрешённого отказа Revit из строки предупреждения
+    /// (например, <c>FamilyDoesntMatchSystemProperties</c>, <c>UnstableConstraintInFamily</c>,
+    /// <c>CannotJoinElementsWarn</c> или <c>Dialog_Revit_DocWarnDialog</c>) для группировки в отчёте.
+    /// </summary>
+    internal static string ExtractAutoResolvedKind(string warning)
+    {
+        if (string.IsNullOrWhiteSpace(warning))
+            return "unknown";
+
+        var markerIdx = warning.IndexOf(AutoResolvedMarker, StringComparison.Ordinal);
+        var tail = markerIdx >= 0 ? warning.Substring(markerIdx + AutoResolvedMarker.Length) : warning;
+        var colonIdx = tail.IndexOf(':');
+        if (colonIdx >= 0 && colonIdx + 1 < tail.Length)
+            tail = tail.Substring(colonIdx + 1).Trim();
+
+        // Ограничиваем поиск имени частью до длинного тире '—', чтобы апостроф в описании не перебил имя отказа.
+        var dashIdx = tail.IndexOf('—');
+        var head = dashIdx > 0 ? tail.Substring(0, dashIdx).Trim() : tail;
+
+        // Основной формат: '...Name...' или dialog 'Dialog_Id' (...).
+        var q1 = head.IndexOf('\'');
+        if (q1 >= 0)
+        {
+            var q2 = head.IndexOf('\'', q1 + 1);
+            if (q2 > q1 + 1)
+            {
+                var extracted = head.Substring(q1 + 1, q2 - q1 - 1).Trim();
+                return extracted.Length > 0 ? extracted : "unknown";
+            }
+        }
+
+        return head.Length <= 64 ? (head.Length == 0 ? "unknown" : head) : head.Substring(0, 64).Trim();
+    }
 
     private static IReadOnlyList<string> ApplyWarningsOf(JobItem item)
     {

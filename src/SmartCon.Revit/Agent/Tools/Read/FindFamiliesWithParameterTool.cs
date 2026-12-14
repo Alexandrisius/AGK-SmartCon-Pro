@@ -201,6 +201,29 @@ public sealed partial class FindFamiliesWithParameterTool : AgentReadToolBase
             requireShared,
             ct);
 
+        // Отсеиваем неразмещённую библиотеку ДО VerifyFamilyScopes, чтобы не тратить минуты на
+        // открытие сотен неразмещённых .rfa через EditFamily ради того, чтобы сразу выбросить их.
+        var placedExcluded = 0;
+        if (placedOnly)
+        {
+            var placedIds = CollectPlacedFamilyIds(doc);
+            var unplaced = outcome.Families.Values
+                .Where(item => item.HasMatches && !placedIds.Contains(item.FamilyId))
+                .ToList();
+            placedExcluded = unplaced.Count;
+            foreach (var scan in unplaced)
+            {
+                outcome.Families.Remove(scan.FamilyId);
+            }
+
+            foreach (var pair in outcome.ByParameterName.ToList())
+            {
+                pair.Value.Families.RemoveWhere(id => !outcome.Families.ContainsKey(id));
+                if (pair.Value.Families.Count == 0)
+                    outcome.ByParameterName.Remove(pair.Key);
+            }
+        }
+
         // Verification (EditFamily per candidate family, capped) turns the
         // assumed "family+project" into the proven "family+project"/"project";
         // the scope filter runs on the final scopes afterwards.
@@ -223,29 +246,6 @@ public sealed partial class FindFamiliesWithParameterTool : AgentReadToolBase
                 doc, outcome, verificationLimit, verificationOffset, verificationSeconds,
                 warnings, ct);
         ApplyScopeFilter(outcome, parameterScopeFilter);
-
-        // Wave 11 (live run 6 convenience): the placed set was assembled via
-        // summarize_elements because this tool had no placement filter — one
-        // boolean saves that round and the noise of the unplaced library.
-        var placedExcluded = 0;
-        if (placedOnly)
-        {
-            var placedIds = CollectPlacedFamilyIds(doc);
-            var unplaced = outcome.Families.Values
-                .Where(item => item.HasMatches && !placedIds.Contains(item.FamilyId))
-                .ToList();
-            placedExcluded = unplaced.Count;
-            foreach (var scan in unplaced)
-            {
-                outcome.Families.Remove(scan.FamilyId);
-            }
-
-            foreach (var aggregate in outcome.ByParameterName.Values.ToList())
-            {
-                aggregate.Families.RemoveWhere(id => !outcome.Families.ContainsKey(id));
-                aggregate.FamilyGuidFamilies.RemoveWhere(id => !outcome.Families.ContainsKey(id));
-            }
-        }
 
         var matched = outcome.Families.Values
             .Where(item => item.HasMatches)

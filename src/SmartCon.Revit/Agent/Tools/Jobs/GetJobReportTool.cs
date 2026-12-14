@@ -135,6 +135,7 @@ public sealed class GetJobReportTool : IAgentTool
             errors = report.Errors,
             warnings = report.Warnings,
             autoResolvedFailures = report.AutoResolvedFailures,
+            autoResolvedByKind = report.AutoResolvedByKind,
             errorCode = report.ErrorCode,
             errorDetail = report.ErrorDetail,
             offset = includeItems ? offset : 0,
@@ -166,7 +167,11 @@ public sealed class GetJobReportTool : IAgentTool
                           ? ", " + report.Totals.NotVerifiable + " not verifiable (instance/element refs)"
                           : string.Empty) +
                       (report.AutoResolvedFailures > 0
-                          ? ", " + report.AutoResolvedFailures + " AUTO-RESOLVED Revit dialog(s) (see warnings)"
+                          ? ", " + report.AutoResolvedFailures + " AUTO-RESOLVED Revit dialog(s)" +
+                            (report.AutoResolvedByKind is { Count: > 0 }
+                                ? " (" + string.Join(", ", report.AutoResolvedByKind.Take(5).Select(p => p.Key + " ×" + p.Value)) +
+                                  (report.AutoResolvedByKind.Count > 5 ? ", …" : string.Empty) + ")"
+                                : " (see warnings)")
                           : string.Empty) +
                       (report.Saved ? ", saved" : ", NOT saved") +
                       (report.Cancelled ? ", CANCELLED (" + report.InterruptedUnits + " not applied)" : string.Empty) +

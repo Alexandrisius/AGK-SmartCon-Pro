@@ -49,7 +49,7 @@ public sealed class GetParameterUsageTool : AgentReadToolBase
         Risk = AgentToolRisk.Read,
         SupportsDryRun = false,
         InputSchemaJson = @"{""type"":""object"",""properties"":{" + DocumentIdPropertyJson +
-            @"""names"":{""type"":""array"",""items"":{""type"":""string""},""maxItems"":60,""description"":""Parameter names to audit (exact, case-insensitive)""},""guids"":{""type"":""array"",""items"":{""type"":""string""},""maxItems"":60,""description"":""Shared parameter GUIDs — the safe key when names repeat""},""namePrefix"":{""type"":""string"",""description"":""Audit every parameter whose name starts with this prefix: the document's shared definitions plus project bindings are scanned for the prefix""},""limit"":{""type"":""integer"",""default"":60,""minimum"":1,""maximum"":60,""description"":""Page size when namePrefix matches many parameters""},""offset"":{""type"":""integer"",""default"":0,""description"":""Page through a wide namePrefix sweep""}},""additionalProperties"":false}"
+            @"""names"":{""type"":""array"",""items"":{""type"":""string""},""maxItems"":60,""description"":""Parameter names to audit (exact, case-insensitive)""},""guids"":{""type"":""array"",""items"":{""type"":""string""},""maxItems"":60,""description"":""Shared parameter GUIDs — the safe key when names repeat""},""namePrefix"":{""type"":""string"",""description"":""Audit every parameter whose name starts with this prefix: the document's shared definitions plus project bindings are scanned for the prefix""},""compact"":{""type"":""boolean"",""default"":false,""description"":""When true, omit heavy schedules[] and filters[] detail arrays (keeps projectBinding, scheduleCount, filterCount) so up to 60 parameters fit in one call without truncation""},""limit"":{""type"":""integer"",""default"":60,""minimum"":1,""maximum"":60,""description"":""Page size when namePrefix matches many parameters""},""offset"":{""type"":""integer"",""default"":0,""description"":""Page through a wide namePrefix sweep""}},""additionalProperties"":false}"
     };
 
     protected override ToolResult Execute(Document doc, JsonElement args, CancellationToken ct)
@@ -200,29 +200,47 @@ public sealed class GetParameterUsageTool : AgentReadToolBase
             target.Filters = filters ?? new List<object>();
         }
 
+        // Компактный режим опускает тяжёлые массивы schedules[] и filters[], сохраняя привязки и счётчики.
+        var compact = AgentJson.GetBool(args, "compact", false);
         var ordered = page;
         var usedAnywhere = ordered.Count(target =>
             target.Schedules.Count > 0 || target.Filters.Count > 0);
         var payload = new Dictionary<string, object?>
         {
-            ["parameters"] = ordered.Select(target => new Dictionary<string, object?>
+            ["compact"] = compact ? true : null,
+            ["parameters"] = ordered.Select(target =>
             {
-                ["name"] = target.Name,
-                ["guid"] = target.Guid?.ToString("D"),
-                ["notFound"] = target.NotFound ? true : null,
-                ["projectBinding"] = target.ProjectScope is null
-                    ? null
-                    : new Dictionary<string, object?>
-                    {
-                        ["scope"] = target.ProjectScope,
-                        ["categories"] = target.ProjectCategories
-                    },
-                ["scheduleCount"] = target.Schedules.Count,
-                ["schedulesTruncated"] = target.Schedules.Count >= MaxSchedulesPerParameter,
-                ["schedules"] = target.Schedules,
-                ["filterCount"] = target.Filters.Count,
-                ["filtersTruncated"] = target.Filters.Count >= MaxFiltersPerParameter,
-                ["filters"] = target.Filters
+                var row = new Dictionary<string, object?>
+                {
+                    ["name"] = target.Name,
+                    ["guid"] = target.Guid?.ToString("D"),
+                    ["notFound"] = target.NotFound ? true : null,
+                    ["projectBinding"] = target.ProjectScope is null
+                        ? null
+                        : new Dictionary<string, object?>
+                        {
+                            ["scope"] = target.ProjectScope,
+                            ["categories"] = target.ProjectCategories
+                        },
+                    ["scheduleCount"] = target.Schedules.Count,
+                    ["filterCount"] = target.Filters.Count
+                };
+                if (!compact)
+                {
+                    row["schedulesTruncated"] = target.Schedules.Count >= MaxSchedulesPerParameter;
+                    row["schedules"] = target.Schedules;
+                    row["filtersTruncated"] = target.Filters.Count >= MaxFiltersPerParameter;
+                    row["filters"] = target.Filters;
+                }
+                else
+                {
+                    if (target.Schedules.Count >= MaxSchedulesPerParameter)
+                        row["schedulesTruncated"] = true;
+                    if (target.Filters.Count >= MaxFiltersPerParameter)
+                        row["filtersTruncated"] = true;
+                }
+
+                return row;
             }).ToList(),
             ["parameterCount"] = ordered.Count,
             ["totalMatched"] = totalMatched,

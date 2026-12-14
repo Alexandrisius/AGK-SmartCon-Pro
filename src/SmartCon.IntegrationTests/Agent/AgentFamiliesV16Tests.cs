@@ -120,8 +120,10 @@ public sealed class AgentFamiliesV16Tests : RevitApiTest
             SmartCon.Core.Compatibility.ElementIdCompat.Create(Seed.FamilyId))!;
         var categoryName = family.FamilyCategory!.Name;
 
+        // Широкий селектор categoryNames по умолчанию применяет placedOnly=true; для неразмещённого Seed
+        // передаём placedOnly:false явно, чтобы проверить разрешение имён категорий.
         var byName = FamilyJobSelectors.Resolve(
-            Doc, null, null, null, null, null, new[] { categoryName }, null);
+            Doc, null, null, null, null, null, new[] { categoryName }, null, placedOnly: false);
         await Assert.That(byName.Success).IsTrue();
         await Assert.That(byName.Families.Any(candidate => candidate.Name == Seed.FamilyName))
             .IsTrue();
@@ -274,6 +276,19 @@ public sealed class AgentFamiliesV16Tests : RevitApiTest
         await Assert.That(Data(prefix).GetProperty("usedAnywhereCount").GetInt32())
             .IsGreaterThanOrEqualTo(1);
 
+        // Компактный режим опускает тяжёлые массивы schedules[] и filters[], сохраняя projectBinding и счётчики.
+        var compact = tool.ExecuteForTests(
+            Doc, Parse("{\"names\":[\"" + parameterName + "\"],\"compact\":true}"), CancellationToken.None);
+        await Assert.That(compact.Success).IsTrue();
+        var compactData = Data(compact);
+        await Assert.That(compactData.GetProperty("compact").GetBoolean()).IsTrue();
+        var compactRow = compactData.GetProperty("parameters")[0];
+        await Assert.That(compactRow.GetProperty("scheduleCount").GetInt32()).IsGreaterThanOrEqualTo(1);
+        await Assert.That(compactRow.GetProperty("filterCount").GetInt32()).IsGreaterThanOrEqualTo(1);
+        await Assert.That(compactRow.TryGetProperty("projectBinding", out _)).IsTrue();
+        await Assert.That(compactRow.TryGetProperty("schedules", out _)).IsFalse();
+        await Assert.That(compactRow.TryGetProperty("filters", out _)).IsFalse();
+
         // An unknown name is an honest notFound, not an empty silent success.
         var missing = tool.ExecuteForTests(
             Doc, Parse("{\"names\":[\"SC_Usage_NoSuch\"]}"), CancellationToken.None);
@@ -369,6 +384,23 @@ public sealed class AgentFamiliesV16Tests : RevitApiTest
             // 1 skipped by offset + 1 verified — NOT 1 + 1 + offset again.
             await Assert.That(secondStats.GetProperty("nextVerificationOffset").GetInt32())
                 .IsEqualTo(2);
+
+            // При placedOnly=true неразмещённые семейства должны отсеиваться ДО VerifyFamilyScopes
+            // (candidates == 0, без открытия неразмещённых .rfa через EditFamily) и не оставлять
+            // пустых призрачных записей в byParameterName при summary=true.
+            var placedOnlyResult = tool.ExecuteForTests(
+                Doc,
+                Parse("{\"parameterName\":\"" + parameterName + "\",\"verifyFamilyScope\":true," +
+                      "\"placedOnly\":true,\"summary\":true,\"verificationLimit\":10,\"verificationSeconds\":150}"),
+                CancellationToken.None);
+            await Assert.That(placedOnlyResult.Success).IsTrue();
+            var placedOnlyData = Data(placedOnlyResult);
+            await Assert.That(placedOnlyData.GetProperty("placedOnlyExcludedUnplaced").GetInt32())
+                .IsGreaterThanOrEqualTo(3);
+            await Assert.That(placedOnlyData.GetProperty("scopeVerification").GetProperty("candidates").GetInt32())
+                .IsEqualTo(0);
+            await Assert.That(placedOnlyData.GetProperty("byParameterName").GetArrayLength())
+                .IsEqualTo(0);
 
             var beyond = tool.ExecuteForTests(
                 Doc,

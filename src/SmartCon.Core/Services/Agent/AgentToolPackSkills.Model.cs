@@ -202,14 +202,17 @@ public static partial class AgentToolPackSkills
 - `set_parameters` — `items[{elementId, parameter|guid, value, scope: instance|type, unit}]` ≤500, `dryRun`, `atomic`.
 - `remap_parameter_values` — перенос: `mapping[{source{name,guid,scope}, target{name,guid,scope}, scope?}]` ≤20
   (`scope` на уровне пары — shorthand для обеих сторон),
-  `filter{categories,levelIds,typeIds,familyIds,familyNames,limit}` ≤500; `offset` листает дальше
-  limit (повторяйте до исчезновения `hasMore`). `familyNames` — стабильный ключ размещённых
-  экземпляров (familyId меняется при каждой перезагрузке семейства).
+  `filter{categories,levelIds,typeIds,familyIds,familyNames,limit}` ≤2000 (при чисто типовом
+  `scope=type` автоматически дедуплицирует уникальные `ElementType`, компактный отчёт при >20 элементах);
+  для >500 элементов используй фоновую джобу `start_job(action:""remap_parameter_values"")` (до 20000 юнитов).
+  `familyNames` — стабильный ключ размещённых экземпляров (familyId меняется при каждой перезагрузке семейства).
 - `list_project_parameters` — проектные биндинги: имя, isShared, GUID, bindingType, категории
   (`compact:true` или `includeCategories:false` возвращает `categoriesCount` вместо длинных списков, чтобы все биндинги влезли в один вызов).
 - `get_parameter_usage` — обратный индекс: имена[]/guids[]/`namePrefix` → в каких
   спецификациях полем и в каких фильтрах видов участвует каждый параметр (одним вызовом;
-  матрица влияния для миграции/удаления, вместо обхода по одному GUID).
+  матрица влияния для миграции/удаления, вместо обхода по одному GUID; `compact:true` опускает
+  тяжёлые массивы `schedules[]`/`filters[]`, оставляя `projectBinding`, `scheduleCount`, `filterCount`,
+  чтобы все 60 параметров влезли без обрезки).
 - `add_project_shared_parameter` — привязка определения из ФОП к категориям.
 - `rebind_project_parameter` — сменить тип привязки (экземпляр↔тип) И/ИЛИ группу
   (`group:""PG_DATA""`); ReInsert удаляет и пересоздаёт привязку — значения
