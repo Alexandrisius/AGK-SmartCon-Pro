@@ -236,6 +236,23 @@ public sealed class AgentTurnContextBuilderTests
     }
 
     [Fact]
+    public void Build_WithDistinctLatestRequest_EmitsActiveTaskPriorityOverEarlierConstraints()
+    {
+        var state = new WorkingState
+        {
+            Goal = "Initial migration task",
+            LatestRequest = "New task: update families directly with shared parameter file",
+            Constraints = { "do not edit families in phase 1" }
+        };
+
+        var text = AgentTurnContextBuilder.Build(state, Context());
+
+        Assert.Contains("active_task: New task: update families directly", text);
+        Assert.Contains("active_task_priority: active_task supersedes earlier constraints", text);
+        Assert.Contains("constraints:\n- do not edit families in phase 1", text);
+    }
+
+    [Fact]
     public void Build_NullArguments_Throw()
     {
         var context = Context();

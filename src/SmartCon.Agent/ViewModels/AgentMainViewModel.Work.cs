@@ -23,26 +23,31 @@ public sealed partial class AgentMainViewModel
         return _currentAssistant;
     }
 
+    /// <summary>
+    /// Добавляет батч размышлений в текущий пузырь ассистента со скользящим окном отображения.
+    /// Не переоткрывает блок, если пользователь свернул его вручную во время стриминга.
+    /// </summary>
     private void AppendReasoning(string? delta)
     {
         var item = EnsureAssistant();
         if (string.IsNullOrEmpty(delta))
             return;
 
+        var isFirstReasoningChunk = !item.HasReasoning;
         item.ReasoningHeader = S("Agent_Reasoning", "Размышления");
-        item.ReasoningText += delta;
         item.ReasoningStatus = S("Agent_Reasoning_Streaming", "Размышляю…");
         item.IsReasoningStreaming = true;
-        item.IsReasoningExpanded = true;
+        if (isFirstReasoningChunk && !item.IsReasoningCollapsedByUser)
+            item.IsReasoningExpanded = true;
+
+        item.AppendReasoningDelta(delta!);
     }
 
-    private static void FinalizeReasoning(AgentChatItemViewModel item)
-    {
-        item.IsReasoningStreaming = false;
-        item.ReasoningStatus = string.Empty;
-        if (item.HasReasoning)
-            item.IsReasoningExpanded = false;
-    }
+    /// <summary>
+    /// Завершает стриминг размышлений, фиксируя полный текст и сворачивая блок.
+    /// </summary>
+    private static void FinalizeReasoning(AgentChatItemViewModel item) =>
+        item.FinalizeReasoningStream();
 
     private void FinishTurn(AgentTurnResult? result, Guid sessionId, bool stopped = false)
     {

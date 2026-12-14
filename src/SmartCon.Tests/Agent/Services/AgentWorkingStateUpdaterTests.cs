@@ -478,6 +478,24 @@ public sealed class AgentWorkingStateUpdaterTests
         Assert.Contains("map_family_parameters (f0d468f8): CompletedUnverified done=100, skipped=22, failed=0", state.CompletedJobs[1]);
     }
 
+    [Fact]
+    public void UpdateFromUserText_ConstraintsOverflow_EvictsOldestFifo()
+    {
+        var state = new WorkingState();
+        for (var i = 0; i < AgentWorkingStateUpdater.MaxConstraints; i++)
+            AgentWorkingStateUpdater.UpdateFromUserText(state, $"Только правило номер {i} без исключений");
+
+        Assert.Equal(AgentWorkingStateUpdater.MaxConstraints, state.Constraints.Count);
+        Assert.Contains("Только правило номер 0 без исключений", state.Constraints);
+
+        // Новое ограничение должно вытеснить самое старое (индекс 0), а не потеряться.
+        AgentWorkingStateUpdater.UpdateFromUserText(state, "Только новое правило финального этапа");
+
+        Assert.Equal(AgentWorkingStateUpdater.MaxConstraints, state.Constraints.Count);
+        Assert.DoesNotContain("Только правило номер 0 без исключений", state.Constraints);
+        Assert.Contains("Только новое правило финального этапа", state.Constraints);
+    }
+
     private static JsonElement Payload(object value) =>
         JsonSerializer.SerializeToElement(value);
 }

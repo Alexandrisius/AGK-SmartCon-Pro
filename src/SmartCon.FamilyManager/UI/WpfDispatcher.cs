@@ -37,6 +37,22 @@ public sealed class WpfDispatcher : IDispatcher
         return task;
     }
 
+    /// <summary>
+    /// Ставит действие в очередь WPF Dispatcher с приоритетом <see cref="DispatcherPriority.Background"/>,
+    /// чтобы оно уступало кликам мыши, клавишам и прокрутке в Revit.
+    /// </summary>
+    public void PostBackground(Action action)
+    {
+        Guard.ThrowIfNull(action);
+        if (_dispatcher is null)
+        {
+            action();
+            return;
+        }
+
+        _dispatcher.BeginInvoke(action, DispatcherPriority.Background);
+    }
+
     private static async Task AwaitWithCancellation(Task task, CancellationToken ct)
     {
         var tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);

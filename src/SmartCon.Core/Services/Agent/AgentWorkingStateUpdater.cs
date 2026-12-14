@@ -52,9 +52,6 @@ public static class AgentWorkingStateUpdater
 
         foreach (var candidate in ExtractConstraintCandidates(text))
         {
-            if (state.Constraints.Count >= MaxConstraints)
-                break;
-
             var constraint = Truncate(candidate.Trim(), MaxConstraintLength);
             if (constraint.Length == 0)
                 continue;
@@ -64,6 +61,11 @@ public static class AgentWorkingStateUpdater
             {
                 continue;
             }
+
+            // При переполнении лимита вытесняем самые старые ограничения (FIFO),
+            // чтобы правила новой задачи не терялись молча за правилами прошлых этапов.
+            while (state.Constraints.Count >= MaxConstraints)
+                state.Constraints.RemoveAt(0);
 
             state.Constraints.Add(constraint);
         }

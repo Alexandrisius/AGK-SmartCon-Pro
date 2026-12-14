@@ -63,6 +63,31 @@ public sealed class ClassifySetParametersPayloadTests
         Assert.Null(result.BuildSetParametersPayload());
     }
 
+    [Fact]
+    public void RepackSetParameterBatches_MergesSmallChunkBatchesUpTo500()
+    {
+        // Имитация 7 мелких чанков по 19 элементов (133 всего) — должны слиться в 1 батч.
+        var smallChunks = Enumerable.Range(0, 7)
+            .SelectMany(chunk => Enumerable.Range(1, 19)
+                .Select(i => new ClassifySetParameterItem(
+                    chunk * 100 + i,
+                    AgentClassificationMatcher.AssemblyCodeParameter,
+                    "10.10.10",
+                    "type")))
+            .ToArray();
+
+        var repacked = AgentClassificationMatcher.RepackSetParameterBatches(smallChunks);
+        var single = Assert.Single(repacked);
+        Assert.Equal(133, single.Count);
+
+        // 600 элементов режутся ровно на 2 батча: 500 + 100.
+        var large = Batch(600);
+        var repackedLarge = AgentClassificationMatcher.RepackSetParameterBatches(large);
+        Assert.Equal(2, repackedLarge.Count);
+        Assert.Equal(500, repackedLarge[0].Count);
+        Assert.Equal(100, repackedLarge[1].Count);
+    }
+
     private static ClassifyMatchResult Result(params IReadOnlyList<ClassifySetParameterItem>[] batches) =>
         new()
         {

@@ -1,3 +1,4 @@
+using System.Text;
 using CommunityToolkit.Mvvm.ComponentModel;
 using CommunityToolkit.Mvvm.Input;
 
@@ -15,6 +16,21 @@ public enum AgentChatItemKind
 
 public sealed partial class AgentChatItemViewModel : ObservableObject
 {
+    /// <summary>
+    /// Максимальный размер скользящего окна размышлений в live-режиме (символы).
+    /// Обеспечивает O(1) время вёрстки WPF TextBlock даже при 100 000+ символах chain-of-thought.
+    /// </summary>
+    public const int LiveReasoningWindowChars = 3000;
+
+    /// <summary>Порог поиска переноса строки в начале окна, чтобы не обрывать первую видимую строку.</summary>
+    private const int WindowLineBreakLookahead = 200;
+
+    private readonly StringBuilder _reasoningBuffer = new();
+    private bool _syncingReasoningFromBuffer;
+
+    /// <summary>Признак того, что пользователь вручную свернул блок размышлений во время стриминга.</summary>
+    public bool IsReasoningCollapsedByUser { get; private set; }
+
     public AgentChatItemViewModel(AgentChatItemKind kind, string? toolCallId = null)
     {
         Kind = kind;
@@ -61,14 +77,19 @@ public sealed partial class AgentChatItemViewModel : ObservableObject
     private bool _isExpanded;
 
     /// <summary>
-    /// Streamed chain-of-thought of one assistant message. Shown in its own
-    /// collapsible line above the answer and auto-collapsed when the answer or a
-    /// tool call starts (H5.5).
+    /// Полный текст размышлений одного сообщения ассистента (используется историей и после завершения стриминга).
     /// </summary>
     [ObservableProperty]
     [NotifyPropertyChangedFor(nameof(HasReasoning))]
     [NotifyPropertyChangedFor(nameof(ShowReasoningBlock))]
     private string _reasoningText = string.Empty;
+
+    /// <summary>
+    /// Текст размышлений для отрисовки в WPF TextBlock: во время стриминга содержит скользящее
+    /// окно последних <see cref="LiveReasoningWindowChars"/> символов, а после завершения — полный текст.
+    /// </summary>
+    [ObservableProperty]
+    private string _reasoningDisplayText = string.Empty;
 
     /// <summary>
     /// The turn's work summary folds the final answer's reasoning into the hidden
@@ -121,9 +142,122 @@ public sealed partial class AgentChatItemViewModel : ObservableObject
 
     public bool HasDetails => !string.IsNullOrEmpty(Details);
 
-    public bool HasReasoning => !string.IsNullOrEmpty(ReasoningText);
+    /// <summary>Возвращает <c>true</c>, если накоплен хотя бы один символ размышлений.</summary>
+    public bool HasReasoning => _reasoningBuffer.Length > 0 || !string.IsNullOrEmpty(ReasoningText);
 
     public bool ShowReasoningBlock => HasReasoning && IsReasoningVisible;
+
+    /// <summary>
+    /// Добавляет очередной фрагмент размышлений в буфер за O(1) и обновляет скользящее окно
+    /// отображения только когда блок размышлений реально раскрыт.
+    /// </summary>
+    public void AppendReasoningDelta(string delta)
+    {
+        if (string.IsNullOrEmpty(delta))
+            return;
+
+        var wasEmpty = !HasReasoning;
+        _reasoningBuffer.Append(delta);
+
+        if (wasEmpty)
+        {
+            OnPropertyChanged(nameof(HasReasoning));
+            OnPropertyChanged(nameof(ShowReasoningBlock));
+        }
+
+        if (IsReasoningExpanded)
+            ReasoningDisplayText = BuildLiveReasoningWindow(_reasoningBuffer);
+    }
+
+    /// <summary>
+    /// Завершает стриминг размышлений: переносит полный текст в <see cref="ReasoningText"/>,
+    /// освобождает промежуточный <see cref="_reasoningBuffer"/> (без дублирования в памяти)
+    /// и сворачивает блок размышлений.
+    /// </summary>
+    public void FinalizeReasoningStream()
+    {
+        IsReasoningStreaming = false;
+        ReasoningStatus = string.Empty;
+        IsReasoningCollapsedByUser = false;
+
+        if (_reasoningBuffer.Length > 0)
+        {
+            _syncingReasoningFromBuffer = true;
+            try
+            {
+                ReasoningText = _reasoningBuffer.ToString();
+            }
+            finally
+            {
+                _syncingReasoningFromBuffer = false;
+                _reasoningBuffer.Clear();
+                _reasoningBuffer.Capacity = 0;
+            }
+        }
+
+        if (HasReasoning)
+            IsReasoningExpanded = false;
+    }
+
+    /// <summary>
+    /// Синхронизирует отображаемый текст при прямой записи <see cref="ReasoningText"/>
+    /// (например, при загрузке истории чата). Не дублирует исторический текст в <see cref="_reasoningBuffer"/>.
+    /// </summary>
+    partial void OnReasoningTextChanged(string value)
+    {
+        if (_syncingReasoningFromBuffer)
+            return;
+
+        _reasoningBuffer.Clear();
+        if (IsReasoningStreaming && !string.IsNullOrEmpty(value))
+            _reasoningBuffer.Append(value);
+
+        ReasoningDisplayText = IsReasoningExpanded
+            ? (IsReasoningStreaming ? BuildLiveReasoningWindow(_reasoningBuffer) : value ?? string.Empty)
+            : string.Empty;
+    }
+
+    /// <summary>
+    /// Обновляет <see cref="ReasoningDisplayText"/> при раскрытии блока: во время стриминга
+    /// возвращает скользящее окно, после завершения — готовый <see cref="ReasoningText"/> без новых аллокаций.
+    /// </summary>
+    partial void OnIsReasoningExpandedChanged(bool value)
+    {
+        if (!value)
+            return;
+
+        if (IsReasoningStreaming && _reasoningBuffer.Length > 0)
+            ReasoningDisplayText = BuildLiveReasoningWindow(_reasoningBuffer);
+        else
+            ReasoningDisplayText = _reasoningBuffer.Length > 0 ? _reasoningBuffer.ToString() : ReasoningText;
+    }
+
+    /// <summary>
+    /// Строит срез последних <see cref="LiveReasoningWindowChars"/> символов из буфера размышлений,
+    /// выравнивая границу по переносу строки и не разрывая UTF-16 суррогатные пары (эмодзи).
+    /// </summary>
+    private static string BuildLiveReasoningWindow(StringBuilder buffer)
+    {
+        if (buffer.Length <= LiveReasoningWindowChars)
+            return buffer.ToString();
+
+        var start = buffer.Length - LiveReasoningWindowChars;
+        var scanEnd = Math.Min(buffer.Length, start + WindowLineBreakLookahead);
+        var cut = start;
+        for (var i = start; i < scanEnd; i++)
+        {
+            if (buffer[i] == '\n' && i + 1 < buffer.Length)
+            {
+                cut = i + 1;
+                break;
+            }
+        }
+
+        if (cut < buffer.Length && char.IsLowSurrogate(buffer[cut]))
+            cut++;
+
+        return "…\n" + buffer.ToString(cut, buffer.Length - cut);
+    }
 
     /// <summary>
     /// One label, never "Размышления · Размышляю…" side by side: the streaming
@@ -164,7 +298,12 @@ public sealed partial class AgentChatItemViewModel : ObservableObject
     private void ToggleDetails() => IsExpanded = !IsExpanded;
 
     [RelayCommand]
-    private void ToggleReasoning() => IsReasoningExpanded = !IsReasoningExpanded;
+    private void ToggleReasoning()
+    {
+        IsReasoningExpanded = !IsReasoningExpanded;
+        if (IsReasoningStreaming)
+            IsReasoningCollapsedByUser = !IsReasoningExpanded;
+    }
 
     [RelayCommand]
     private void ToggleWork()

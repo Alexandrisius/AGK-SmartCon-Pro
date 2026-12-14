@@ -189,12 +189,16 @@ public sealed class JobReportBuilder
         };
     }
 
-    public string ToCsv(JobReport report)
+    /// <summary>Формирует CSV-представление всех строк отчёта джобы.</summary>
+    public string ToCsv(JobReport report) => ToCsv(report.Items);
+
+    /// <summary>Формирует CSV-представление переданного списка строк отчёта (включая отфильтрованный).</summary>
+    public string ToCsv(IReadOnlyList<JobReportItem> items)
     {
         var builder = new System.Text.StringBuilder();
         builder.AppendLine("seq,unitKey,label,status,expected,actual,verified,errorCode,errorDetail,attempts");
 
-        foreach (var item in report.Items)
+        foreach (var item in items)
         {
             builder.Append(item.Seq).Append(',')
                 .Append(Escape(item.UnitKey)).Append(',')

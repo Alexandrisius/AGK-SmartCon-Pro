@@ -367,9 +367,9 @@
                                 <ScrollViewer VerticalScrollBarVisibility="Auto"
                                               HorizontalScrollBarVisibility="Disabled"
                                               MaxHeight="180"
-                                              behaviors:AutoScrollToEndBehavior.Text="{Binding ReasoningText}"
+                                              behaviors:AutoScrollToEndBehavior.Text="{Binding ReasoningDisplayText}"
                                               behaviors:AutoScrollToEndBehavior.Follow="{Binding IsReasoningStreaming}">
-                                    <TextBlock Text="{Binding ReasoningText}"
+                                    <TextBlock Text="{Binding ReasoningDisplayText}"
                                                TextWrapping="Wrap"
                                                FontSize="11"
                                                FontStyle="Italic"

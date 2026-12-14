@@ -51,6 +51,12 @@ public static class AgentTurnContextBuilder
             && !string.Equals(state.LatestRequest, state.Goal, StringComparison.Ordinal))
         {
             lines.Add("active_task: " + Value(state.LatestRequest));
+            if (state.Constraints.Count > 0)
+            {
+                // При новой задаче в той же сессии явно обозначаем, что требования active_task
+                // имеют приоритет над ограничениями предыдущего этапа, если они противоречат друг другу.
+                lines.Add("active_task_priority: active_task supersedes earlier constraints where they explicitly conflict");
+            }
         }
 
         var constraints = Take(state.Constraints, MaxConstraints);

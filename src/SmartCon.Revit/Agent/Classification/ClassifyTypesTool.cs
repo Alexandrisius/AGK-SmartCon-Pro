@@ -226,11 +226,15 @@ public sealed partial class ClassifyTypesTool : IAgentTool
             warnings.Add(oversizedWarning);
 
         var anyIncomplete = failedNames.Count > 0 || succeeded.Any(chunk => chunk.Incomplete);
+        // Переупаковываем элементы из всех чанков в минимальное число батчей (до 500 на вызов set_parameters),
+        // чтобы не дробить 100–500 типоразмеров на множество мелких вызовов.
+        var repackedBatches = AgentClassificationMatcher.RepackSetParameterBatches(
+            succeeded.SelectMany(chunk => chunk.SetParameterBatches).SelectMany(batch => batch));
         return new ClassifyMatchResult
         {
             Types = succeeded.SelectMany(chunk => chunk.Types).ToArray(),
             Assignments = succeeded.SelectMany(chunk => chunk.Assignments).ToArray(),
-            SetParameterBatches = succeeded.SelectMany(chunk => chunk.SetParameterBatches).ToArray(),
+            SetParameterBatches = repackedBatches,
             Incomplete = anyIncomplete,
             NotProcessed = succeeded.SelectMany(chunk => chunk.NotProcessed)
                 .Concat(failedNames)

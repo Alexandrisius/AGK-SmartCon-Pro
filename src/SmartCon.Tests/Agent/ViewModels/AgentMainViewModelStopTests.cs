@@ -107,5 +107,8 @@ public sealed class AgentMainViewModelStopTests
             action();
             return Task.CompletedTask;
         }
+
+        /// <summary>В тестовом диспетчере выполняет фоновое обновление сразу синхронно.</summary>
+        public void PostBackground(Action action) => action();
     }
 }

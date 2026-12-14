@@ -332,6 +332,39 @@ public sealed partial class SetParametersJobAction
         return levelId != ElementId.InvalidElementId && levelIds.Contains(levelId.GetValue());
     }
 
+    /// <summary>
+    /// Формирует однозначную читаемую метку юнита с идентификатором и именем элемента/типоразмера,
+    /// чтобы в отчётах и диагностике ошибок было сразу видно, какой именно элемент не записался.
+    /// </summary>
+    private static string FormatUnitLabel(
+        Document document,
+        Element element,
+        string scope,
+        string parameterName,
+        string targetText)
+    {
+        const int maxNameLength = 60;
+        var (family, type) = ReadFamilyAndType(document, element);
+        var namePart = !string.IsNullOrWhiteSpace(family)
+                       && !string.IsNullOrWhiteSpace(type)
+                       && !string.Equals(family, type, StringComparison.OrdinalIgnoreCase)
+            ? family + ": " + type
+            : !string.IsNullOrWhiteSpace(type)
+                ? type!
+                : !string.IsNullOrWhiteSpace(family)
+                    ? family!
+                    : element.Name ?? string.Empty;
+
+        if (namePart.Length > maxNameLength)
+            namePart = namePart.Substring(0, maxNameLength - 1) + "…";
+
+        var idPart = "#" + element.Id.GetValue();
+        var targetPart = string.IsNullOrWhiteSpace(namePart)
+            ? idPart
+            : idPart + " (" + namePart + ")";
+        return scope + " " + targetPart + " " + parameterName + " = " + targetText;
+    }
+
     private static (string? Family, string? Type) ReadFamilyAndType(Document document, Element element)
     {
         if (element is ElementType elementType)

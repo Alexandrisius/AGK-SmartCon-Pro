@@ -475,6 +475,30 @@ public sealed partial class AgentClassificationToolsTests : RevitApiTest
     }
 
     [Test]
+    public async Task List_TopLevelsWithoutExplicitLeafOnly_IncludesNonLeafBranches()
+    {
+        await Assert.That(Load(SampleFile("list-level-auto.txt"), dryRun: false).Success).IsTrue();
+
+        var roots = List(new { level = 1 });
+        await Assert.That(EntryCodes(roots)).IsEqualTo("10,20,30");
+        await Assert.That(roots.Data!.Value.GetProperty("branchesIncluded").GetBoolean()).IsTrue();
+        await Assert.That(roots.Data!.Value.GetProperty("entries")[0].GetProperty("isLeaf").GetBoolean()).IsFalse();
+
+        var branches = List(new { level = 2 });
+        await Assert.That(EntryCodes(branches)).IsEqualTo("10.10,20.10,20.20");
+        await Assert.That(branches.Data!.Value.GetProperty("branchesIncluded").GetBoolean()).IsTrue();
+
+        // Явный leafOnly=null от structured-output модели трактуется как отсутствие флага.
+        var nullLeafOnly = List(new { level = 1, leafOnly = (bool?)null });
+        await Assert.That(EntryCodes(nullLeafOnly)).IsEqualTo("10,20,30");
+        await Assert.That(nullLeafOnly.Data!.Value.GetProperty("branchesIncluded").GetBoolean()).IsTrue();
+
+        // Явный leafOnly=true по-прежнему фильтрует только листья этого уровня.
+        var explicitLeaves = List(new { level = 1, leafOnly = true });
+        await Assert.That(EntryCodes(explicitLeaves)).IsEqualTo("30");
+    }
+
+    [Test]
     public async Task List_PagesThroughTheTable()
     {
         await Assert.That(Load(SampleFile("list-paging.txt"), dryRun: false).Success).IsTrue();

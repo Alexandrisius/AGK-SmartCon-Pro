@@ -44,15 +44,16 @@ public sealed class ListClassificationEntriesTool : AgentReadToolBase
             "классификатору» / Assembly Code picker) — the source of truth for a " +
             "classification code. No file path is needed. contains: a substring of the code, " +
             "the description or the breadcrumb path; parentCode: one branch; level: 1-5; " +
-            "leafOnly (default true): only the leaf codes, the ones assignable to elements " +
-            "(an empty contains-search over leaves automatically retries all levels and is " +
+            "leafOnly (default true; automatically false when browsing top-level structure with " +
+            "level=1 or level=2 and no contains/parentCode): only the leaf codes, the ones assignable " +
+            "to elements (an empty contains-search over leaves automatically retries all levels and is " +
             "marked leafOnlyFallback with isLeaf per row). " +
             "Records are compact (code, breadcrumb); fields adds description, level, " +
             "parentCode, categoryId, isLeaf. classification_table_not_loaded means the " +
             "document has no classifier: tell the user instead of guessing a code.",
         Risk = AgentToolRisk.Read,
         SupportsDryRun = false,
-        InputSchemaJson = @"{""type"":""object"",""properties"":{""documentId"":{""type"":""string"",""description"":""Background model routing: the documentId returned by open_model_background; omit for the active document""},""contains"":{""type"":""string"",""description"":""Case-insensitive substring of the code, the description or the breadcrumb path""},""parentCode"":{""type"":""string"",""description"":""Only this branch of the tree; the branch root is included""},""level"":{""type"":""integer"",""minimum"":1,""maximum"":5,""description"":""Only rows of this tree level (1 is a top branch)""},""leafOnly"":{""type"":""boolean"",""default"":true,""description"":""true: only leaf codes — the ones assignable to elements, as in the Revit picker""},""fields"":{""type"":""array"",""items"":{""type"":""string""},""description"":""Record fields to return. Allowed: code, description, level, parentCode, breadcrumb, categoryId, isLeaf. Default: code, breadcrumb. Unknown names return invalid_arguments""},""limit"":{""type"":""integer"",""default"":50,""maximum"":500},""offset"":{""type"":""integer"",""default"":0,""minimum"":0}},""additionalProperties"":false}"
+        InputSchemaJson = @"{""type"":""object"",""properties"":{""documentId"":{""type"":""string"",""description"":""Background model routing: the documentId returned by open_model_background; omit for the active document""},""contains"":{""type"":""string"",""description"":""Case-insensitive substring of the code, the description or the breadcrumb path""},""parentCode"":{""type"":""string"",""description"":""Only this branch of the tree; the branch root is included""},""level"":{""type"":""integer"",""minimum"":1,""maximum"":5,""description"":""Only rows of this tree level (1 is a top branch)""},""leafOnly"":{""type"":""boolean"",""default"":true,""description"":""true: only leaf codes assignable to elements (auto-switches to false for level=1 or level=2 without contains/parentCode unless explicitly set to true)""},""fields"":{""type"":""array"",""items"":{""type"":""string""},""description"":""Record fields to return. Allowed: code, description, level, parentCode, breadcrumb, categoryId, isLeaf. Default: code, breadcrumb. Unknown names return invalid_arguments""},""limit"":{""type"":""integer"",""default"":50,""maximum"":500},""offset"":{""type"":""integer"",""default"":0,""minimum"":0}},""additionalProperties"":false}"
     };
 
     protected override ToolResult Execute(Document doc, JsonElement args, CancellationToken ct)
@@ -94,6 +95,22 @@ public sealed class ListClassificationEntriesTool : AgentReadToolBase
         var contains = AgentJson.GetString(args, "contains");
         var parentCode = AgentJson.GetString(args, "parentCode");
 
+        // При обзорном запросе верхних уровней дерева (level=1 или level=2 без contains/parentCode)
+        // и отсутствии явного булева флага leafOnly (null считаем отсутствием значения) включаем
+        // нелистовые ветки, иначе агент видит только редкие верхнеуровневые листья и пропускает разделы.
+        var hasExplicitLeafOnly = args.ValueKind == JsonValueKind.Object
+                                  && args.TryGetProperty("leafOnly", out var leafOnlyProp)
+                                  && leafOnlyProp.ValueKind is JsonValueKind.True or JsonValueKind.False;
+        var branchesIncluded = false;
+        if (!hasExplicitLeafOnly
+            && level is >= 1 and <= 2
+            && string.IsNullOrWhiteSpace(contains)
+            && string.IsNullOrWhiteSpace(parentCode))
+        {
+            leafOnly = false;
+            branchesIncluded = true;
+        }
+
         // One row more than the page tells whether a next page exists.
         var page = table.Search(contains, parentCode, level, leafOnly, limit + 1, offset);
 
@@ -112,7 +129,7 @@ public sealed class ListClassificationEntriesTool : AgentReadToolBase
         foreach (var entry in page.Take(limit))
         {
             var record = Record(entry, selection.Fields);
-            if (leafFallback && !record.ContainsKey("isLeaf"))
+            if ((leafFallback || branchesIncluded) && !record.ContainsKey("isLeaf"))
                 record["isLeaf"] = entry.IsLeaf;
             entries.Add(record);
         }
@@ -129,7 +146,14 @@ public sealed class ListClassificationEntriesTool : AgentReadToolBase
             ["truncated"] = truncated,
             ["entries"] = entries
         };
-        if (leafFallback)
+        if (branchesIncluded)
+        {
+            payload["branchesIncluded"] = true;
+            payload["hint"] = "Showing all level " + level!.Value +
+                              " rows (non-leaf branches and leaves). Open a branch with parentCode, " +
+                              "or pass leafOnly=true for assignable leaves only.";
+        }
+        else if (leafFallback)
         {
             payload["leafOnlyFallback"] = true;
             payload["hint"] = "No leaf code matches '" + contains!.Trim() +

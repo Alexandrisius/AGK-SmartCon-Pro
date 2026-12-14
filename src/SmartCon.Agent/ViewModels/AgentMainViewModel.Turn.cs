@@ -14,12 +14,8 @@ namespace SmartCon.Agent.ViewModels;
 
 public sealed partial class AgentMainViewModel
 {
-    private const int StreamFlushIntervalMs = 40;
-    private readonly StringBuilder _pendingTextDelta = new();
-    private readonly StringBuilder _pendingReasoningDelta = new();
-    private readonly object _streamDeltaLock = new();
-    private int _lastStreamFlushTick;
-    private bool _streamFlushScheduled;
+    /// <summary>Активный фоновый буфер стриминга для текущего хода (null в простое).</summary>
+    private AgentStreamProgressRouter? _activeProgressRouter;
 
     private bool CanSend() =>
         !IsBusy
@@ -68,7 +64,11 @@ public sealed partial class AgentMainViewModel
             await UpdateTitleIfDefaultAsync(session, text, _turnCancellation.Token)
                 .ConfigureAwait(true);
 
-            var progress = new Progress<AgentProgress>(OnProgress);
+            var progress = new AgentStreamProgressRouter(
+                _dispatcher,
+                ApplyStreamDeltas,
+                OnProgress);
+            _activeProgressRouter = progress;
             var result = await _orchestrator.RunTurnAsync(
                     session.Id,
                     text,
@@ -77,15 +77,11 @@ public sealed partial class AgentMainViewModel
                     _turnCancellation.Token)
                 .ConfigureAwait(true);
 
+            FlushStreamDeltas();
             if (_currentAssistant is not null)
             {
-                FlushStreamDeltas();
                 FinalizeReasoning(_currentAssistant);
                 _currentAssistant.IsStreaming = false;
-            }
-            else
-            {
-                FlushStreamDeltas();
             }
 
             AddTurnCost(result.Usage);
@@ -113,6 +109,12 @@ public sealed partial class AgentMainViewModel
         catch (Exception ex)
         {
             FlushStreamDeltas();
+            if (_currentAssistant is not null)
+            {
+                FinalizeReasoning(_currentAssistant);
+                _currentAssistant.IsStreaming = false;
+            }
+
             AddError(ex.Message);
             HasError = true;
             FinishTurn(null, session.Id);
@@ -246,12 +248,11 @@ public sealed partial class AgentMainViewModel
                 break;
 
             case AgentProgressKind.TextDelta:
-                EnqueueStreamDelta(isReasoning: false, progress.Text);
+                ApplyStreamDeltas(null, progress.Text, hasReasoningActivity: false);
                 break;
 
             case AgentProgressKind.ReasoningDelta:
-                EnqueueStreamDelta(isReasoning: true, progress.Text);
-                StatusText = S("Agent_Status_Thinking", "Думаю…");
+                ApplyStreamDeltas(progress.Text, null, hasReasoningActivity: true);
                 break;
 
             case AgentProgressKind.ToolStarted:
@@ -347,57 +348,15 @@ public sealed partial class AgentMainViewModel
         }
     }
 
-    private void EnqueueStreamDelta(bool isReasoning, string? delta)
+    /// <summary>
+    /// Применяет накопленный батч стриминговых дельт в UI-потоке (вызывается из роутера
+    /// с приоритетом Background, чтобы не блокировать ввод в Revit).
+    /// </summary>
+    private void ApplyStreamDeltas(string? reasoningChunk, string? textChunk, bool hasReasoningActivity)
     {
-        if (string.IsNullOrEmpty(delta))
-            return;
+        if (hasReasoningActivity && string.IsNullOrEmpty(textChunk))
+            StatusText = S("Agent_Status_Thinking", "Думаю…");
 
-        var flushNow = false;
-        lock (_streamDeltaLock)
-        {
-            if (isReasoning)
-                _pendingReasoningDelta.Append(delta);
-            else
-                _pendingTextDelta.Append(delta);
-
-            var elapsedMs = unchecked(Environment.TickCount - _lastStreamFlushTick);
-            if (_currentAssistant is null || elapsedMs >= StreamFlushIntervalMs)
-                flushNow = true;
-            else if (!_streamFlushScheduled)
-            {
-                _streamFlushScheduled = true;
-                FireAndForget(FlushStreamDeltasDelayedAsync(), nameof(FlushStreamDeltasDelayedAsync));
-            }
-        }
-
-        if (flushNow)
-            FlushStreamDeltas();
-    }
-
-    private async Task FlushStreamDeltasDelayedAsync()
-    {
-        await Task.Delay(StreamFlushIntervalMs).ConfigureAwait(true);
-        FlushStreamDeltas();
-    }
-
-    private void FlushStreamDeltas()
-    {
-        string? reasoningChunk;
-        string? textChunk;
-        lock (_streamDeltaLock)
-        {
-            _streamFlushScheduled = false;
-            if (_pendingReasoningDelta.Length == 0 && _pendingTextDelta.Length == 0)
-                return;
-
-            reasoningChunk = _pendingReasoningDelta.Length > 0 ? _pendingReasoningDelta.ToString() : null;
-            textChunk = _pendingTextDelta.Length > 0 ? _pendingTextDelta.ToString() : null;
-            _pendingReasoningDelta.Clear();
-            _pendingTextDelta.Clear();
-            _lastStreamFlushTick = Environment.TickCount;
-        }
-
-        // Батчим обновление стримингового пузыря до ~25 FPS, снижая нагрузку на WPF layout.
         if (!string.IsNullOrEmpty(reasoningChunk))
             AppendReasoning(reasoningChunk);
 
@@ -412,14 +371,12 @@ public sealed partial class AgentMainViewModel
         }
     }
 
+    private void FlushStreamDeltas() => _activeProgressRouter?.FlushNowOnUiThread();
+
     private void ClearPendingStreamDeltas()
     {
-        lock (_streamDeltaLock)
-        {
-            _streamFlushScheduled = false;
-            _pendingReasoningDelta.Clear();
-            _pendingTextDelta.Clear();
-        }
+        _activeProgressRouter?.CompleteAndClear();
+        _activeProgressRouter = null;
     }
 
     private async Task UpdateTitleIfDefaultAsync(

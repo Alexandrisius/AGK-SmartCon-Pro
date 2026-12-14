@@ -148,8 +148,12 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
                 // entry index keeps the unit keys distinct.
                 UnitKey = element.UniqueId + "|" + parameterKey + "|" + scope +
                           (valuesIndex.HasValue ? "|v" + valuesIndex.Value : string.Empty),
-                Label = scope + " " + (resolution.Parameter?.Definition?.Name ?? parameterKey) + " = " +
-                        TargetText(value, spec.Unit),
+                Label = FormatUnitLabel(
+                    context.Document,
+                    element,
+                    scope,
+                    resolution.Parameter?.Definition?.Name ?? parameterKey,
+                    TargetText(value, spec.Unit)),
                 ArgsJson = Json(new SetParameterUnitArgs
                 {
                     ElementId = element.Id.GetValue(),

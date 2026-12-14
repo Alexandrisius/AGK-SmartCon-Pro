@@ -100,6 +100,9 @@ public sealed partial class FamilyBatchImportViewModel : ObservableObject, IObse
             action();
             return Task.CompletedTask;
         }
+
+        /// <summary>В тестовой реализации без UI-цикла выполняет фоновое действие синхронно.</summary>
+        public void PostBackground(Action action) => action();
     }
 
     /// <summary>

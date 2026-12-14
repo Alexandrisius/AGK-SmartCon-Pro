@@ -403,6 +403,26 @@ public sealed partial class AgentClassificationMatcher
             .ThenBy(group => group.Code, AgentClassificationTable.CodeComparer)
             .ToArray();
 
+    /// <summary>
+    /// Переупаковывает произвольный поток элементов записи параметров в минимальное число
+    /// батчей до <see cref="SetParameterBatchSize"/> элементов (лимит одного вызова set_parameters).
+    /// </summary>
+    public static IReadOnlyList<IReadOnlyList<ClassifySetParameterItem>> RepackSetParameterBatches(
+        IEnumerable<ClassifySetParameterItem> items)
+    {
+        if (items is null)
+            throw new ArgumentNullException(nameof(items));
+
+        var all = items as ClassifySetParameterItem[] ?? items.ToArray();
+        if (all.Length == 0)
+            return Array.Empty<IReadOnlyList<ClassifySetParameterItem>>();
+
+        var batches = new List<IReadOnlyList<ClassifySetParameterItem>>();
+        for (var start = 0; start < all.Length; start += SetParameterBatchSize)
+            batches.Add(all.Skip(start).Take(SetParameterBatchSize).ToArray());
+        return batches;
+    }
+
     private static IReadOnlyList<IReadOnlyList<ClassifySetParameterItem>> BatchesOf(
         List<ClassifyTypeResult> proposed)
     {
@@ -411,10 +431,7 @@ public sealed partial class AgentClassificationMatcher
             .Select(result => new ClassifySetParameterItem(
                 result.Type.ElementId, AssemblyCodeParameter, result.Code!, "type"))
             .ToArray();
-        var batches = new List<IReadOnlyList<ClassifySetParameterItem>>();
-        for (var start = 0; start < items.Length; start += SetParameterBatchSize)
-            batches.Add(items.Skip(start).Take(SetParameterBatchSize).ToArray());
-        return batches;
+        return RepackSetParameterBatches(items);
     }
 
     private static ClassifyMatchResult EveryType(
