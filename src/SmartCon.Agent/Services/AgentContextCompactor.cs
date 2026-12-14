@@ -198,10 +198,9 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
                     .ConfigureAwait(false);
                 _consecutiveFailures = 0;
 
+                var preservedUsers = BuildPreservedUserMessagesBlock(request, masked, cut);
                 var pinned = BuildPinnedBlock(request.WorkingState);
-                var checkpointText = string.IsNullOrWhiteSpace(pinned)
-                    ? summary
-                    : summary + "\n\n" + pinned;
+                var checkpointText = CombineCheckpointSections(summary, preservedUsers, pinned);
 
                 var recordCut = cut;
                 var (checkpointed, dropped) = BuildCheckpoint(masked, checkpointText, cut);
@@ -218,9 +217,8 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
                         summary = await SummarizeCompactionAsync(
                                 masked.Take(hardCut).ToList(), request, ct)
                             .ConfigureAwait(false);
-                        checkpointText = string.IsNullOrWhiteSpace(pinned)
-                            ? summary
-                            : summary + "\n\n" + pinned;
+                        preservedUsers = BuildPreservedUserMessagesBlock(request, masked, hardCut);
+                        checkpointText = CombineCheckpointSections(summary, preservedUsers, pinned);
                         (checkpointed, dropped) = BuildCheckpoint(
                             masked, checkpointText, hardCut);
                         checkpointTokens = Estimate(request, checkpointed, afterCompaction: true);
@@ -381,16 +379,35 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
 
         // The checkpoint is a system message at the head of the working list.
         // A hard shrink must never drop it: those turns already lost the raw
-        // prefix and the checkpoint is the only surviving summary.
+        // prefix and the checkpoint is the only surviving summary. Если чекпоинта
+        // ещё нет, сохраняем самое первое сообщение пользователя, чтобы агент не
+        // терял исходную цель сессии при экстренном усечении.
         var preserved = new List<AgentMessage>();
+        var hasCheckpoint = false;
+        AgentMessage? firstUser = null;
         for (var index = 0; index < cut; index++)
         {
-            if (messages[index].Role == AgentRole.System
-                && IsEssentialSystemContext(messages[index].Content))
+            var current = messages[index];
+            if (current.Role == AgentRole.System
+                && IsEssentialSystemContext(current.Content))
             {
-                preserved.Add(messages[index]);
+                preserved.Add(current);
+                if ((current.Content ?? string.Empty).StartsWith(
+                        "<conversation_checkpoint>", StringComparison.Ordinal))
+                {
+                    hasCheckpoint = true;
+                }
+            }
+            else if (firstUser is null
+                && current.Role == AgentRole.User
+                && !string.IsNullOrWhiteSpace(current.Content))
+            {
+                firstUser = current;
             }
         }
+
+        if (!hasCheckpoint && firstUser is not null)
+            preserved.Add(firstUser);
 
         // Возвращаем фактическое число отброшенных сообщений с учётом сохранённого baseline/checkpoint.
         var dropped = cut - preserved.Count;
@@ -468,31 +485,6 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
 
         result.AddRange(tail);
         return (result, cut);
-    }
-
-    private static string BuildPinnedBlock(WorkingState? state)
-    {
-        if (state is null)
-            return string.Empty;
-
-        var builder = new System.Text.StringBuilder();
-        builder.AppendLine("Pinned (must survive compaction):");
-        if (!string.IsNullOrWhiteSpace(state.Goal))
-            builder.AppendLine("- Goal: " + state.Goal);
-        if (!string.IsNullOrWhiteSpace(state.LatestRequest)
-            && !string.Equals(state.LatestRequest, state.Goal, StringComparison.Ordinal))
-            builder.AppendLine("- Active task: " + state.LatestRequest);
-        if (state.Constraints.Count > 0)
-            builder.AppendLine("- Constraints: " + string.Join("; ", state.Constraints));
-        if (state.CompletedJobs.Count > 0)
-            builder.AppendLine("- Completed jobs: " + string.Join("; ", state.CompletedJobs));
-        if (!string.IsNullOrWhiteSpace(state.PlanId))
-            builder.AppendLine("- Plan digest: " + state.PlanId);
-        if (state.ChangeSetIds.Count > 0)
-            builder.AppendLine("- Change sets: " + string.Join(", ", state.ChangeSetIds));
-        if (state.OpenQuestions.Count > 0)
-            builder.AppendLine("- Open questions: " + string.Join("; ", state.OpenQuestions));
-        return builder.ToString().TrimEnd();
     }
 
     private async Task<(AgentCompactionRecord? Record, int ToRowId)> PersistCheckpointAsync(

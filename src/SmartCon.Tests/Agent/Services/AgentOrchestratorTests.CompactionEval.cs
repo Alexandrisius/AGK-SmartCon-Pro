@@ -137,10 +137,22 @@ public sealed partial class AgentOrchestratorTests
             message => message.Role == AgentRole.System
                 && (message.Content ?? string.Empty).Contains(
                     "<conversation_checkpoint>", StringComparison.Ordinal));
+        // Старый сырой User-префикс и промежуточные ответы вырезаны после рестарта,
+        // но исходное первое сообщение пользователя выживает внутри <user_messages_preserved>.
         Assert.DoesNotContain(
             request,
-            message => (message.Content ?? string.Empty).Contains(
-                "OLDEST-MARKER", StringComparison.Ordinal));
+            message => message.Role == AgentRole.User
+                && (message.Content ?? string.Empty).Contains(
+                    "OLDEST-MARKER", StringComparison.Ordinal));
+        Assert.DoesNotContain(
+            request,
+            message => message.Role == AgentRole.Assistant
+                && string.Equals(message.Content, "ответ 0", StringComparison.Ordinal));
+        Assert.Contains(
+            request,
+            message => message.Role == AgentRole.System
+                && (message.Content ?? string.Empty).Contains(
+                    "OLDEST-MARKER", StringComparison.Ordinal));
     }
 
     [Fact]

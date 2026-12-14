@@ -218,4 +218,67 @@ public sealed partial class AddFamilyParametersJobAction : RevitJobActionBase
         ErrorCode = code,
         ErrorDetail = detail
     };
+
+    /// <summary>Находит параметр семейства по имени без учёта регистра.</summary>
+    private static FamilyParameter? FindByName(
+        Autodesk.Revit.DB.FamilyManager manager,
+        string name)
+    {
+        foreach (var parameter in manager.GetParameters())
+        {
+            if (string.Equals(parameter.Definition.Name, name, StringComparison.OrdinalIgnoreCase))
+                return parameter;
+        }
+
+        return null;
+    }
+
+    /// <summary>Находит семейство в проекте по ключу юнита, пост-load UniqueId или имени.</summary>
+    private static bool TryResolveFamily(
+        Document document,
+        string unitKey,
+        string? undoJson,
+        out RevitFamily? family)
+    {
+        var plan = Parse<AddFamilyUndoPlan>(undoJson);
+        return FamilyJobSelectors.TryResolveFamily(
+            document,
+            unitKey,
+            plan?.NewFamilyUniqueId,
+            plan?.FamilyName,
+            out family);
+    }
+
+    /// <summary>
+    /// Формирует список спецификаций добавляемых параметров для снимка существующих проектных значений.
+    /// </summary>
+    private static List<FamilyProjectValuePreserver.PreservedParamSpec> BuildPreservedParamSpecs(
+        Document projectDoc,
+        AddFamilyPlan plan)
+    {
+        var specs = new List<FamilyProjectValuePreserver.PreservedParamSpec>();
+        foreach (var entry in plan.Entries)
+        {
+            if (!string.Equals(entry.Action, "add", StringComparison.Ordinal))
+                continue;
+
+            Guid? sharedGuid = null;
+            if (entry.IsShared)
+            {
+                var def = FamilyProjectValuePreserver.FindSharedDefinition(projectDoc, entry.Name);
+                if (def is not null && def.GUID != Guid.Empty)
+                    sharedGuid = def.GUID;
+            }
+
+            specs.Add(new FamilyProjectValuePreserver.PreservedParamSpec
+            {
+                Name = entry.Name,
+                SharedGuid = sharedGuid,
+                IsInstance = entry.IsInstance,
+                OverwritesWithFormulaOrMap = !string.IsNullOrEmpty(entry.Formula)
+            });
+        }
+
+        return specs;
+    }
 }

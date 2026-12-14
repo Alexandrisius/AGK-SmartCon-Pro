@@ -353,4 +353,11 @@ public sealed class JobActionContext
     /// feedback v17, 1.1b). Null in UI-less hosts (integration tests).
     /// </summary>
     public Services.Interfaces.IRevitContext? RevitContext { get; init; }
+
+    /// <summary>
+    /// Сервис проектных транзакций с подключённым <c>SmartConFailurePreprocessor</c> (I-03 / I-07).
+    /// Используется действиями джоб, которым требуется короткая проектная транзакция
+    /// после перезагрузки семейства (например, авто-восстановление проектных значений параметров).
+    /// </summary>
+    public Services.Interfaces.ITransactionService? Transactions { get; init; }
 }

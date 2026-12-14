@@ -13,6 +13,13 @@ public sealed partial class AgentContextCompactor
     };
 
     /// <summary>
+    /// Минимальная длина ответа инструмента без <c>resultHandle</c>, при которой маскировка
+    /// оправдана: заглушка <c>compacted:true</c> сама занимает ~450 символов, поэтому маскировать
+    /// короткие справочные ответы (700–1600 байт) невыгодно и стирает данные без возможности восстановления.
+    /// </summary>
+    internal const int MinCharsToMaskWithoutHandle = 2000;
+
+    /// <summary>
     /// Инструменты, чьи результаты никогда не маскируются: чтение сохранённых результатов
     /// и отчёт выполнения плана. <c>find_tools</c> и <c>load_tool_pack</c> маскируются
     /// как обычные шаги; при потере скилла <c>CollectSkillPacksToResend</c> вернёт пак для повторной отправки.
@@ -78,6 +85,12 @@ public sealed partial class AgentContextCompactor
             if (IsDigest(message.Content))
                 continue;
 
+            // Короткие ответы без сохранённого resultHandle (кроме load_tool_pack/find_tools
+            // и конвертов со skills, которые переотправляются через SkillPacksToResend) не маскируем:
+            // экономия токенов ничтожна, а вернуть справочные данные через read_tool_result нельзя.
+            if (IsShortUnrecoverableResult(toolName, message.Content))
+                continue;
+
             result[messageIndex] = AgentMessage
                 .ToolResult(
                     message.ToolCallId ?? string.Empty,
@@ -108,6 +121,29 @@ public sealed partial class AgentContextCompactor
     private static bool IsDigest(string? content) =>
         !string.IsNullOrEmpty(content)
         && content!.IndexOf("\"compacted\":true", StringComparison.Ordinal) >= 0;
+
+    /// <summary>
+    /// Проверяет, что ответ инструмента слишком короток для маскировки и не имеет
+    /// <c>resultHandle</c> (не сохранён в хранилище блобов для повторного чтения).
+    /// Исключает <c>load_tool_pack</c>/<c>find_tools</c> и конверты со <c>skills</c>.
+    /// </summary>
+    private static bool IsShortUnrecoverableResult(string? toolName, string? content)
+    {
+        if (string.Equals(toolName, "load_tool_pack", StringComparison.Ordinal)
+            || string.Equals(toolName, "find_tools", StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (string.IsNullOrEmpty(content))
+            return true;
+
+        if (content!.Length >= MinCharsToMaskWithoutHandle)
+            return false;
+
+        return content.IndexOf("\"resultHandle\"", StringComparison.Ordinal) < 0
+               && content.IndexOf("\"skills\"", StringComparison.Ordinal) < 0;
+    }
 
     /// <summary>
     /// Digest keeps what the model needs to react (success/message/counts) and

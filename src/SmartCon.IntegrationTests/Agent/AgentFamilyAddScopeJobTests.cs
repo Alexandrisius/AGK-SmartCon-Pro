@@ -17,7 +17,7 @@ namespace SmartCon.IntegrationTests.Agent;
 /// type↔instance scope switch (set_family_parameter_scope action) — preview,
 /// apply, honest skips on the second run and backup-based rollback.
 /// </summary>
-public sealed class AgentFamilyAddScopeJobTests : RevitApiTest
+public sealed partial class AgentFamilyAddScopeJobTests : RevitApiTest
 {
     private const int FamilyCount = 3;
     private const string FamilyPrefix = "SC_JobAdd_";

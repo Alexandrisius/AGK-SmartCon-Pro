@@ -350,4 +350,46 @@ public sealed partial class MapFamilyParametersJobAction : RevitJobActionBase
         MapFamilyParameterRef reference,
         out string? message) =>
         FindParameter(manager, reference, out message, out _);
+
+    /// <summary>
+    /// Формирует спецификации вновь создаваемых целевых параметров (<c>createTarget</c>),
+    /// чтобы предупредить оператора, если в проекте по ним уже заполнены ручные значения.
+    /// При отсутствии явного GUID пытается определить его по активному ФОП проекта.
+    /// </summary>
+    private static List<FamilyProjectValuePreserver.PreservedParamSpec> BuildCreateTargetPreservedSpecs(
+        Document projectDoc,
+        FamilyMapPlan plan)
+    {
+        var specs = new List<FamilyProjectValuePreserver.PreservedParamSpec>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in plan.Entries)
+        {
+            if (!entry.CreateTarget || !seen.Add(entry.TargetName))
+                continue;
+
+            Guid? sharedGuid = null;
+            if (!string.IsNullOrWhiteSpace(entry.Target.SharedParameterGuid)
+                && Guid.TryParse(entry.Target.SharedParameterGuid, out var parsed)
+                && parsed != Guid.Empty)
+            {
+                sharedGuid = parsed;
+            }
+            else
+            {
+                var def = FamilyProjectValuePreserver.FindSharedDefinition(projectDoc, entry.TargetName);
+                if (def is not null && def.GUID != Guid.Empty)
+                    sharedGuid = def.GUID;
+            }
+
+            specs.Add(new FamilyProjectValuePreserver.PreservedParamSpec
+            {
+                Name = entry.TargetName,
+                SharedGuid = sharedGuid,
+                IsInstance = entry.TargetIsInstance,
+                OverwritesWithFormulaOrMap = true
+            });
+        }
+
+        return specs;
+    }
 }

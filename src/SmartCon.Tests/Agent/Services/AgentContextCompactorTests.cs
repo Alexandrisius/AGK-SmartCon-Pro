@@ -20,7 +20,7 @@ public sealed partial class AgentContextCompactorTests
         var messages = new List<AgentMessage>
         {
             AssistantCall("c1", "get_test"),
-            AgentMessage.ToolResult("c1", LargeToolPayload(400)),
+            AgentMessage.ToolResult("c1", LargeToolPayload(2_500)),
             AssistantCall("c2", "get_test"),
             AgentMessage.ToolResult("c2", LargeToolPayload(50))
         };

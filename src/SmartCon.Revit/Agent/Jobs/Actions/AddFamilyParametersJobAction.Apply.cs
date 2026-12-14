@@ -57,7 +57,14 @@ public sealed partial class AddFamilyParametersJobAction
             // Wave 11: a project-bound shared GUID owns the palette group —
             // say it up front instead of letting the requested group "change"
             // silently (live run 6 nuance).
-            WarnProjectBoundGroups(context.Document, session, args.Parameters!, plan.Warnings);
+            FamilyProjectValuePreserver.WarnProjectBoundGroups(context.Document, args.Parameters!, plan.Warnings);
+            // Инспектируем существующие проектные значения добавляемых параметров, чтобы предупредить
+            // о перезаписи формулами и об авто-восстановлении обычных значений после LoadFamily.
+            var previewPreserved = FamilyProjectValuePreserver.Capture(
+                context.Document,
+                family,
+                BuildPreservedParamSpecs(context.Document, plan));
+            plan.Warnings.AddRange(previewPreserved.PreviewWarnings);
             return new JobUnitPreview
             {
                 Skipped = plan.ChangeCount == 0,
@@ -211,34 +218,6 @@ public sealed partial class AddFamilyParametersJobAction
         return plan;
     }
 
-    private static Autodesk.Revit.DB.FamilyParameter? FindByName(
-        RevitFamilyManager manager,
-        string name)
-    {
-        foreach (var parameter in manager.GetParameters())
-        {
-            if (string.Equals(parameter.Definition.Name, name, StringComparison.OrdinalIgnoreCase))
-                return parameter;
-        }
-
-        return null;
-    }
-
-    private static bool TryResolveFamily(
-        Document document,
-        string unitKey,
-        string? undoJson,
-        out RevitFamily? family)
-    {
-        var plan = Parse<AddFamilyUndoPlan>(undoJson);
-        return FamilyJobSelectors.TryResolveFamily(
-            document,
-            unitKey,
-            plan?.NewFamilyUniqueId,
-            plan?.FamilyName,
-            out family);
-    }
-
     public override JobUnitApply Apply(
         JobActionContext context,
         JobUnit unit,
@@ -315,7 +294,13 @@ public sealed partial class AddFamilyParametersJobAction
             var plan = BuildPlan(session.FamilyDoc.FamilyManager, args.Parameters!);
             // The apply warnings must carry the same project-binding fact as the
             // preview (the report is the durable record).
-            WarnProjectBoundGroups(context.Document, session, args.Parameters!, plan.Warnings);
+            FamilyProjectValuePreserver.WarnProjectBoundGroups(context.Document, args.Parameters!, plan.Warnings);
+            // Снимаем снимок существующих непустых проектных значений ДО перезагрузки семейства,
+            // чтобы восстановить значения параметров без формулы после LoadFamily.
+            var projectValuesSnapshot = FamilyProjectValuePreserver.Capture(
+                context.Document,
+                familyForEdit,
+                BuildPreservedParamSpecs(context.Document, plan));
             List<string>? applyFailureWarnings = null;
             if (plan.ChangeCount == 0)
             {
@@ -401,6 +386,23 @@ public sealed partial class AddFamilyParametersJobAction
             {
                 return ApplyFail(FamilyJobOutcome.CodeOf(outcome), FamilyJobOutcome.Describe(outcome));
             }
+
+            // Добавляем предупреждения о перезаписи проектных значений формулами только для тех параметров,
+            // чьи формулы Revit действительно принял (не отбросил в removedByFormula).
+            foreach (var (paramName, warn) in projectValuesSnapshot.OverwriteWarningsByParam)
+            {
+                if (!removedByFormula.Contains(paramName))
+                    plan.Warnings.Add(warn);
+            }
+
+            // Автоматически восстанавливаем проектные значения добавленных параметров без формулы,
+            // которые Revit сбросил при смене источника параметра (проектная привязка -> семейство).
+            FamilyProjectValuePreserver.RestoreAfterLoadBack(
+                context.Document,
+                context.Transactions,
+                session.FamilyName,
+                projectValuesSnapshot,
+                plan.Warnings);
 
             // Auto-resolved benign failures (system-disconnect prompts) are part
             // of the unit's honest report (live v18).
@@ -504,7 +506,7 @@ public sealed partial class AddFamilyParametersJobAction
                 Autodesk.Revit.DB.FamilyParameter created;
                 if (entry.IsShared)
                 {
-                    var definition = FindSharedDefinition(session, name);
+                    var definition = FamilyProjectValuePreserver.FindSharedDefinition(session.ProjectDoc, name);
                     if (definition is null)
                     {
                         return (FamilyAddInvalid,
@@ -580,98 +582,5 @@ public sealed partial class AddFamilyParametersJobAction
         }
 
         return null;
-    }
-
-    /// <summary>
-    /// A shared definition that is ALSO bound as a project parameter owns the
-    /// properties-palette presentation (the group among it): the family-side
-    /// group applies only inside the Family Editor. Live v18 wave 11: the
-    /// requested group silently "changed" for project-bound GUIDs and neither
-    /// the preview nor the report said a word.
-    /// </summary>
-    private static void WarnProjectBoundGroups(
-        Document projectDoc,
-        AgentFamilySession session,
-        IReadOnlyList<AddFamilyParameterRequest> parameters,
-        List<string> warnings)
-    {
-        HashSet<string>? boundGuids = null;
-        foreach (var request in parameters)
-        {
-            if (!request.IsShared || string.IsNullOrWhiteSpace(request.Name))
-                continue;
-
-            boundGuids ??= LoadProjectBoundGuids(projectDoc);
-            var definition = FindSharedDefinition(session, request.Name!.Trim());
-            if (definition is null || definition.GUID == Guid.Empty
-                || !boundGuids.Contains(definition.GUID.ToString("D")))
-            {
-                continue;
-            }
-
-            warnings.Add(
-                "parameter '" + request.Name + "': this shared GUID is ALSO bound as a PROJECT " +
-                "parameter, so the properties palette (its group among the rest) follows the " +
-                "PROJECT binding — the requested family-side group shows only inside the Family " +
-                "Editor. [Action: list_project_parameters to inspect the binding]");
-        }
-    }
-
-    private static HashSet<string> LoadProjectBoundGuids(Document projectDoc)
-    {
-        var guids = new HashSet<string>(StringComparer.Ordinal);
-        try
-        {
-            var iterator = projectDoc.ParameterBindings.ForwardIterator();
-            while (iterator.MoveNext())
-            {
-                if (iterator.Key is ExternalDefinition external && external.GUID != Guid.Empty)
-                {
-                    guids.Add(external.GUID.ToString("D"));
-                }
-            }
-        }
-        catch (Exception)
-        {
-            // A binding map that cannot be read simply yields no warnings.
-        }
-
-        return guids;
-    }
-
-    /// <summary>
-    /// Shared definitions must already exist in the active shared parameter file
-    /// (a job must not pollute the customer's external ФОП file); the single
-    /// add_family_parameter(createDefinition=true) creates a missing definition
-    /// exactly once.
-    /// </summary>
-    private static ExternalDefinition? FindSharedDefinition(
-        AgentFamilySession session,
-        string name)
-    {
-        try
-        {
-            var file = session.ProjectDoc.Application.OpenSharedParameterFile();
-            if (file is null)
-                return null;
-
-            foreach (DefinitionGroup candidate in file.Groups)
-            {
-                foreach (Definition definition in candidate.Definitions)
-                {
-                    if (definition is ExternalDefinition external
-                        && string.Equals(external.Name, name, StringComparison.OrdinalIgnoreCase))
-                    {
-                        return external;
-                    }
-                }
-            }
-
-            return null;
-        }
-        catch (Exception)
-        {
-            return null;
-        }
     }
 }

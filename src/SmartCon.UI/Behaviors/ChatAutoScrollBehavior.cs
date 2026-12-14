@@ -103,11 +103,19 @@ public static class ChatAutoScrollBehavior
         d.SetValue(CollectionHandlerProperty, collectionHandler);
 
         // Элемент модели представления находится в другом модуле без прямой ссылки из UI-библиотеки,
-        // поэтому потоковые свойства отслеживаются по именам.
+        // поэтому потоковые свойства отслеживаются по именам. Отслеживаем ReasoningDisplayText и
+        // ShowReasoningBlock/IsReasoningExpanded, чтобы рост и сворачивание live-размышлений
+        // удерживали ленту внизу и не сбивали IsAtTail перед появлением новых карточек тулов.
         PropertyChangedEventHandler itemHandler = (_, args) =>
         {
-            if (args.PropertyName is "Text" or "ReasoningText")
+            if (args.PropertyName is "Text"
+                or "ReasoningText"
+                or "ReasoningDisplayText"
+                or "ShowReasoningBlock"
+                or "IsReasoningExpanded")
+            {
                 ScheduleScroll(d, force: false);
+            }
         };
         d.SetValue(ItemHandlerProperty, itemHandler);
         AttachItems(d, newSource);

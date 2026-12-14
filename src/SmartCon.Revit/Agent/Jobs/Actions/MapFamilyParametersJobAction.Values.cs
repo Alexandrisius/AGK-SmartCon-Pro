@@ -80,6 +80,14 @@ public sealed partial class MapFamilyParametersJobAction
             }
 
             var previewWarnings = new List<string>(plan.Warnings);
+            // Предупреждаем на Preview, если createTarget перезапишет уже заполненные проектные значения.
+            var previewCreateSpecs = BuildCreateTargetPreservedSpecs(context.Document, plan);
+            if (previewCreateSpecs.Count > 0)
+            {
+                var snap = FamilyProjectValuePreserver.Capture(context.Document, family, previewCreateSpecs);
+                previewWarnings.AddRange(snap.OverwriteWarnings);
+            }
+
             if (plan.Entries.Any(entry => entry.Scope == "instance"))
             {
                 previewWarnings.Add(
@@ -231,6 +239,13 @@ public sealed partial class MapFamilyParametersJobAction
             // shared parameter file, which the job undo cannot revert. Skipped
             // mappings (skipIfSourceMissing) ride the same list.
             var applyWarnings = new List<string>(plan.Warnings);
+            var applyCreateSpecs = BuildCreateTargetPreservedSpecs(context.Document, plan);
+            if (applyCreateSpecs.Count > 0)
+            {
+                var snap = FamilyProjectValuePreserver.Capture(context.Document, familyForEdit, applyCreateSpecs);
+                applyWarnings.AddRange(snap.OverwriteWarnings);
+            }
+
             using var transaction = new Transaction(session.FamilyDoc, "SmartCon job: map_family_parameters");
             var started = false;
             try

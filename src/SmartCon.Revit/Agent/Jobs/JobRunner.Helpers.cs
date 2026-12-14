@@ -25,7 +25,8 @@ public sealed partial class JobRunner
             DryRun = dryRun,
             SpecJson = spec.SpecJson,
             CancellationToken = CancellationToken.None,
-            RevitContext = _revitContext
+            RevitContext = _revitContext,
+            Transactions = _transactions
         };
 
     private static IReadOnlyList<JobUnit> Normalize(IReadOnlyList<JobUnit> units)
