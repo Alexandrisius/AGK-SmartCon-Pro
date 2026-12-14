@@ -10,9 +10,9 @@ public static partial class AgentToolPackSkills
 Одна джоба заменяет сотни поштучных вызовов: выбрать набор → превью → применить → отчёт.
 
 ### Карта тулов
-- `start_job` — старт/превью/резюм. `action:` `rename_views|set_parameters|map_family_parameters|replace_family_parameter|add_family_parameter|set_family_parameter_scope`.
+- `start_job` — старт/превью/резюм. `action:` `rename_views|set_parameters|remap_parameter_values|map_family_parameters|replace_family_parameter|add_family_parameter|set_family_parameter_scope`.
 - `get_job_status` — статус и прогресс: `waitSeconds` ≤2700 (один long-poll до 45 минут), `includeSample=false` по умолчанию. Статус несёт `warningCount` (полный список warnings — в превью или `get_job_report(includeItems=true)`) и `formulaDrivenSources` — имена формульных источников, агрегированные по ВСЕМ юнитам джобы: formula-джоба строится по этому списку, а не по warnings первого юнита.
-- `get_job_report` — отчёт: `includeItems=false` (итоги + ошибки), `format:""csv""` пишет файл, `readBack`; авто-разрешённые Revit-диалоги (отсоединение семейства от системы при перезагрузке) видны в `autoResolvedFailures` и warnings — это решения харнесса за оператора, проверяй их в отчёте.
+- `get_job_report` — отчёт: `includeItems=false` (итоги + ошибки), `compact=true` (компактный список `{seq,label,status,errorCode,errorDetail}` без тяжёлых JSON — 100+ юнитов за один вызов), `format:""csv""` пишет файл, `readBack`; авто-разрешённые Revit-диалоги видны в `autoResolvedFailures` и warnings — это решения харнесса за оператора, проверяй их в отчёте.
 - `rollback_job` — откат по сохранённым undo-данным; `dryRun` по умолчанию true.
 - `retry_failed_items` — пере-оценка и повтор только неудачных единиц.
 - `cancel_job` — кооперативная остановка между пачками (текущая докатывается), частичный отчёт.
@@ -49,8 +49,8 @@ instance-версией невозможен, скип подскажет `set_f
 - `spec.replacements` — `replace_family_parameter`: `{source:{name|guid}, target:{name|guid}}` (≤50); цель — существующий definition из ФОП, scope/значения/формулы сохраняются.
 - `spec.parameter/guid/builtInParameter/scope/value/unit` — запись параметра (`value` — строка, `""` очищает).
 - `set_parameters` + `select.systemName` (точное имя из list_mep_systems, опционально `systemDomain`) — члены MEP-системы: Elements + BaseEquipment + Piping/DuctNetwork; `includeSubComponents:true` добирает вложенные shared-семейства (фланцы, глубина ≤3) — паттерн «общий параметр имени системы», чтобы фильтр вида показал и субкомпоненты.
-- `batchSize` 1..500 (50), `onError: continue|abort`, `rollbackOnError`, `maxItems` ≤10000 (1000), `allowLargeJobs`, `savePolicy: after_each_batch|every_n_minutes|never` (**по умолчанию never**: джоба не перезаписывает .rvt — файл сохраняет пользователь; не включайте автосейв без явной просьбы).
-- Потолок единиц: `rename_views`/`set_parameters` — 5000, family-action'ы (`map`/`replace_family_parameter`) — 200 **жёстко**: `allowLargeJobs` не поднимает, большие миграции дробятся на несколько джоб.
+- `batchSize` 1..500 (50; для `remap_parameter_values` 200), `onError: continue|abort`, `rollbackOnError`, `maxItems` ≤20000 (1000; для `remap_parameter_values` 20000), `allowLargeJobs`, `savePolicy: after_each_batch|every_n_minutes|never` (**по умолчанию never**: джоба не перезаписывает .rvt — файл сохраняет пользователь; не включайте автосейв без явной просьбы).
+- Потолок единиц: `rename_views`/`set_parameters` — 5000, `remap_parameter_values` — **20000** (для >500 элементов используй `start_job(action:""remap_parameter_values"", spec:{select:{categories:[...]}, mapping:[{source:{...},target:{...},scope:""instance""|""type""}]})` вместо ручной пагинации; при чисто типовом `scope:""type""` джоба автоматически обходит только уникальные `ElementType`), family-action'ы (`map`/`replace_family_parameter`) — 200 **жёстко**: `allowLargeJobs` не поднимает, большие миграции дробятся на несколько джоб.
 
 ### Инварианты
 - `dryRun=true` (по умолчанию) не меняет модель и возвращает `count`, `sample`, `warnings`, `previewDigest`. Применение — повторный вызов с `dryRun=false` и **тем же** `previewDigest`; устаревший (`job_preview_stale`), просроченный (`job_preview_expired`, TTL 30 мин) или чужой digest отклоняется.

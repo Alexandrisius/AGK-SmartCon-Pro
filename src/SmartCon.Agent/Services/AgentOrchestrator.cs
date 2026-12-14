@@ -526,7 +526,10 @@ public sealed partial class AgentOrchestrator
                             }
                             else
                             {
-                                var paging = pagination.BeforeCall(toolCall.Name, argumentsJson);
+                                // PaginationGuard защищает только от read-штормов; постраничную запись (Write/Destructive) не блокируем.
+                                var isWriteTool = _toolRegistry.TryGet(toolCall.Name, out var registeredTool)
+                                                  && registeredTool!.Definition.Risk != AgentToolRisk.Read;
+                                var paging = pagination.BeforeCall(toolCall.Name, argumentsJson, isWriteTool);
                                 if (paging.Action == PaginationGuardAction.Block)
                                 {
                                     SmartConLogger.Info(

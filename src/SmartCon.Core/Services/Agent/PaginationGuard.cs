@@ -105,12 +105,13 @@ public sealed class PaginationGuard
 
     private static readonly TimeSpan Decay = TimeSpan.FromMinutes(10);
 
-    // Чтение сохранённых результатов и опрос статуса задач штатно меняют offset/cursor
-    // или повторяются без аргументов — PaginationGuard не должен их блокировать.
+    // Чтение сохранённых результатов, опрос статуса задач и постраничная запись не являются
+    // read-штормом одного объекта — PaginationGuard не должен их блокировать.
     private static readonly HashSet<string> ExemptTools = new(StringComparer.Ordinal)
     {
         "read_tool_result",
-        "get_job_status"
+        "get_job_status",
+        "remap_parameter_values"
     };
 
     private readonly Dictionary<string, Entry> _entries = new(StringComparer.Ordinal);
@@ -118,9 +119,14 @@ public sealed class PaginationGuard
 
     public PaginationGuard(Func<DateTimeOffset>? clock = null) => _clock = clock;
 
-    public PaginationVerdict BeforeCall(string toolName, string? argumentsJson)
+    /// <summary>
+    /// Проверяет вызов на повторное чтение одного и того же объекта с разным limit/offset.
+    /// Для write-инструментов (<paramref name="isWriteTool"/> = true) не применяется, чтобы не блокировать
+    /// легитимную постраничную запись.
+    /// </summary>
+    public PaginationVerdict BeforeCall(string toolName, string? argumentsJson, bool isWriteTool = false)
     {
-        if (ExemptTools.Contains(toolName))
+        if (isWriteTool || ExemptTools.Contains(toolName))
             return PaginationVerdict.Proceed;
 
         var key = ToolCallIdentity.Canonical(toolName, argumentsJson, ignorePageArguments: true);

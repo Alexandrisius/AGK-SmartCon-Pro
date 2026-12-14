@@ -6,6 +6,9 @@ namespace SmartCon.Core.Models.Agent.Jobs;
 /// </summary>
 public static class JobSpecValidator
 {
+    /// <summary>Максимально допустимый потолок <c>options.maxItems</c> на уровне спецификации джобы (потолок конкретного action всё равно применяется отдельно).</summary>
+    public const int MaxAllowedItems = 20_000;
+
     public static JobError? Validate(JobSpec? spec)
     {
         if (spec is null)
@@ -40,9 +43,9 @@ public static class JobSpecValidator
             return JobErrors.Spec("options.sliceBudgetMs must be 200..5000");
         }
 
-        if (spec.Options.MaxItems <= 0 || spec.Options.MaxItems > 10000)
+        if (spec.Options.MaxItems <= 0 || spec.Options.MaxItems > MaxAllowedItems)
         {
-            return JobErrors.Spec("options.maxItems must be 1..10000");
+            return JobErrors.Spec("options.maxItems must be 1.." + MaxAllowedItems);
         }
 
         if (spec.Options.SaveEveryMinutes <= 0)
@@ -57,9 +60,9 @@ public static class JobSpecValidator
                 return JobErrors.Spec("options override batchSize must be 1..500");
             }
 
-            if (overrides.MaxItems is { } maxItems && (maxItems <= 0 || maxItems > 10000))
+            if (overrides.MaxItems is { } maxItems && (maxItems <= 0 || maxItems > MaxAllowedItems))
             {
-                return JobErrors.Spec("options override maxItems must be 1..10000");
+                return JobErrors.Spec("options override maxItems must be 1.." + MaxAllowedItems);
             }
         }
 

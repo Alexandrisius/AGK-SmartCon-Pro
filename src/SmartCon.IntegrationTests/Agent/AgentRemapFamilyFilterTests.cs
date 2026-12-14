@@ -5,9 +5,14 @@ using Autodesk.Revit.DB.Structure;
 using Nice3point.TUnit.Revit;
 using RevitFamily = Autodesk.Revit.DB.Family;
 using SmartCon.Core.Models.Agent;
+using SmartCon.Core.Models.Agent.Jobs;
 using SmartCon.Core.Services.Interfaces;
 using SmartCon.Core.Services.Interfaces.Agent;
+using SmartCon.Agent.Services.Storage;
 using SmartCon.IntegrationTests.Support;
+using SmartCon.Revit.Agent;
+using SmartCon.Revit.Agent.Jobs;
+using SmartCon.Revit.Agent.Jobs.Actions;
 using SmartCon.Revit.Agent.Tools.Families;
 using SmartCon.Revit.Agent.Tools.Write;
 using SmartCon.Revit.Transactions;
@@ -208,6 +213,164 @@ public sealed class AgentRemapFamilyFilterTests : RevitApiTest
         await Assert.That(TargetOf(1)).IsEqualTo("Текст2");
         await Assert.That(result.Warnings.Any(w => w.Contains("НетТакойЦели", StringComparison.Ordinal))).IsTrue();
         await Assert.That(data.GetProperty("unresolvedPairs").GetArrayLength()).IsEqualTo(1);
+    }
+
+    /// <summary>
+    /// Проверяет, что при чисто типовом scope=type инструмент remap_parameter_values дедуплицирует
+    /// 3 экземпляра одного типа в 1 уникальный ElementType и поддерживает ID типа в elementIds.
+    /// </summary>
+    [Test]
+    public async Task Remap_AllTypeScope_DeduplicatesToUniqueTypes_AndAcceptsTypeIds()
+    {
+        // На 3 размещённых экземплярах одного типа семейства проверяем дедупликацию по типу.
+        var byFamily = Run(
+            "{\"mapping\":[{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"}," +
+            "\"target\":{\"name\":\"" + FamilySeed.HeightParam + "\"},\"scope\":\"type\"}]," +
+            "\"filter\":{\"familyNames\":[\"" + Seed.FamilyName + "\"]},\"dryRun\":true}");
+
+        await Assert.That(byFamily.Success).IsTrue();
+        var data = Data(byFamily);
+        await Assert.That(data.GetProperty("typeScopeDeduplicated").GetBoolean()).IsTrue();
+        await Assert.That(data.GetProperty("scannedCount").GetInt32()).IsEqualTo(1);
+
+        // Передача ID самого ElementType напрямую в filter.elementIds также работает.
+        var firstInstance = Doc.GetElement(ElementIdCompat.Create(_instanceIds[0]));
+        var typeId = firstInstance.GetTypeId().GetValue();
+        var byTypeId = Run(
+            "{\"mapping\":[{\"source\":{\"name\":\"" + FamilySeed.WidthParam + "\"}," +
+            "\"target\":{\"name\":\"" + FamilySeed.HeightParam + "\"},\"scope\":\"type\"}]," +
+            "\"filter\":{\"elementIds\":[" + typeId + "]},\"dryRun\":true}");
+
+        await Assert.That(byTypeId.Success).IsTrue();
+        await Assert.That(Data(byTypeId).GetProperty("scannedCount").GetInt32()).IsEqualTo(1);
+    }
+
+    /// <summary>
+    /// Проверяет полный цикл фоновой джобы RemapParameterValuesJobAction (Preview -> Apply -> Verify -> Rollback)
+    /// на размещённых экземплярах в реальном Revit.
+    /// </summary>
+    [Test]
+    public async Task RemapJobAction_PreviewApplyVerifyAndRollback_EndToEnd()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), "smartcon-remap-job-" + Guid.NewGuid().ToString("N") + ".db");
+        var db = new AgentDatabase(dbPath);
+        db.Initialize();
+        try
+        {
+            var store = new SqliteAgentJobStore(db);
+            var runner = new JobRunner(store, new IJobAction[] { new RemapParameterValuesJobAction() }, _transactions!);
+            var documentId = AgentDocumentIdentity.GetDocumentId(Doc);
+            var specJson =
+                "{\"select\":{\"familyNames\":[\"" + Seed.FamilyName + "\"]}," +
+                "\"mapping\":[{\"source\":{\"name\":\"" + SourceParameter + "\"}," +
+                "\"target\":{\"name\":\"" + TargetParameter + "\"},\"scope\":\"instance\"}]}";
+            var options = new JobOptions { SavePolicy = JobSavePolicy.Never, BatchSize = 50, SliceBudgetMs = 1500, MaxItems = 20000 };
+
+            var previewStart = runner.Start(new JobSpec
+            {
+                DocumentId = documentId,
+                Action = "remap_parameter_values",
+                Mode = JobMode.Preview,
+                SpecJson = specJson,
+                Options = options
+            }, Doc);
+            await Assert.That(previewStart.Success).IsTrue();
+            var jobId = previewStart.Job!.JobId;
+            runner.RunToCompletion(Doc, TimeSpan.FromMinutes(1));
+
+            var previewRecord = await store.GetAsync(jobId, CancellationToken.None);
+            await Assert.That(previewRecord!.State).IsEqualTo(JobState.PreviewReady);
+            var preview = JobJson.Deserialize<JobPreview>(previewRecord.PreviewJson)!;
+            await Assert.That(preview.Count).IsEqualTo(3);
+            await Assert.That(preview.WillChangeCount).IsEqualTo(2);
+
+            runner.Start(new JobSpec
+            {
+                DocumentId = documentId,
+                Action = "remap_parameter_values",
+                Mode = JobMode.Apply,
+                SpecJson = specJson,
+                PreviewDigest = preview.Digest,
+                Options = options
+            }, Doc);
+            var applied = runner.RunToCompletion(Doc, TimeSpan.FromMinutes(1));
+            await Assert.That(applied.State).IsEqualTo(JobState.Completed);
+            await Assert.That(TargetOf(0)).IsEqualTo("Текст1");
+            await Assert.That(TargetOf(1)).IsEqualTo("Текст2");
+            await Assert.That(string.IsNullOrEmpty(TargetOf(2))).IsTrue();
+
+            var rollback = runner.Rollback(Doc, jobId, dryRun: false);
+            await Assert.That(rollback.State).IsEqualTo(JobState.RolledBack);
+            await Assert.That(rollback.Restored).IsEqualTo(2);
+            await Assert.That(string.IsNullOrEmpty(TargetOf(0))).IsTrue();
+            await Assert.That(string.IsNullOrEmpty(TargetOf(1))).IsTrue();
+
+            // Невалидный вложенный ключ внутри mapping[] должен мгновенно отклоняться SpecRules на Expand.
+            var invalidStart = runner.Start(new JobSpec
+            {
+                DocumentId = documentId,
+                Action = "remap_parameter_values",
+                Mode = JobMode.Preview,
+                SpecJson = "{\"select\":{\"familyNames\":[\"" + Seed.FamilyName + "\"]}," +
+                           "\"mapping\":[{\"from\":{\"name\":\"" + SourceParameter + "\"},\"to\":{\"name\":\"" + TargetParameter + "\"}}]}",
+                Options = options
+            }, Doc);
+            await Assert.That(invalidStart.Success).IsFalse();
+            await Assert.That(invalidStart.Error!.Code).IsEqualTo(JobErrorCodes.InvalidSpec);
+
+            // Fallback-маппинг двух разных источников с разными значениями в один и тот же target:
+            // на 0-м экземпляре вторая пара перезаписывает "Текст1" на "Второе", Verify проходит без Mismatch, Rollback очищает.
+            var inst0 = Doc.GetElement(ElementIdCompat.Create(_instanceIds[0]));
+            var commentsParam = inst0.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)!;
+            var commentsName = commentsParam.Definition.Name;
+            using (var tx = new Transaction(Doc, "Set second source for fallback test"))
+            {
+                tx.Start();
+                commentsParam.Set("Второе");
+                tx.Commit();
+            }
+
+            var multiSpec =
+                "{\"select\":{\"familyNames\":[\"" + Seed.FamilyName + "\"]}," +
+                "\"mapping\":[" +
+                "{\"source\":{\"name\":\"" + SourceParameter + "\"},\"target\":{\"name\":\"" + TargetParameter + "\"},\"scope\":\"instance\"}," +
+                "{\"source\":{\"name\":\"" + commentsName + "\"},\"target\":{\"name\":\"" + TargetParameter + "\"},\"scope\":\"instance\"}]}";
+            var multiPreviewStart = runner.Start(new JobSpec
+            {
+                DocumentId = documentId,
+                Action = "remap_parameter_values",
+                Mode = JobMode.Preview,
+                SpecJson = multiSpec,
+                Options = options
+            }, Doc);
+            await Assert.That(multiPreviewStart.Success).IsTrue();
+            var multiPreviewJobId = multiPreviewStart.Job!.JobId;
+            runner.RunToCompletion(Doc, TimeSpan.FromMinutes(1));
+            var multiPreviewRec = await store.GetAsync(multiPreviewJobId, CancellationToken.None);
+            var multiPreview = JobJson.Deserialize<JobPreview>(multiPreviewRec!.PreviewJson)!;
+
+            runner.Start(new JobSpec
+            {
+                DocumentId = documentId,
+                Action = "remap_parameter_values",
+                Mode = JobMode.Apply,
+                SpecJson = multiSpec,
+                PreviewDigest = multiPreview.Digest,
+                Options = options
+            }, Doc);
+            var multiApplied = runner.RunToCompletion(Doc, TimeSpan.FromMinutes(1));
+            await Assert.That(multiApplied.State).IsEqualTo(JobState.Completed);
+            await Assert.That(TargetOf(0)).IsEqualTo("Второе");
+            await Assert.That(TargetOf(1)).IsEqualTo("Текст2");
+            var multiRollback = runner.Rollback(Doc, multiPreviewJobId, dryRun: false);
+            await Assert.That(multiRollback.State).IsEqualTo(JobState.RolledBack);
+            await Assert.That(string.IsNullOrEmpty(TargetOf(0))).IsTrue();
+            await Assert.That(string.IsNullOrEmpty(TargetOf(1))).IsTrue();
+        }
+        finally
+        {
+            try { if (File.Exists(dbPath)) File.Delete(dbPath); } catch { }
+        }
     }
 
     private ToolResult Run(string json) =>

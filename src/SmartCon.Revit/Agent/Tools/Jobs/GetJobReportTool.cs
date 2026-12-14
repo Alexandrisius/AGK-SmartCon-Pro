@@ -40,7 +40,7 @@ public sealed class GetJobReportTool : IAgentTool
         Category = "jobs",
         Tags = new[] { "job", "report", "diff", "csv", "verified", "mismatch" },
         TimeoutMs = 120000,
-        InputSchemaJson = @"{""type"":""object"",""properties"":{""jobId"":{""type"":""string""},""format"":{""type"":""string"",""enum"":[""json"",""csv""]},""offset"":{""type"":""integer"",""minimum"":0},""limit"":{""type"":""integer"",""minimum"":1,""maximum"":5000},""readBack"":{""type"":""boolean"",""default"":true},""includeItems"":{""type"":""boolean"",""default"":true,""description"":""Set false for totals + errors only (no per-item page).""}},""additionalProperties"":false}"
+        InputSchemaJson = @"{""type"":""object"",""properties"":{""jobId"":{""type"":""string""},""format"":{""type"":""string"",""enum"":[""json"",""csv""]},""offset"":{""type"":""integer"",""minimum"":0},""limit"":{""type"":""integer"",""minimum"":1,""maximum"":5000},""readBack"":{""type"":""boolean"",""default"":true},""includeItems"":{""type"":""boolean"",""default"":true,""description"":""Set false for totals + errors only (no per-item page).""},""compact"":{""type"":""boolean"",""default"":false,""description"":""When true, return compact item rows (seq, label, status, errorCode, errorDetail) without heavy expected/actual JSON so 100+ units fit in one call.""}},""additionalProperties"":false}"
     };
 
     public async Task<ToolResult> ExecuteAsync(
@@ -68,6 +68,7 @@ public sealed class GetJobReportTool : IAgentTool
         var limit = Math.Min(Math.Max(AgentJson.GetInt(args, "limit", 100), 1), 5000);
         var readBack = AgentJson.GetBool(args, "readBack", true);
         var includeItems = AgentJson.GetBool(args, "includeItems", true);
+        var compact = AgentJson.GetBool(args, "compact", false);
 
         JobReport? report;
         JobError? buildError = null;
@@ -140,7 +141,18 @@ public sealed class GetJobReportTool : IAgentTool
             limit = includeItems ? limit : 0,
             hasMore = includeItems && report.HasMore,
             nextOffset = includeItems ? report.NextOffset : (int?)null,
-            items = includeItems ? report.Items : null
+            items = !includeItems
+                ? null
+                : compact
+                    ? (object)report.Items.Select(item => new
+                    {
+                        seq = item.Seq,
+                        label = item.Label,
+                        status = item.Status,
+                        errorCode = item.ErrorCode,
+                        errorDetail = item.ErrorDetail
+                    }).ToList()
+                    : report.Items
         };
 
         var errorSummary = report.Errors.Count == 0

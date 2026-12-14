@@ -229,4 +229,27 @@ public sealed class AgentFormulaRepointerTests
 
         Assert.Equal("[Цена$1]", result);
     }
+
+    /// <summary>
+    /// Короткий маппинг (например «Парам_Количество») не должен переписывать префикс более длинного
+    /// незамапленного параметра семейства с пробелом (например «Парам_Количество фаз»).
+    /// </summary>
+    [Fact]
+    public void Repoint_KnownLongerUnmappedParameterWithSpace_IsNotCorruptedByShorterPrefix()
+    {
+        var formula = "if(Парам_Количество > 0, size_lookup(LT, \"Name\", \"Нет\", Парам_Количество фаз, Парам_Диаметр), \"\")";
+        var replacements = new[]
+        {
+            new KeyValuePair<string, string>("Парам_Количество", "Цель_Количество"),
+            new KeyValuePair<string, string>("Парам_Диаметр", "Цель_Диаметр")
+        };
+        var known = new[] { "Парам_Количество", "Парам_Количество фаз", "Парам_Диаметр" };
+
+        var result = AgentFormulaRepointer.Repoint(formula, replacements, out var replaced, known);
+
+        Assert.Equal(
+            "if(Цель_Количество > 0, size_lookup(LT, \"Name\", \"Нет\", Парам_Количество фаз, Цель_Диаметр), \"\")",
+            result);
+        Assert.Equal(2, replaced.Count);
+    }
 }

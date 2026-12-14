@@ -111,4 +111,24 @@ public sealed class PaginationGuardTests
 
         Assert.Equal(PaginationGuardAction.Warn, afterUserMessage.Action);
     }
+
+    /// <summary>Write-инструменты (включая постраничный remap_parameter_values) не должны блокироваться PaginationGuard.</summary>
+    [Fact]
+    public void WriteTools_AndRemapParameterValues_AreNeverBlockedByPaginationGuard()
+    {
+        var guard = new PaginationGuard();
+        for (var offset = 0; offset < 12; offset++)
+        {
+            var writeVerdict = guard.BeforeCall(
+                "custom_write_tool",
+                "{\"filter\":{\"limit\":500},\"offset\":" + (offset * 500) + "}",
+                isWriteTool: true);
+            Assert.Equal(PaginationGuardAction.Proceed, writeVerdict.Action);
+
+            var remapVerdict = guard.BeforeCall(
+                "remap_parameter_values",
+                "{\"filter\":{\"limit\":500},\"offset\":" + (offset * 500) + "}");
+            Assert.Equal(PaginationGuardAction.Proceed, remapVerdict.Action);
+        }
+    }
 }

@@ -73,20 +73,45 @@ internal sealed class AgentFamilyDialogSuppressor : IDisposable
     {
         var message = (args as TaskDialogShowingEventArgs)?.Message ?? string.Empty;
         var dialogId = args.DialogId ?? string.Empty;
+        var isDocWarn = args is not TaskDialogShowingEventArgs
+            && string.Equals(dialogId, "Dialog_Revit_DocWarnDialog", StringComparison.Ordinal);
         string answer;
         try
         {
-            // 1 = IDOK: confirms "OK"-style family warnings (dependency
-            // behaviour, upgrade prompts). Custom-button dialogs fall back to
-            // the left-most command link semantics per the API docs.
-            args.OverrideResult(1);
-            answer = "ok";
+            if (isDocWarn)
+            {
+                // Для устаревшего диалога предупреждений/ошибок документа (например, «Не удалось сохранить элементы
+                // присоединенными» при EditFamily) кнопка 1 (IDOK) действует как Отмена, а 1001 (CommandLink1) —
+                // как первое действие разрешения (Unjoin Elements / Продолжить).
+                args.OverrideResult((int)TaskDialogResult.CommandLink1);
+                answer = "commandlink1";
+            }
+            else
+            {
+                // 1 = IDOK: подтверждает обычные предупреждения (обновление версии, информационные окна).
+                args.OverrideResult(1);
+                answer = "ok";
+            }
         }
         catch (Exception)
         {
-            // The dialog refused the override — it stays visible; record it
-            // honestly so the payload says the call may hang on a click.
-            answer = "not-dismissed";
+            // Fallback на IDOK (1) выполняем только если исходно пытались CommandLink1 для DocWarnDialog.
+            if (isDocWarn)
+            {
+                try
+                {
+                    args.OverrideResult(1);
+                    answer = "ok-fallback";
+                }
+                catch (Exception)
+                {
+                    answer = "not-dismissed";
+                }
+            }
+            else
+            {
+                answer = "not-dismissed";
+            }
         }
 
         if (Suppressed.Count < 50)

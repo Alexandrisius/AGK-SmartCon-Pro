@@ -240,6 +240,7 @@ public sealed class AgentToolCardsTests
         var expectedBatchedTools = new HashSet<string>(StringComparer.Ordinal)
         {
             "set_parameters",
+            "remap_parameter_values",
             "rename_views",
             "map_family_parameters",
             "replace_family_parameter"
@@ -257,7 +258,7 @@ public sealed class AgentToolCardsTests
                 return;
 
             Assert.Matches(
-                "^start_job\\(action:\"(rename_views|set_parameters|map_family_parameters|replace_family_parameter)\"\\)$",
+                "^start_job\\(action:\"(rename_views|set_parameters|remap_parameter_values|map_family_parameters|replace_family_parameter)\"\\)$",
                 card.BatchAnalogue);
             // #430: replace_family_parameter is a single-shot write (one parameter of
             // one family per call, SupportsBulk=false), so its card stays Bulk=false —

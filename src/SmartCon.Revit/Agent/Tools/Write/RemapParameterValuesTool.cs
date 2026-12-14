@@ -8,12 +8,16 @@ using SmartCon.Revit.Agent.Tools.Families;
 
 namespace SmartCon.Revit.Agent.Tools.Write;
 
-public sealed class RemapParameterValuesTool : AgentWriteToolBase
+public sealed partial class RemapParameterValuesTool : AgentWriteToolBase
 {
     private const int DefaultLimit = 500;
-    private const int MaxLimit = 500;
+    private const int MaxLimit = 2000;
     private const int MaxMappings = 20;
     private const int MaxOffset = 1_000_000;
+    private const int CompactThreshold = 20;
+    private const int CompactChangedSample = 10;
+    private const int CompactFailedSample = 20;
+    private const int CompactSkippedSample = 3;
 
     public RemapParameterValuesTool(
         IRevitContext revitContext,
@@ -29,18 +33,17 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
         Description =
             "Copies values from a source parameter into a target parameter (typical shared " +
             "parameter migration: old ФОП parameter → new one). mapping: [{source:{name|guid," +
-            "scope}, target:{name|guid,scope}}], at most 20 pairs. filter: {categories, " +
-            "levelIds, typeIds, familyIds, familyNames, limit} selects the elements; categories " +
-            "are BuiltInCategory tokens (OST_Pipes) or category display names; familyNames is " +
-            "the stable key for placed instances of loadable families (familyId changes on " +
-            "every reload). offset pages past the first limit elements (the pair is re-run " +
-            "until hasMore=false). Elements without the source value are skipped; storage-type " +
-            "mismatches are converted when possible. dryRun defaults to true. This is also the " +
-            "path for INSTANCE parameter values of placed elements — map_family_parameters " +
-            "copies type defaults only.",
+            "scope}, target:{name|guid,scope}, scope}], at most 20 pairs. filter: {categories, " +
+            "levelIds, typeIds, familyIds, familyNames, elementIds, limit} selects the elements; " +
+            "when all mapping pairs use scope='type', unique ElementTypes are processed directly " +
+            "(including type IDs in elementIds) instead of iterating every instance. For large " +
+            "category/project sweeps (>500 elements), prefer start_job(action:'remap_parameter_values') " +
+            "to copy everything in one background job without manual paging. Large pages (>20 " +
+            "elements) return a compact summary (changedCount/skippedCount/failedCount + small " +
+            "sample) unless includeDetails=true. dryRun defaults to true.",
         Risk = AgentToolRisk.Write,
         SupportsDryRun = true,
-        InputSchemaJson = @"{""type"":""object"",""properties"":{""mapping"":{""type"":""array"",""minItems"":1,""maxItems"":20,""items"":{""type"":""object"",""properties"":{""source"":{""type"":""object"",""properties"":{""name"":{""type"":""string""},""guid"":{""type"":""string""},""scope"":{""type"":""string""}},""additionalProperties"":false},""target"":{""type"":""object"",""properties"":{""name"":{""type"":""string""},""guid"":{""type"":""string""},""scope"":{""type"":""string""}},""additionalProperties"":false},""scope"":{""type"":""string"",""description"":""Optional shorthand scope (instance|type) applied to both source and target when omitted inside them""}},""required"":[""target""],""additionalProperties"":false}},""filter"":{""type"":""object"",""properties"":{""categories"":{""type"":""array"",""items"":{""type"":""string""}},""levelIds"":{""type"":""array"",""items"":{""type"":""integer""}},""typeIds"":{""type"":""array"",""items"":{""type"":""integer""}},""elementIds"":{""type"":""array"",""items"":{""type"":""integer""},""description"":""Exact element ids to process - repeat ONLY for the failed elements instead of the whole selection""},""familyIds"":{""type"":""array"",""items"":{""type"":""integer"",""maxItems"":50,""description"":""Placed instances of these loadable families; combine with familyNames""}},""familyNames"":{""type"":""array"",""items"":{""type"":""string""},""maxItems"":50,""description"":""Placed instances of these loadable families by NAME (the stable key — familyId changes on every reload); every name must resolve""},""limit"":{""type"":""integer"",""default"":500}},""additionalProperties"":false},""offset"":{""type"":""integer"",""default"":0,""description"":""Skip the first N matching elements (paging with limit; repeat until hasMore=false)""},""dryRun"":{""type"":""boolean"",""default"":true},""atomic"":{""type"":""boolean"",""default"":false}},""required"":[""mapping""],""additionalProperties"":false}"
+        InputSchemaJson = @"{""type"":""object"",""properties"":{""mapping"":{""type"":""array"",""minItems"":1,""maxItems"":20,""items"":{""type"":""object"",""properties"":{""source"":{""type"":""object"",""properties"":{""name"":{""type"":""string""},""guid"":{""type"":""string""},""scope"":{""type"":""string""}},""additionalProperties"":false},""target"":{""type"":""object"",""properties"":{""name"":{""type"":""string""},""guid"":{""type"":""string""},""scope"":{""type"":""string""}},""additionalProperties"":false},""scope"":{""type"":""string"",""description"":""Optional shorthand scope (instance|type) applied to both source and target when omitted inside them""}},""required"":[""target""],""additionalProperties"":false}},""filter"":{""type"":""object"",""properties"":{""categories"":{""type"":""array"",""items"":{""type"":""string""}},""levelIds"":{""type"":""array"",""items"":{""type"":""integer""}},""typeIds"":{""type"":""array"",""items"":{""type"":""integer""}},""elementIds"":{""type"":""array"",""items"":{""type"":""integer""},""description"":""Exact element ids (or ElementType ids when all pairs use scope=type) to process""},""familyIds"":{""type"":""array"",""items"":{""type"":""integer""},""maxItems"":50,""description"":""Placed instances of these loadable families; combine with familyNames""},""familyNames"":{""type"":""array"",""items"":{""type"":""string""},""maxItems"":50,""description"":""Placed instances of these loadable families by NAME (the stable key — familyId changes on every reload); every name must resolve""},""limit"":{""type"":""integer"",""default"":500,""maximum"":2000}},""additionalProperties"":false},""offset"":{""type"":""integer"",""default"":0,""description"":""Skip the first N matching elements (paging with limit; for >500 elements prefer start_job action='remap_parameter_values')""},""includeDetails"":{""type"":""boolean"",""default"":false,""description"":""When true, return full per-element changed/skipped arrays and passingElementIds even on large pages (>20 elements)""},""dryRun"":{""type"":""boolean"",""default"":true},""atomic"":{""type"":""boolean"",""default"":false}},""required"":[""mapping""],""additionalProperties"":false}"
     };
 
     protected override void Apply(
@@ -74,6 +77,7 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
         // element list into gigabytes (validator note: LLM can send 10^9).
         var offset = Math.Max(0, Math.Min(AgentJson.GetInt(args, "offset", 0), MaxOffset));
         var atomic = AgentJson.GetBool(args, "atomic", false);
+        var includeDetails = AgentJson.GetBool(args, "includeDetails", false);
 
         if (!TryResolveCategories(doc, filter.Categories, out var categories, out var categoryError,
                 out var categoryReason))
@@ -91,77 +95,26 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
             outcome.Message = familyReason;
             return;
         }
-        var elementFilter = new HashSet<long>(filter.ElementIds ?? new List<long>());
-        var levelFilter = new HashSet<long>(filter.LevelIds ?? new List<long>());
-        var typeFilter = new HashSet<long>(filter.TypeIds ?? new List<long>());
 
-        // One extra match past offset+limit is collected to report hasMore
-        // without scanning the rest of the model (capacity stays bound to the
-        // page, not to the offset).
-        var elements = new List<Element>(limit + 2);
-        var matched = 0;
-        foreach (var element in new FilteredElementCollector(doc).WhereElementIsNotElementType())
-        {
-            ct.ThrowIfCancellationRequested();
-            if (matched >= offset + limit + 1)
-                break;
-
-            if (categories is not null)
-            {
-                var categoryId = element.Category?.Id.GetValue();
-                if (categoryId is null || !categories.Contains(categoryId.Value))
-                    continue;
-            }
-
-            if (elementFilter.Count > 0 && !elementFilter.Contains(element.Id.GetValue()))
-            {
-                continue;
-            }
-
-            if (familyFilter is not null)
-            {
-                if (element is not FamilyInstance familyInstance
-                    || familyInstance.Symbol?.Family is null
-                    || !familyFilter.Contains(familyInstance.Symbol.Family.Id.GetValue()))
-                {
-                    continue;
-                }
-            }
-
-            if (levelFilter.Count > 0)
-            {
-                var levelId = element.LevelId;
-                if (levelId == ElementId.InvalidElementId || !levelFilter.Contains(levelId.GetValue()))
-                    continue;
-            }
-
-            if (typeFilter.Count > 0)
-            {
-                var typeId = element.GetTypeId();
-                if (typeId == ElementId.InvalidElementId || !typeFilter.Contains(typeId.GetValue()))
-                    continue;
-            }
-
-            if (matched >= offset)
-                elements.Add(element);
-            matched++;
-        }
-
-        // The +1 probe element (if present) only proves there is more to page.
-        var hasMore = elements.Count > limit;
-        if (hasMore)
-            elements.RemoveAt(elements.Count - 1);
+        // Если все пары работают в scope=type, обходим уникальные ElementType напрямую вместо тысяч экземпляров.
+        var allTypeScope = IsAllTypeScope(mapping);
+        var elements = CollectTargets(
+            doc, filter, categories, familyFilter, allTypeScope, offset, limit, ct, out var hasMore);
 
         outcome.Description = "Remapped parameter values on " + elements.Count +
-                              " element(s) (offset " + offset + ", limit " + limit + ")";
+                              (allTypeScope ? " unique type(s)" : " element(s)") +
+                              " (offset " + offset + ", limit " + limit + ")";
         outcome.Data["offset"] = offset;
+        if (allTypeScope)
+            outcome.Data["typeScopeDeduplicated"] = true;
         if (hasMore)
         {
             outcome.Data["hasMore"] = true;
             outcome.Data["nextOffset"] = offset + elements.Count;
             outcome.Warnings.Add(
-                "More matching elements remain past this page — repeat the call with offset " +
-                (offset + elements.Count) + " until hasMore is gone.");
+                "More matching elements remain past this page — repeat with offset " +
+                (offset + elements.Count) + " or use start_job(action:\"remap_parameter_values\") " +
+                "to copy all elements in one background job.");
         }
 
         var failedElements = 0;
@@ -291,9 +244,32 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
                 "resolve at this scope (type-scoped values live in the family).");
         }
 
-        // The passing ids in one place: the model no longer has to read two
-        // projections out of the stored result to learn what succeeded.
-        if (outcome.Items.Count > 0)
+        var changedTotal = outcome.Batch.Changed.Count;
+        var skippedTotal = outcome.Batch.Skipped.Count;
+        var failedTotal = outcome.Batch.Failed.Count;
+        outcome.Data["changedCount"] = changedTotal;
+        outcome.Data["skippedCount"] = skippedTotal;
+        outcome.Data["failedCount"] = failedTotal;
+        outcome.Data["scannedCount"] = elements.Count;
+
+        // На больших страницах (>20 элементов) возвращаем компактный отчёт (~1-2 КБ вместо 39 КБ),
+        // чтобы массовый перенос не забивал контекст LLM сотнями строк changed/skipped/passingElementIds.
+        var compactMode = !includeDetails && elements.Count > CompactThreshold;
+        if (compactMode)
+        {
+            outcome.Data["compact"] = true;
+            if (changedTotal > CompactChangedSample)
+                outcome.Batch.Changed.RemoveRange(CompactChangedSample, changedTotal - CompactChangedSample);
+            if (skippedTotal > 0)
+            {
+                outcome.Data["skippedSample"] = outcome.Batch.Skipped.Take(CompactSkippedSample).ToList();
+                outcome.Batch.Skipped.Clear();
+            }
+
+            if (failedTotal > CompactFailedSample)
+                outcome.Batch.Failed.RemoveRange(CompactFailedSample, failedTotal - CompactFailedSample);
+        }
+        else if (outcome.Items.Count > 0)
         {
             outcome.Data["passingElementIds"] = outcome.Items
                 .Select(item => item.ElementId)
@@ -312,9 +288,8 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
             return;
         }
 
-        // Проваливаем страницу целиком только если НИ ОДИН элемент на странице не применился и не разрешился (skipped == 0).
-        // Если на части страницы пары валидно разрешились (skipped > 0), страница завершается успешно с честной статистикой, чтобы не ломать пагинацию.
-        if (resolutionFailedElements > 0 && outcome.AffectedCount == 0 && outcome.Batch.Skipped.Count == 0)
+        // Проваливаем страницу целиком только если НИ ОДИН элемент на странице не применился и не разрешился (skippedTotal == 0).
+        if (resolutionFailedElements > 0 && outcome.AffectedCount == 0 && skippedTotal == 0)
         {
             outcome.Success = false;
             outcome.ErrorCode ??= "parameter_not_found";
@@ -323,6 +298,18 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
                 "(" + resolutionFailedElements + " failed, 0 skipped): " +
                 "the source or target parameter did not resolve (see unresolvedPairs / failed[]). " +
                 "[Action: check the parameter name and scope; a type parameter needs scope=type]";
+            return;
+        }
+
+        // Формируем явную сводку по полным счётчикам (не по обрезанному sample-массиву).
+        if (compactMode)
+        {
+            var unitWord = allTypeScope ? "type(s)" : "element(s)";
+            outcome.Message = dryRun
+                ? "Dry run (compact): " + changedTotal + " " + unitWord + " to change (" + outcome.AffectedCount +
+                  " value(s)), " + skippedTotal + " skipped, " + failedTotal + " failed. Nothing was modified."
+                : "Applied (compact): " + changedTotal + " " + unitWord + " changed (" + outcome.AffectedCount +
+                  " value(s)), " + skippedTotal + " skipped, " + failedTotal + " failed.";
         }
     }
 
@@ -419,134 +406,6 @@ public sealed class RemapParameterValuesTool : AgentWriteToolBase
     /// <summary>Увеличивает счётчик агрегированных предупреждений по ключу.</summary>
     private static void IncrementCount(Dictionary<string, int> counts, string key) =>
         counts[key] = counts.TryGetValue(key, out var existing) ? existing + 1 : 1;
-
-    private static bool TryResolveCategories(
-        Document doc,
-        IReadOnlyList<string>? names,
-        out HashSet<long>? ids,
-        out string? errorCode,
-        out string? reason)
-    {
-        ids = null;
-        errorCode = null;
-        reason = null;
-
-        if (names is null || names.Count == 0)
-            return true;
-
-        var resolved = new HashSet<long>();
-        var unknown = new List<string>();
-        foreach (var raw in names)
-        {
-            if (string.IsNullOrWhiteSpace(raw))
-                continue;
-
-            var name = raw.Trim();
-            if (Enum.TryParse<BuiltInCategory>(name, ignoreCase: true, out var builtIn))
-            {
-                var category = Category.GetCategory(doc, builtIn);
-                if (category is not null)
-                {
-                    resolved.Add(category.Id.GetValue());
-                    continue;
-                }
-            }
-
-            var byDisplayName = FindCategoryByName(doc, name);
-            if (byDisplayName is not null)
-            {
-                resolved.Add(byDisplayName.Id.GetValue());
-                continue;
-            }
-
-            unknown.Add(name);
-        }
-
-        if (unknown.Count > 0)
-        {
-            errorCode = "unknown_category";
-            reason = "Unknown category name(s): " + string.Join(", ", unknown) +
-                     AgentCategoryResolver.SuggestSuffix(doc, unknown[0]) +
-                     ". Pass a BuiltInCategory token (OST_Pipes) or the exact category name " +
-                     "shown in the project.";
-            return false;
-        }
-
-        ids = resolved.Count > 0 ? resolved : null;
-        return true;
-    }
-
-    private static Category? FindCategoryByName(Document doc, string name)
-    {
-        foreach (Category category in doc.Settings.Categories)
-        {
-            if (string.Equals(category.Name, name, StringComparison.OrdinalIgnoreCase))
-                return category;
-        }
-
-        return null;
-    }
-
-    /// <summary>
-    /// Resolves filter.familyIds/familyNames into a set of Family element ids.
-    /// Every name/id must resolve (the batch contract used elsewhere too):
-    /// a typo would silently remap nothing on a category-wide sweep.
-    /// </summary>
-    private static bool TryResolveFamilyFilter(
-        Document doc,
-        RemapFilter filter,
-        out HashSet<long>? ids,
-        out string? errorCode,
-        out string? reason)
-    {
-        ids = null;
-        errorCode = null;
-        reason = null;
-
-        var resolved = new HashSet<long>();
-        var unresolved = new List<string>();
-
-        foreach (var rawId in filter.FamilyIds ?? new List<long>())
-        {
-            if (doc.GetElement(ElementIdCompat.Create(rawId)) is Autodesk.Revit.DB.Family family)
-            {
-                resolved.Add(rawId);
-                continue;
-            }
-
-            unresolved.Add("id " + rawId);
-        }
-
-        foreach (var rawName in filter.FamilyNames ?? new List<string>())
-        {
-            var name = rawName.Trim();
-            if (name.Length == 0)
-                continue;
-
-            var family = AgentFamilyReader.ResolveFamily(
-                doc, null, name, null, out var nameError, out var nameMessage);
-            if (family is not null)
-            {
-                resolved.Add(family.Id.GetValue());
-                continue;
-            }
-
-            unresolved.Add("'" + name + "' (" + (nameMessage ?? nameError ?? "not found") + ")");
-        }
-
-        if (unresolved.Count > 0)
-        {
-            errorCode = "family_not_found";
-            reason = "filter.familyIds/familyNames must all resolve; unresolved: " +
-                     string.Join(", ", unresolved) +
-                     ". [Action: check the exact names with list_families]";
-            return false;
-        }
-
-        if (resolved.Count > 0)
-            ids = resolved;
-        return true;
-    }
 
     private sealed class RemapRequest
     {

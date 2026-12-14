@@ -496,6 +496,61 @@ public sealed partial class AgentContextCompactorTests
         Assert.Contains("filters", result.SkillPacksToResend);
     }
 
+    /// <summary>Старый execute_plan (например, dryRun-превью) маскируется при наличии более нового execute_plan.</summary>
+    [Fact]
+    public async Task EarlierExecutePlan_IsMaskedWhenLaterExecutePlanExists()
+    {
+        var summarizer = new FakeSummarizer();
+        var compactor = new AgentContextCompactor(summarizer);
+        var large = LargeToolPayload(3000);
+        var messages = new List<AgentMessage>
+        {
+            AssistantCall("plan_preview", "execute_plan"),
+            AgentMessage.ToolResult("plan_preview", large),
+            AssistantCall("plan_apply", "execute_plan"),
+            AgentMessage.ToolResult("plan_apply", large)
+        };
+        for (var index = 0; index < 4; index++)
+        {
+            messages.Add(AssistantCall("call_" + index, "get_test"));
+            messages.Add(AgentMessage.ToolResult("call_" + index, large));
+        }
+
+        var result = await compactor.CompactAsync(
+            Request(messages, keepRecentToolResults: 0, allowCheckpoint: false), CancellationToken.None);
+
+        var toolMessages = result.Messages.Where(m => m.Role == AgentRole.Tool).ToList();
+        Assert.Contains(toolMessages, m => m.ToolCallId == "plan_preview"
+            && m.Content!.Contains("\"compacted\":true", StringComparison.Ordinal));
+        Assert.Contains(toolMessages, m => m.ToolCallId == "plan_apply"
+            && m.Content!.Contains("original", StringComparison.Ordinal));
+    }
+
+    /// <summary>Если после Шага 1 (маскирования) контекст всё ещё превышает 80% лимита, компактор переходит к Шагу 2.</summary>
+    [Fact]
+    public async Task MaskingLeavingAboveTargetRatio_EscalatesToCheckpointSummary()
+    {
+        var summarizer = new FakeSummarizer { Result = "COMPACT_CHECKPOINT" };
+        var compactor = new AgentContextCompactor(summarizer);
+        var messages = new List<AgentMessage>();
+        // Создаём историю с тяжёлыми user-сообщениями и одним маскируемым tool-ответом:
+        // маскирование сработает, но оставит >80% лимита -> должен запуститься Шаг 2 (Checkpoint Summary).
+        for (var i = 0; i < 6; i++)
+        {
+            messages.Add(AgentMessage.User("user-block-" + i + " " + new string('я', 1200)).WithSessionIndex(i * 2 + 1));
+            messages.Add(AgentMessage.Assistant("ok-" + i).WithSessionIndex(i * 2 + 2));
+        }
+        messages.Add(AssistantCall("call_0", "get_test").WithSessionIndex(13));
+        messages.Add(AgentMessage.ToolResult("call_0", LargeToolPayload(4000)).WithSessionIndex(14));
+
+        var result = await compactor.CompactAsync(
+            Request(messages, keepRecentToolResults: 0, keepRecentMessages: 2, allowCheckpoint: true),
+            CancellationToken.None);
+
+        Assert.True(result.Summarized);
+        Assert.Single(summarizer.Inputs);
+    }
+
     internal sealed class FakeSummarizer : IAgentSummarizer
     {
         public List<string> Inputs { get; } = new();

@@ -128,6 +128,19 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
             (containerName: "FamilyFailures", propertyNames: new[]
             {
                 "FamilyDoesntMatchSystemPropertiesDisconnected"
+            }),
+            // Ошибки «Не удалось сохранить элементы присоединенными» при EditFamily/регенерации
+            // (разрешаются через DetachElements / default resolution с отчётом auto-resolved).
+            (containerName: "JoinElementsFailures", propertyNames: new[]
+            {
+                "CannotKeepJoined",
+                "CannotJoinElements",
+                "CannotJoinElementsError",
+                "CannotJoinElementsStructural",
+                "CannotJoinElementsStructuralError",
+                "CannotJoinElementsMultiPlaneError",
+                "CannotKeepReferenceOfJoinedElement",
+                "JoiningDisjoint"
             })
         });
         return _disconnectWhitelistedIds;
@@ -156,6 +169,13 @@ internal sealed class AgentFamilyFailuresSuppressor : IDisposable
             (containerName: "InaccurateFailures", propertyNames: new[]
             {
                 "InaccurateLine"
+            }),
+            // Предупреждения о соединённой геометрии при открытии семейства — гасятся только через DeleteWarning.
+            (containerName: "JoinElementsFailures", propertyNames: new[]
+            {
+                "CannotJoinElementsWarn",
+                "CannotKeepReferenceOfJoinedElementWarning",
+                "JoiningDisjointWarn"
             })
         });
         return _warningOnlyWhitelistedIds;

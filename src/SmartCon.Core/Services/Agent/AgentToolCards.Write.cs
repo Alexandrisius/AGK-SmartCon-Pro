@@ -60,8 +60,8 @@ public static partial class AgentToolCards
                 WhenToUse =
                     "Когда нужна миграция значений исходного параметра в целевой (включая " +
                     "инстансные значения размещённых элементов и типовые значения системных " +
-                    "семейств); для сотен элементов листай страницы через limit (до 500) и " +
-                    "offset до hasMore=false.",
+                    "семейств). Для >500 элементов используй start_job(action:\"remap_parameter_values\") " +
+                    "вместо постраничной пагинации.",
                 WhenNotToUse =
                     "Когда нужно задать одно фиксированное значение (используй set_parameters " +
                     "или start_job), прочитать параметры или переименовать вид.",
@@ -85,7 +85,8 @@ public static partial class AgentToolCards
                 },
                 Idempotent = false,
                 TimeoutMs = 120000,
-                Bulk = true
+                Bulk = true,
+                BatchAnalogue = "start_job(action:\"remap_parameter_values\")"
             },
             new AgentToolCard
             {

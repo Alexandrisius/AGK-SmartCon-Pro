@@ -38,7 +38,31 @@ internal static class AgentResultPath
             return null;
         }
 
-        foreach (var segment in SplitPath(path))
+        var segments = SplitPath(path);
+        var resolved = ResolveFromNode(node, segments, out error);
+        if (resolved is null
+            && error is not null
+            && node is JsonObject rootObj
+            && rootObj.TryGetPropertyValue("data", out var dataNode)
+            && dataNode is JsonObject)
+        {
+            // Авто-fallback в data.* для случаев, когда модель опустила обёрточный префикс 'data.' (например items.label).
+            var fromData = ResolveFromNode(dataNode, segments, out var dataError);
+            if (dataError is null)
+            {
+                error = null;
+                return fromData;
+            }
+        }
+
+        return resolved;
+    }
+
+    /// <summary>Выполняет пошаговый проход по сегментам пути от заданного узла JSON.</summary>
+    private static JsonNode? ResolveFromNode(JsonNode? node, string[] segments, out string? error)
+    {
+        error = null;
+        foreach (var segment in segments)
         {
             if (node is JsonObject obj)
             {
@@ -150,8 +174,18 @@ internal static class AgentResultPath
 
             if (!TryResolveProjected(baseNode, segments, 0, out var value))
             {
-                error = "Path '" + path + "' was not found in the stored result.";
-                return null;
+                // Если базовый путь не задан и путь вида 'items.label' не найден в корне конверта,
+                // пробуем автоматически разрешить его внутри root.data.
+                var foundInData = string.IsNullOrWhiteSpace(basePath)
+                                  && baseNode is JsonObject rootObj
+                                  && rootObj.TryGetPropertyValue("data", out var dataNode)
+                                  && dataNode is not null
+                                  && TryResolveProjected(dataNode, segments, 0, out value);
+                if (!foundInData)
+                {
+                    error = "Path '" + path + "' was not found in the stored result.";
+                    return null;
+                }
             }
 
             result[path] = Clone(value);

@@ -40,6 +40,22 @@ public sealed partial class AgentContextCompactor
                 toolIndexes.Add(index);
         }
 
+        // Защищаем только ПОСЛЕДНИЙ результат execute_plan (для planDigest между preview и apply),
+        // а старые/отработанные вызовы execute_plan (например, dryRun-превью на 32 КБ) маскируем.
+        var lastExecutePlanIndex = -1;
+        for (var i = toolIndexes.Count - 1; i >= 0; i--)
+        {
+            var idx = toolIndexes[i];
+            var callId = result[idx].ToolCallId;
+            if (callId is not null
+                && toolNames.TryGetValue(callId, out var tName)
+                && string.Equals(tName, "execute_plan", StringComparison.Ordinal))
+            {
+                lastExecutePlanIndex = idx;
+                break;
+            }
+        }
+
         var keep = Math.Max(0, keepRecent);
         var compactable = Math.Max(0, toolIndexes.Count - keep);
         for (var index = 0; index < compactable; index++)
@@ -51,7 +67,13 @@ public sealed partial class AgentContextCompactor
                     ? name
                     : null;
             if (toolName is not null && ProtectedTools.Contains(toolName))
-                continue;
+            {
+                if (!string.Equals(toolName, "execute_plan", StringComparison.Ordinal)
+                    || messageIndex == lastExecutePlanIndex)
+                {
+                    continue;
+                }
+            }
 
             if (IsDigest(message.Content))
                 continue;
@@ -305,5 +327,25 @@ public sealed partial class AgentContextCompactor
             if (!string.IsNullOrEmpty(name))
                 packs.Add(name!);
         }
+    }
+
+    /// <summary>Возвращает срез сырой истории от BaseRowId до указанной границы toRowId для хеширования чекпоинта.</summary>
+    private static List<AgentMessage> RawSlice(
+        AgentCompactionRequest request,
+        int toRowId)
+    {
+        var raw = request.RawHistory;
+        if (raw is null)
+            return new List<AgentMessage>();
+
+        var from = Math.Max(0, request.BaseRowId);
+        var to = Math.Min(toRowId, raw.Count);
+        if (to <= from)
+            return new List<AgentMessage>();
+
+        var slice = new List<AgentMessage>(to - from);
+        for (var index = from; index < to; index++)
+            slice.Add(raw[index]);
+        return slice;
     }
 }

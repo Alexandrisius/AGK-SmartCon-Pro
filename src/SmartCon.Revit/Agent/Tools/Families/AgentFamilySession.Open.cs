@@ -27,9 +27,13 @@ internal sealed partial class AgentFamilySession
         {
             foreach (var dialog in dialogs.Suppressed)
             {
+                // Диалог Dialog_Revit_DocWarnDialog, закрытый через commandlink1 (например, отсоединение элементов),
+                // маркируется тем же маркером, что и авто-разрешённые Failures, чтобы оператор увидел его в итогах джобы.
+                var prefix = string.Equals(dialog.Answer, "commandlink1", StringComparison.Ordinal)
+                    ? "Revit failure auto-resolved while editing the family: dialog '"
+                    : "Revit dialog auto-dismissed while opening the family: '";
                 outcome.Warnings.Add(
-                    "Revit dialog auto-dismissed while opening the family: '" +
-                    dialog.DialogId + "' (" + dialog.Answer + ").");
+                    prefix + dialog.DialogId + "' (" + dialog.Answer + ").");
             }
         }
     }

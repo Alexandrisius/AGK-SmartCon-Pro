@@ -298,6 +298,29 @@ public sealed class ReadToolResultToolTests
         Assert.Contains("offset=20", hint, StringComparison.Ordinal);
     }
 
+    /// <summary>При пропущенном префиксе 'data.' в path или project чтение должно автоматически резолвиться внутри data.</summary>
+    [Fact]
+    public async Task Execute_OmittedDataPrefix_AutoResolvesInsideDataObject()
+    {
+        var payload =
+            "{\"success\":true,\"data\":{\"items\":[{\"label\":\"FamA\",\"state\":\"Done\"},{\"label\":\"FamB\",\"state\":\"Skipped\"}]}}";
+        var tool = new ReadToolResultTool(new FakeBlobStore(payload));
+
+        var byPath = await tool.ExecuteAsync(
+            Context(),
+            Parse("{\"handle\":\"h1\",\"path\":\"items.label\"}"),
+            CancellationToken.None);
+        Assert.True(byPath.Success);
+        Assert.Contains("FamA", byPath.Data!.Value.GetProperty("content").GetString()!, StringComparison.Ordinal);
+
+        var byProject = await tool.ExecuteAsync(
+            Context(),
+            Parse("{\"handle\":\"h1\",\"project\":[\"items.label\",\"items.state\"]}"),
+            CancellationToken.None);
+        Assert.True(byProject.Success);
+        Assert.Contains("FamB", byProject.Data!.Value.GetProperty("content").GetString()!, StringComparison.Ordinal);
+    }
+
     private sealed class FakeBlobStore : IAgentToolResultBlobStore
     {
         private readonly string? _payload;

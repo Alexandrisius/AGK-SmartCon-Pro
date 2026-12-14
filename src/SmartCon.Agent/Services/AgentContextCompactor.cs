@@ -26,6 +26,14 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
     /// </summary>
     private const double ProjectionPressureRatio = 1.0;
 
+    /// <summary>
+    /// Целевой потолок после Шага 1 (маскирования): если после маскирования старых ответов тулов
+    /// контекст всё ещё занимает более 80% лимита (например, из-за накопленных reasoning_content
+    /// и tool_calls), компактор сразу переходит к Шагу 2 (Checkpoint Summary), чтобы не сбрасывать
+    /// кэш промпта повторно через 1–2 раунда.
+    /// </summary>
+    private const double MaskingTargetRatio = 0.80;
+
     private readonly IAgentSummarizer _summarizer;
     private readonly IAgentCompactionStore? _store;
     private readonly int _summaryMaxInputTokens;
@@ -109,7 +117,10 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
             effectiveMaskedTokens = Math.Max(maskedTokens, tokensBefore - saving);
         }
 
-        if (maskedCount > 0 && effectiveMaskedTokens <= limit)
+        var maskingTarget = request.AllowCheckpoint
+            ? (int)(limit * MaskingTargetRatio)
+            : limit;
+        if (maskedCount > 0 && effectiveMaskedTokens <= maskingTarget)
         {
             SmartConLogger.Info(
                 "Agent context: masking only, " + maskedCount + " tool result(s), " +
@@ -573,24 +584,5 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
                 " [Action: the turn continues; the checkpoint will not survive a restart]");
             return (null, toRowId);
         }
-    }
-
-    private static List<AgentMessage> RawSlice(
-        AgentCompactionRequest request,
-        int toRowId)
-    {
-        var raw = request.RawHistory;
-        if (raw is null)
-            return new List<AgentMessage>();
-
-        var from = Math.Max(0, request.BaseRowId);
-        var to = Math.Min(toRowId, raw.Count);
-        if (to <= from)
-            return new List<AgentMessage>();
-
-        var slice = new List<AgentMessage>(to - from);
-        for (var index = from; index < to; index++)
-            slice.Add(raw[index]);
-        return slice;
     }
 }

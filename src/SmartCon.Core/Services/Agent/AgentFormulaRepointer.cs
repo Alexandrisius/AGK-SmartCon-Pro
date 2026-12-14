@@ -44,20 +44,17 @@ public static class AgentFormulaRepointer
     public static bool RequiresFormulaBrackets(string name) =>
         !string.IsNullOrEmpty(name) && !PlainName.IsMatch(name);
     /// <summary>
-    /// Returns the formula with every source name replaced by its target name.
-    /// <paramref name="replacements"/> is a list of (source, target) pairs;
-    /// longer source names win when one name is a prefix of another. The
-    /// <paramref name="replaced"/> output lists the pairs that actually matched
-    /// (for honest preview warnings), in application order. Parameter names
-    /// with spaces are fine — the boundary guards anchor whole identifiers.
-    /// A target name that itself requires brackets is emitted bracketed, and
-    /// an already-bracketed reference keeps its brackets (only the inner name
-    /// is swapped), so a hyphenated target never corrupts the formula.
+    /// Переписывает ссылки на исходные параметры в формуле семейства на имена целевых параметров.
+    /// Выполняет единый проход longest-first с учётом всех известных имён параметров семейства
+    /// (<paramref name="knownParameterNames"/>), чтобы более короткий маппинг (например «Количество»)
+    /// не переписывал префикс более длинного незамапленного параметра с пробелом (например «Количество фаз»).
+    /// Целевые имена с операторами/дефисами автоматически оборачиваются в <c>[квадратные скобки]</c>.
     /// </summary>
     public static string Repoint(
         string formula,
         IReadOnlyList<KeyValuePair<string, string>> replacements,
-        out IReadOnlyList<string> replaced)
+        out IReadOnlyList<string> replaced,
+        IReadOnlyList<string>? knownParameterNames = null)
     {
         replaced = Array.Empty<string>();
         if (string.IsNullOrEmpty(formula) || replacements.Count == 0)
@@ -65,10 +62,37 @@ public static class AgentFormulaRepointer
             return formula;
         }
 
-        var ordered = replacements
-            .OrderByDescending(pair => pair.Key.Length)
-            .Where(pair => pair.Key.Length > 0 && !pair.Key.Contains('"'))
-            .ToList();
+        // Собираем карту замен (при дубликатах по регистру побеждает первая пара) и все известные имена параметров семейства.
+        var replacementMap = new Dictionary<string, KeyValuePair<string, string>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in replacements)
+        {
+            if (pair.Key.Length == 0 || pair.Key.Contains('"'))
+                continue;
+            if (!replacementMap.ContainsKey(pair.Key))
+                replacementMap[pair.Key] = pair;
+        }
+
+        if (replacementMap.Count == 0)
+            return formula;
+
+        var allTokens = new HashSet<string>(replacementMap.Keys, StringComparer.OrdinalIgnoreCase);
+        if (knownParameterNames is not null)
+        {
+            foreach (var known in knownParameterNames)
+            {
+                if (!string.IsNullOrEmpty(known) && !known.Contains('"'))
+                    allTokens.Add(known);
+            }
+        }
+
+        // Единый regex с сортировкой токенов по убыванию длины гарантирует:
+        // 1) более длинное незамапленное имя параметра семейства (с пробелами/дефисами) съедается целиком и не повреждается;
+        // 2) уже подставленная цель не подвергается повторной перезаписи.
+        var orderedTokens = allTokens
+            .OrderByDescending(token => token.Length)
+            .Select(Regex.Escape);
+        var pattern = @"(?<![\p{L}\p{N}_])(?:" + string.Join("|", orderedTokens) + @")(?![\p{L}\p{N}_])";
+        var regex = new Regex(pattern, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
         var segments = SplitByQuotes(formula);
         var applied = new List<string>();
@@ -78,26 +102,31 @@ public static class AgentFormulaRepointer
             var segment = segments[index];
             if (index % 2 == 1)
             {
-                // A quoted literal: text values and size_lookup column names
-                // are data, not parameter references.
+                // Литерал в кавычках (текстовое значение или имя столбца size_lookup) — не ссылка на параметр.
                 builder.Append('"').Append(segment).Append('"');
                 continue;
             }
 
-            foreach (var pair in ordered)
+            var rewritten = regex.Replace(segment, match =>
             {
-                var next = ReplaceIdentifier(segment, pair.Key, pair.Value);
-                if (!string.Equals(next, segment, StringComparison.Ordinal))
+                if (!replacementMap.TryGetValue(match.Value, out var pair))
                 {
-                    segment = next;
-                    if (!applied.Contains(pair.Key, StringComparer.Ordinal))
-                    {
-                        applied.Add(pair.Key);
-                    }
+                    // Совпало более длинное незамапленное имя параметра семейства — оставляем нетронутым.
+                    return match.Value;
                 }
-            }
 
-            builder.Append(segment);
+                if (!applied.Contains(pair.Key, StringComparer.Ordinal))
+                    applied.Add(pair.Key);
+
+                var end = match.Index + match.Length;
+                var bracketed = match.Index > 0 && segment[match.Index - 1] == '['
+                                && end < segment.Length && segment[end] == ']';
+                return bracketed || !RequiresFormulaBrackets(pair.Value)
+                    ? pair.Value
+                    : "[" + pair.Value + "]";
+            });
+
+            builder.Append(rewritten);
         }
 
         replaced = applied;

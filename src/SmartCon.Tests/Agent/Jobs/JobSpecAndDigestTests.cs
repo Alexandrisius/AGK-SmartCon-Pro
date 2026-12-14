@@ -27,6 +27,16 @@ public sealed class JobSpecValidatorTests
         Assert.Null(JobSpecValidator.Validate(Spec()));
     }
 
+    /// <summary>Проверяет верхний предел options.maxItems (20000 допустимо для remap_parameter_values, 20001 отклоняется).</summary>
+    [Fact]
+    public void MaxItems_UpTo20000_Accepted_AboveRejected()
+    {
+        Assert.Null(JobSpecValidator.Validate(Spec(options: new JobOptions { MaxItems = JobSpecValidator.MaxAllowedItems })));
+        var over = JobSpecValidator.Validate(Spec(options: new JobOptions { MaxItems = JobSpecValidator.MaxAllowedItems + 1 }));
+        Assert.NotNull(over);
+        Assert.Equal(JobErrorCodes.InvalidSpec, over!.Code);
+    }
+
     [Fact]
     public void Accepts_valid_apply_spec()
     {

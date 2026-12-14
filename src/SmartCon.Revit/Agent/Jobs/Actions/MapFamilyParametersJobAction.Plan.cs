@@ -733,7 +733,7 @@ public sealed partial class MapFamilyParametersJobAction
             .Where(pair => !string.Equals(pair.Key, ownName, StringComparison.OrdinalIgnoreCase))
             .ToList();
 
-        formula = AgentFormulaRepointer.Repoint(formula, pairsForThis, out var replaced);
+        formula = AgentFormulaRepointer.Repoint(formula, pairsForThis, out var replaced, familyParameterNames);
         if (replaced.Count > 0)
         {
             var replacements = pairsForThis

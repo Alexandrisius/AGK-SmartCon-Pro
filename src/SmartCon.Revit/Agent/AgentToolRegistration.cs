@@ -191,6 +191,7 @@ public static class AgentToolRegistration
     {
         new RenameViewsJobAction(),
         new SetParametersJobAction(),
+        new RemapParameterValuesJobAction(),
         new MapFamilyParametersJobAction(),
         new ReplaceFamilyParameterJobAction(),
         new AddFamilyParametersJobAction(),
