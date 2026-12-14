@@ -477,6 +477,73 @@ public sealed class AgentWriteParameterUndoTests : RevitApiTest
         }
     }
 
+    [Test]
+    public async Task SetParameters_HonestNoOpStaysSkipped_AndWriteIgnoredDetectsGroupMembership()
+    {
+        if (_wallId == 0)
+            Skip.Test("В шаблоне проекта по умолчанию не удалось создать стену");
+
+        var tool = CreateSetParametersTool();
+
+        // 1. Честная запись строки и повторная запись того же значения -> skipped (no-op), не write_ignored.
+        var first = tool.ExecuteForTests(
+            Parse("{\"items\":[{\"elementId\":" + _wallId +
+                  ",\"parameter\":\"ALL_MODEL_INSTANCE_COMMENTS\",\"scope\":\"instance\",\"value\":\"NoOpCheck\"}],\"dryRun\":false}"),
+            approved: true,
+            CancellationToken.None);
+        await Assert.That(first.Success).IsTrue();
+
+        var second = tool.ExecuteForTests(
+            Parse("{\"items\":[{\"elementId\":" + _wallId +
+                  ",\"parameter\":\"ALL_MODEL_INSTANCE_COMMENTS\",\"scope\":\"instance\",\"value\":\"NoOpCheck\"}],\"dryRun\":false}"),
+            approved: true,
+            CancellationToken.None);
+        await Assert.That(second.Success).IsTrue();
+        await Assert.That(second.AffectedCount).IsEqualTo(0);
+        using var secondDoc = JsonDocument.Parse(JsonSerializer.Serialize(second.Data));
+        await Assert.That(secondDoc.RootElement.GetProperty("skipped").GetArrayLength()).IsEqualTo(1);
+        await Assert.That(secondDoc.RootElement.GetProperty("failed").GetArrayLength()).IsEqualTo(0);
+
+        // 2. Прямая проверка MatchesRequestedValue на реальных параметрах Revit (String, Double с unit, Integer, ElementId).
+        var wall = Doc.GetElement(ElementIdCompat.Create(_wallId))!;
+        var commentsParam = wall.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)!;
+        await Assert.That(SetParametersTool.MatchesRequestedValue(commentsParam, "NoOpCheck", "NoOpCheck", null)).IsTrue();
+        await Assert.That(SetParametersTool.MatchesRequestedValue(commentsParam, "", "ExpectedText", null)).IsFalse();
+
+        var heightParam = wall.get_Parameter(BuiltInParameter.WALL_USER_HEIGHT_PARAM)!;
+        var heightFeet = UnitUtils.ConvertToInternalUnits(3000.0, UnitTypeId.Millimeters)
+            .ToString("R", CultureInfo.InvariantCulture);
+        await Assert.That(SetParametersTool.MatchesRequestedValue(heightParam, heightFeet, "3000", "mm")).IsTrue();
+        await Assert.That(SetParametersTool.MatchesRequestedValue(heightParam, heightFeet, "4000", "mm")).IsFalse();
+
+        var structuralParam = wall.get_Parameter(BuiltInParameter.WALL_STRUCTURAL_SIGNIFICANT)!;
+        await Assert.That(SetParametersTool.MatchesRequestedValue(structuralParam, "0", "false", null)).IsTrue();
+        await Assert.That(SetParametersTool.MatchesRequestedValue(structuralParam, "0", "true", null)).IsFalse();
+
+        var baseConstraint = wall.get_Parameter(BuiltInParameter.WALL_BASE_CONSTRAINT)!;
+        await Assert.That(SetParametersTool.MatchesRequestedValue(baseConstraint, "-1", "none", null)).IsTrue();
+        await Assert.That(SetParametersTool.MatchesRequestedValue(baseConstraint, "-1", "12345", null)).IsFalse();
+
+        // 3. Помещаем стену в Revit Model Group и проверяем диагностику BuildWriteIgnoredReason.
+        string? groupName = null;
+        _transactions!.RunInTransaction(Doc, "SC: group wall", doc =>
+        {
+            var group = doc.Create.NewGroup(new[] { ElementIdCompat.Create(_wallId) });
+            groupName = group.Name;
+        });
+
+        var groupedWall = Doc.GetElement(ElementIdCompat.Create(_wallId))!;
+        var reason = SetParametersTool.BuildWriteIgnoredReason(
+            Doc,
+            groupedWall,
+            groupedWall.get_Parameter(BuiltInParameter.ALL_MODEL_INSTANCE_COMMENTS)!,
+            "DesiredName",
+            string.Empty);
+        await Assert.That(reason).Contains("Revit Model Group");
+        await Assert.That(reason).Contains(groupName!);
+        await Assert.That(reason).Contains("[Action:");
+    }
+
     private SetParametersTool CreateSetParametersTool() =>
         new(new StubRevitContext(Doc), _transactions!, _changeSets!);
 

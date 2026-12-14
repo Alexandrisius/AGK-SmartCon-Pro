@@ -13,11 +13,11 @@ public sealed partial class AgentContextCompactor
     private const string PreservedUserStartTag = "<user_messages_preserved>";
     private const string PreservedUserEndTag = "</user_messages_preserved>";
 
-    /// <summary>Максимальная длина одного дословно сохраняемого сообщения пользователя (символы).</summary>
-    private const int MaxSinglePreservedUserChars = 8_000;
+    /// <summary>Максимальная длина одного дословно сохраняемого сообщения пользователя (символы; хватает на крупное многоэтапное ТЗ).</summary>
+    private const int MaxSinglePreservedUserChars = 14_000;
 
-    /// <summary>Суммарный лимит блока дословных сообщений пользователя в чекпоинте (~4 000 токенов).</summary>
-    private const int MaxTotalPreservedUserChars = 16_000;
+    /// <summary>Суммарный лимит блока дословных сообщений пользователя в чекпоинте (~5 500 токенов).</summary>
+    private const int MaxTotalPreservedUserChars = 22_000;
 
     /// <summary>Сколько последних промежуточных уточнений пользователя дополнительно удерживать помимо первого и последнего.</summary>
     private const int MaxExtraRecentUserMessages = 2;
@@ -53,7 +53,7 @@ public sealed partial class AgentContextCompactor
         if (selectedIndices.Count == 0)
             return previousBlock;
 
-        // Адаптируем бюджет сохранённых сообщений пользователя под окно контекста (до 16 КБ на большом окне,
+        // Адаптируем бюджет сохранённых сообщений пользователя под окно контекста (до 22 КБ на большом окне,
         // минимум 2 КБ на маленьких окнах, чтобы и первое, и актуальное сообщение поместились без лишней обрезки).
         var limitTokens = ComputeLimit(request);
         var totalBudget = Math.Min(MaxTotalPreservedUserChars, Math.Max(2_000, (int)(limitTokens * 0.12) * 3));

@@ -289,4 +289,30 @@ public sealed partial class AgentClassificationToolsTests
         await Assert.That(applied.Error).IsNull();
         await Assert.That(CodeOfWallType(typeId)).IsEqualTo("20.10.10");
     }
+
+    [Test]
+    public async Task Job_ScopeType_SelectByCategory_DeduplicatesPlacedInstancesToUniqueTypes()
+    {
+        // Несколько размещённых стен одного типа: при scope=type и выборе по категории
+        // селектор обязан схлопнуть экземпляры в 1 уникальный тип, а не плодить юниты по экземплярам.
+        var wallIds = SeedWalls(4);
+        if (wallIds.Count < 2)
+            Skip.Test("В шаблоне проекта по умолчанию не удалось создать стены");
+        await Assert.That(Load(SampleFile("job-table.txt"), dryRun: false).Success).IsTrue();
+        CreateJobRunner();
+        var typeId = FirstWallTypeId();
+
+        var spec = "{\"select\":{\"categoryNames\":[\"OST_Walls\"]}," +
+                   "\"builtInParameter\":\"UNIFORMAT_CODE\",\"scope\":\"type\",\"value\":\"20.10.10\"}";
+        var job = await PreviewJob(spec);
+        var items = await ItemsOf(job);
+
+        await Assert.That(items.Count).IsEqualTo(1);
+        await Assert.That(PreviewOf(job).WillChangeCount).IsEqualTo(1);
+        await Assert.That(PreviewOf(job).Warnings.Any(w => w.Contains("deduplicated"))).IsTrue();
+
+        var applied = ApplyJob(job, spec);
+        await Assert.That(applied.Error).IsNull();
+        await Assert.That(CodeOfWallType(typeId)).IsEqualTo("20.10.10");
+    }
 }

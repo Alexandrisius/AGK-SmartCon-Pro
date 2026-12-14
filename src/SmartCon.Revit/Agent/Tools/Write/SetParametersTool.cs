@@ -182,6 +182,19 @@ public sealed class SetParametersTool : AgentWriteToolBase
 
             if (string.Equals(rawBefore, rawAfter, StringComparison.Ordinal))
             {
+                if (!MatchesRequestedValue(parameter, rawAfter, item.Value, item.Unit))
+                {
+                    // Revit вернул true из Parameter.Set, но значение не изменилось (например, элемент в Group
+                    // или вложенное общее семейство) — честно сообщаем об игнорировании записи вместо ложного no-op.
+                    ApplyViewTemplateTool.Fail(
+                        outcome,
+                        report,
+                        "write_ignored",
+                        BuildWriteIgnoredReason(doc, ownershipTarget, parameter, item.Value, after));
+                    if (ApplyViewTemplateTool.Abort(outcome, atomic)) return;
+                    continue;
+                }
+
                 report.Reason = "The parameter already has this value (no-op).";
                 if (classification is { Unverified: true })
                     report.Reason += " " + UnverifiedNote(classification);
@@ -308,6 +321,91 @@ public sealed class SetParametersTool : AgentWriteToolBase
         outcome.Warnings.Add(
             "Type-scope write: " + affected + " instance(s) of " + typeIds.Count +
             " type(s) change; undo_last reverts all of them.");
+    }
+
+    /// <summary>
+    /// Проверяет, совпадает ли фактическое значение <paramref name="rawActual"/> после <c>Parameter.Set</c>
+    /// с запрошенным значением <paramref name="requestedValue"/> (защита от ложного no-op, когда Revit
+    /// вернул <c>true</c>, но молча проигнорировал запись).
+    /// </summary>
+    internal static bool MatchesRequestedValue(
+        Parameter parameter,
+        string rawActual,
+        string? requestedValue,
+        string? unit)
+    {
+        var text = requestedValue ?? string.Empty;
+        switch (parameter.StorageType)
+        {
+            case StorageType.String:
+                return string.Equals(rawActual, text, StringComparison.Ordinal);
+
+            case StorageType.Integer:
+                if (bool.TryParse(text, out var flag))
+                    return string.Equals(rawActual, flag ? "1" : "0", StringComparison.Ordinal);
+                return int.TryParse(text, System.Globalization.NumberStyles.Integer,
+                           System.Globalization.CultureInfo.InvariantCulture, out var intVal)
+                       && string.Equals(rawActual, intVal.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                           StringComparison.Ordinal);
+
+            case StorageType.ElementId:
+                if (string.IsNullOrWhiteSpace(text)
+                    || string.Equals(text, "none", StringComparison.OrdinalIgnoreCase))
+                    return string.Equals(rawActual, "-1", StringComparison.Ordinal);
+                return long.TryParse(text, System.Globalization.NumberStyles.Integer,
+                           System.Globalization.CultureInfo.InvariantCulture, out var idVal)
+                       && string.Equals(rawActual, idVal.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                           StringComparison.Ordinal);
+
+            case StorageType.Double:
+                if (!double.TryParse(rawActual, System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture, out var actualNumber))
+                    return false;
+                if (!AgentUnitParser.TryParseFiniteDouble(text, out var reqNumber))
+                    return false;
+                var expected = reqNumber;
+                if (!string.IsNullOrWhiteSpace(unit) && !AgentUnitParser.IsRawOrInternal(unit)
+                    && AgentUnitParser.TryGetUnit(unit, out var unitType) && unitType is not null)
+                {
+                    expected = UnitUtils.ConvertToInternalUnits(reqNumber, unitType);
+                }
+                return Math.Abs(actualNumber - expected) <= Math.Max(1e-12, Math.Abs(expected) * 1e-9);
+
+            default:
+                return true;
+        }
+    }
+
+    /// <summary>
+    /// Формирует понятное объяснение, почему Revit молча проигнорировал запись параметра
+    /// (членство элемента в группе модели Revit или вложенное общее семейство).
+    /// </summary>
+    internal static string BuildWriteIgnoredReason(
+        Document doc,
+        Element? element,
+        Parameter parameter,
+        string? requestedValue,
+        string actualDescription)
+    {
+        var paramName = parameter.Definition?.Name ?? "?";
+        var cause = string.Empty;
+
+        if (element is not null && element.GroupId != ElementId.InvalidElementId)
+        {
+            var groupName = doc.GetElement(element.GroupId)?.Name;
+            cause = " Element belongs to Revit Model Group" +
+                    (string.IsNullOrWhiteSpace(groupName) ? string.Empty : " '" + groupName + "'") +
+                    " (in a group, instance parameters without 'Values can vary by group instance' ignore direct writes).";
+        }
+        else if (element is FamilyInstance fi && fi.SuperComponent is { } host)
+        {
+            cause = " Element is a nested shared family inside '" + host.Name +
+                    "' (nested instance parameters are controlled by the host family).";
+        }
+
+        return "Revit accepted Parameter.Set for '" + paramName + "' without throwing, but the value stayed '" +
+               actualDescription + "' instead of '" + (requestedValue ?? string.Empty) + "'." + cause +
+               " [Action: check Revit group membership / 'Values can vary by group instance' or edit the parameter on the host/family]";
     }
 
     private sealed class SetParametersRequest

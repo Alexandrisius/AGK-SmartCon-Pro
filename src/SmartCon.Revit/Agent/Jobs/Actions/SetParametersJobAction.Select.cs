@@ -222,6 +222,8 @@ public sealed partial class SetParametersJobAction
         if (systemMemberIds is not null)
         {
             var scanned = 0;
+            var seenTypes = isTypeScope ? new HashSet<long>() : null;
+            var matchedInstances = 0;
             foreach (var id in systemMemberIds)
             {
                 if (++scanned % 500 == 0)
@@ -230,10 +232,20 @@ public sealed partial class SetParametersJobAction
                 if (element is null || element is ElementType ||
                     !Matches(document, element, select, levels, categories))
                     continue;
+
+                if (isTypeScope)
+                {
+                    matchedInstances++;
+                    if (CollectUniqueTypes(document, element, select.IncludeSubComponents == true, seenTypes!, result, maxCount, context.CancellationToken))
+                        break;
+                    continue;
+                }
+
                 result.Add(element);
                 if (result.Count >= maxCount)
                     break;
             }
+            AppendTypeDeduplicationWarning(isTypeScope, matchedInstances, result.Count, warnings);
             return result;
         }
         FilteredElementCollector collector = new FilteredElementCollector(document);
@@ -243,17 +255,112 @@ public sealed partial class SetParametersJobAction
         if (!string.IsNullOrWhiteSpace(select.FamilyName) || select.FamilyNames is { Count: > 0 })
             collector = collector.OfClass(typeof(FamilyInstance));
         var scannedAll = 0;
+        var seenCollectorTypes = isTypeScope ? new HashSet<long>() : null;
+        var matchedCollectorInstances = 0;
         foreach (var element in collector)
         {
             if (++scannedAll % 500 == 0)
                 context.CancellationToken.ThrowIfCancellationRequested();
             if (!Matches(document, element, select, levels, categories))
                 continue;
+
+            if (isTypeScope)
+            {
+                matchedCollectorInstances++;
+                if (CollectUniqueTypes(document, element, select.IncludeSubComponents == true, seenCollectorTypes!, result, maxCount, context.CancellationToken))
+                    break;
+                continue;
+            }
+
             result.Add(element);
             if (result.Count >= maxCount)
                 break;
         }
+        AppendTypeDeduplicationWarning(isTypeScope, matchedCollectorInstances, result.Count, warnings);
         return result;
+    }
+
+    /// <summary>
+    /// При <c>scope=type</c> преобразует найденный экземпляр (и при необходимости его вложенные
+    /// общие субкомпоненты) в уникальные <see cref="ElementType"/>, чтобы типовая джоба не упиралась
+    /// в лимит по тысячам экземпляров и не создавала дублирующих юнитов на один тип.
+    /// Возвращает <c>true</c>, если достигнут предел <paramref name="maxCount"/>.
+    /// </summary>
+    private static bool CollectUniqueTypes(
+        Document document,
+        Element element,
+        bool includeSubComponents,
+        HashSet<long> seenTypes,
+        List<Element> result,
+        int maxCount,
+        CancellationToken cancellationToken)
+    {
+        if (TryAddUniqueType(document, element, seenTypes, result, maxCount))
+            return true;
+
+        if (!includeSubComponents || element is not FamilyInstance rootInstance)
+            return false;
+
+        var visitedInstances = new HashSet<long> { rootInstance.Id.GetValue() };
+        var frontier = new List<FamilyInstance> { rootInstance };
+        for (var depth = 0; depth < MaxSubComponentDepth && frontier.Count > 0; depth++)
+        {
+            var next = new List<FamilyInstance>();
+            foreach (var parent in frontier)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                foreach (var subId in parent.GetSubComponentIds())
+                {
+                    if (subId is null || !visitedInstances.Add(subId.GetValue()))
+                        continue;
+                    var sub = document.GetElement(subId);
+                    if (sub is null || sub is ElementType)
+                        continue;
+                    if (TryAddUniqueType(document, sub, seenTypes, result, maxCount))
+                        return true;
+                    if (sub is FamilyInstance subInstance)
+                        next.Add(subInstance);
+                }
+            }
+
+            frontier = next;
+        }
+
+        return false;
+    }
+
+    /// <summary>Добавляет <see cref="ElementType"/> элемента в выборку, если этот тип ещё не встречался.</summary>
+    private static bool TryAddUniqueType(
+        Document document,
+        Element element,
+        HashSet<long> seenTypes,
+        List<Element> result,
+        int maxCount)
+    {
+        var typeId = element is ElementType ? element.Id : element.GetTypeId();
+        if (typeId == ElementId.InvalidElementId || !seenTypes.Add(typeId.GetValue()))
+            return false;
+
+        if (document.GetElement(typeId) is not ElementType elementType)
+            return false;
+
+        result.Add(elementType);
+        return result.Count >= maxCount;
+    }
+
+    /// <summary>Добавляет информационное предупреждение при схлопывании множества экземпляров в уникальные типы.</summary>
+    private static void AppendTypeDeduplicationWarning(
+        bool isTypeScope,
+        int matchedInstances,
+        int uniqueTypes,
+        List<string> warnings)
+    {
+        if (isTypeScope && matchedInstances > uniqueTypes && uniqueTypes > 0)
+        {
+            warnings.Add(
+                "scope=type: deduplicated " + matchedInstances +
+                " placed element(s) into " + uniqueTypes + " unique type(s)");
+        }
     }
 
     private static bool Matches(

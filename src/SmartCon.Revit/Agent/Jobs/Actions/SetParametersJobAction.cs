@@ -118,7 +118,8 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
         var pairCap = Math.Min(limit, cap);
         var isTypeScope = string.Equals(scope, "type", StringComparison.Ordinal);
         var elements = Select(context, select, categoryIds, systemMemberIds, pairCap + 1, isTypeScope, warnings);
-        if (select.IncludeSubComponents == true)
+        // При scope=type для запросных селекторов Select уже развернул и дедуплицировал sub-components в ElementType.
+        if (select.IncludeSubComponents == true && !(isTypeScope && select.ElementIds is not { Count: > 0 }))
             ExpandWithSubComponents(context.Document, elements, pairCap + 1, warnings, context.CancellationToken);
         if (elements.Count > pairCap)
         {
@@ -270,6 +271,23 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
             return ApplyFail("set_failed", "Writing parameter '" + NameOf(parameter, args) + "' failed: " +
                 ex.GetType().Name + ": " + ex.Message + " " + Hint("check that the parameter accepts this value"));
         }
+
+        // Проверяем, что Revit реально изменил значение, а не молча проигнорировал Set (например, элемент в Group).
+        var afterRaw = AgentParameterWriteHelper.RawValue(parameter);
+        if (RawMatches(parameter.StorageType, afterRaw, currentRaw)
+            && !RawMatches(parameter.StorageType, afterRaw, expectedRaw))
+        {
+            var ownerElement = parameter.Element ?? context.Document.GetElement(ElementIdCompat.Create(args.ElementId));
+            return ApplyFail(
+                "write_ignored",
+                SetParametersTool.BuildWriteIgnoredReason(
+                    context.Document,
+                    ownerElement,
+                    parameter,
+                    args.Value,
+                    AgentParameterWriteHelper.Describe(parameter)));
+        }
+
         return new JobUnitApply { Success = true, ExpectedJson = Value(expectedRaw), UndoJson = undoJson };
     }
 

@@ -262,4 +262,42 @@ public sealed partial class AgentContextCompactorTests
         Assert.Contains("[First user message in session]\n" + originalFirst, checkpointB, StringComparison.Ordinal);
         Assert.Contains("[Latest user request]\n" + newBeforeCut, checkpointB, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public async Task Summary_PreservesLargeSingleMultiStagePromptUpTo14kVerbatim()
+    {
+        var summarizer = new FakeSummarizer { Result = "Резюме первого блока." };
+        var compactor = new AgentContextCompactor(summarizer);
+
+        // Крупный единый многоэтапный промпт (~11 КБ) должен выжить 100% дословно без …[clipped]… на большом окне.
+        var bigPrompt = "ЭТАП 1: " + new string('А', 5_400) + " — ЭТАП 3 СЕРЕДИНА — " + new string('Б', 5_400) + " :ЭТАП 6 КОНЕЦ";
+        var rawHistory = new List<AgentMessage>
+        {
+            AgentMessage.User(bigPrompt).WithSessionIndex(1),
+            AssistantCall("call_1", "get_test").WithSessionIndex(2),
+            AgentMessage.ToolResult("call_1", LargeToolPayload(240_000)).WithSessionIndex(3),
+            AssistantCall("call_2", "get_test").WithSessionIndex(4),
+            AgentMessage.ToolResult("call_2", LargeToolPayload(240_000)).WithSessionIndex(5),
+            AssistantCall("call_3", "get_test").WithSessionIndex(6),
+            AgentMessage.ToolResult("call_3", LargeToolPayload(240_000)).WithSessionIndex(7)
+        };
+
+        var request = new AgentCompactionRequest
+        {
+            Messages = rawHistory,
+            RawHistory = rawHistory,
+            ContextBudgetTokens = 200_000,
+            Threshold = 0.2,
+            KeepRecentToolResults = 1,
+            KeepRecentMessages = 2,
+            KeepRecentTokens = 500
+        };
+
+        var result = await compactor.CompactAsync(request, CancellationToken.None);
+
+        Assert.True(result.Summarized);
+        var checkpoint = result.Messages[0].Content!;
+        Assert.Contains(bigPrompt, checkpoint, StringComparison.Ordinal);
+        Assert.DoesNotContain("…[clipped]…", checkpoint, StringComparison.Ordinal);
+    }
 }
