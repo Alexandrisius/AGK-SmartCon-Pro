@@ -342,6 +342,28 @@ public sealed class AgentToolInputRepairTests
     }
 
     [Fact]
+    public void JsonEncodedArrayAndObjectStrings_AreParsedBeforeFallback()
+    {
+        const string schema =
+            """{"type":"object","properties":{"familyIds":{"type":"array","items":{"type":"integer"}},"familyNames":{"type":"array","items":{"type":"string"}},"fields":{"type":"array","items":{"type":"string"}},"filter":{"type":"object","properties":{"limit":{"type":"integer"}}}},"additionalProperties":false}""";
+
+        var result = Repair(
+            schema,
+            """{"familyIds":"[2696889, 2697730]","familyNames":"[\"Family A, type 1\", \"Family B\"]","fields":"[\"familyName\", \"category\"]","filter":"{\"limit\":\"5\"}"}""");
+
+        Assert.True(result.Changed);
+        Assert.Equal(2, result.Arguments.GetProperty("familyIds").GetArrayLength());
+        Assert.Equal(2696889, result.Arguments.GetProperty("familyIds")[0].GetInt32());
+        Assert.Equal(2697730, result.Arguments.GetProperty("familyIds")[1].GetInt32());
+        Assert.Equal("Family A, type 1", result.Arguments.GetProperty("familyNames")[0].GetString());
+        Assert.Equal("Family B", result.Arguments.GetProperty("familyNames")[1].GetString());
+        Assert.Equal("familyName", result.Arguments.GetProperty("fields")[0].GetString());
+        Assert.Equal("category", result.Arguments.GetProperty("fields")[1].GetString());
+        Assert.Equal(5, result.Arguments.GetProperty("filter").GetProperty("limit").GetInt32());
+        Assert.Empty(Validate(schema, result.Arguments));
+    }
+
+    [Fact]
     public void RepairWithRemainingRequiredError_ReturnsRepairsAndErrors()
     {
         const string schema =

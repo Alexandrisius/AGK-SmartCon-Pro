@@ -151,6 +151,7 @@ public sealed partial class SetParametersJobAction
         List<ElementId> categoryIds,
         HashSet<long>? systemMemberIds,
         int maxCount,
+        bool isTypeScope,
         List<string> warnings)
     {
         var document = context.Document;
@@ -170,21 +171,52 @@ public sealed partial class SetParametersJobAction
                 }
 
                 var element = document.GetElement(ElementIdCompat.Create(id));
-                if (element is null || element is ElementType ||
-                    !Matches(document, element, select, levels, categories))
+                // При scope=type допускаем прямую передачу ElementType.Id в elementIds (как в инструменте set_parameters).
+                var rejectedKind = element is null || (!isTypeScope && element is ElementType);
+                if (rejectedKind || !Matches(document, element!, select, levels, categories))
                 {
                     skipped++;
                     continue;
                 }
-                result.Add(element);
+                result.Add(element!);
                 if (result.Count >= maxCount)
                     break;
             }
             if (skipped > 0)
-                warnings.Add(skipped + " explicit element id(s) are missing or point to a type; skipped");
+                warnings.Add(skipped + (isTypeScope
+                    ? " explicit element/type id(s) are missing or filtered out; skipped"
+                    : " explicit element id(s) are missing or point to a type; skipped"));
             if (outsideSystem > 0)
                 warnings.Add(outsideSystem + " explicit element id(s) are not members of system '" +
                              select.SystemName!.Trim() + "'; skipped");
+            return result;
+        }
+        // При scope=type и явном списке typeIds (без фильтров экземпляров) выбираем сами ElementType напрямую:
+        // это даёт ровно 1 юнит на типоразмер вместо тысяч экземпляров и не падает на неразмещённых типах.
+        if (isTypeScope
+            && select.TypeIds is { Count: > 0 }
+            && systemMemberIds is null
+            && levels.Count == 0
+            && select.IncludeSubComponents != true
+            && (select.Conditions is null || select.Conditions.Count == 0 || select.IncludeTypeParameters == true))
+        {
+            var skippedTypes = 0;
+            foreach (var id in new HashSet<long>(select.TypeIds))
+            {
+                context.CancellationToken.ThrowIfCancellationRequested();
+                if (document.GetElement(ElementIdCompat.Create(id)) is not ElementType elementType
+                    || !Matches(document, elementType, select, levels, categories))
+                {
+                    skippedTypes++;
+                    continue;
+                }
+
+                result.Add(elementType);
+                if (result.Count >= maxCount)
+                    break;
+            }
+            if (skippedTypes > 0)
+                warnings.Add(skippedTypes + " explicit typeId(s) are missing or filtered out; skipped");
             return result;
         }
         if (systemMemberIds is not null)
@@ -238,7 +270,7 @@ public sealed partial class SetParametersJobAction
             return false;
         if (select.TypeIds is { Count: > 0 })
         {
-            var typeId = element.GetTypeId();
+            var typeId = element is ElementType ? element.Id : element.GetTypeId();
             if (typeId == ElementId.InvalidElementId || !select.TypeIds.Contains(typeId.GetValue()))
                 return false;
         }
@@ -302,6 +334,8 @@ public sealed partial class SetParametersJobAction
 
     private static (string? Family, string? Type) ReadFamilyAndType(Document document, Element element)
     {
+        if (element is ElementType elementType)
+            return (elementType.FamilyName, elementType.Name);
         if (element is FamilyInstance instance)
             return (instance.Symbol?.Family?.Name, instance.Symbol?.Name);
         var typeId = element.GetTypeId();

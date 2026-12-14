@@ -218,8 +218,8 @@ public sealed partial class StartJobTool
         },
         "values": {
           "type": "array",
-          "maxItems": 50,
-          "description": "set_parameters only: several {select, value} pairs in one job - one preview and one apply for N groups instead of N sequential jobs. parameter/guid/scope/unit are shared by every entry. Mutually exclusive with select/value.",
+          "maxItems": 200,
+          "description": "set_parameters only: several {select, value} pairs in one job (up to 200) - one preview and one apply for N groups instead of N sequential jobs. parameter/guid/scope/unit are shared by every entry. For scope=type, select.typeIds (without instance filters) or select.elementIds with type ids resolves directly to unique ElementTypes (1 unit per type). Mutually exclusive with select/value.",
           "items": {
             "type": "object",
             "properties": {

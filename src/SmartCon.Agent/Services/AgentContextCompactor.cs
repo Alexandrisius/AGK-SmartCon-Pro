@@ -479,8 +479,13 @@ public sealed partial class AgentContextCompactor : IAgentContextCompactor
         builder.AppendLine("Pinned (must survive compaction):");
         if (!string.IsNullOrWhiteSpace(state.Goal))
             builder.AppendLine("- Goal: " + state.Goal);
+        if (!string.IsNullOrWhiteSpace(state.LatestRequest)
+            && !string.Equals(state.LatestRequest, state.Goal, StringComparison.Ordinal))
+            builder.AppendLine("- Active task: " + state.LatestRequest);
         if (state.Constraints.Count > 0)
             builder.AppendLine("- Constraints: " + string.Join("; ", state.Constraints));
+        if (state.CompletedJobs.Count > 0)
+            builder.AppendLine("- Completed jobs: " + string.Join("; ", state.CompletedJobs));
         if (!string.IsNullOrWhiteSpace(state.PlanId))
             builder.AppendLine("- Plan digest: " + state.PlanId);
         if (state.ChangeSetIds.Count > 0)

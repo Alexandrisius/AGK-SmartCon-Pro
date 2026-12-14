@@ -56,6 +56,17 @@ public sealed partial class MapFamilyParametersJobAction
                 return Fail(FamilyMappingInvalid, error!);
             }
 
+            // Read-only проверка createTarget против активного ФОП уже на этапе Preview, чтобы коллизия
+            // типа данных или GUID не откладывалась до Apply.
+            var createTargetConflict = ValidateCreateTargetDefinitions(
+                session.FamilyDoc.FamilyManager,
+                context.Document,
+                plan);
+            if (createTargetConflict is not null)
+            {
+                return Fail(createTargetConflict.Code, createTargetConflict.Detail);
+            }
+
             // Пробная проверка формул в откатываемой транзакции документа семейства (I-03b),
             // чтобы синтаксические/единичные ошибки Revit (Invalid formula string) обнаруживались уже на Preview с именем параметра и формулой.
             var formulaProbeError = ProbeFormulasInRollbackTransaction(

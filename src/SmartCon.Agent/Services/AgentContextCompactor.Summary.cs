@@ -46,8 +46,37 @@ public sealed partial class AgentContextCompactor
                 .ConfigureAwait(false);
     }
 
-    private Task<string> SummarizeChunkAsync(string text, CancellationToken ct) =>
-        _summarizer.SummarizeAsync(text, _summaryMaxOutputTokens, ct);
+    /// <summary>Вызывает суммаризатор для одного чанка и отбраковывает дегенеративный ответ без букв.</summary>
+    private async Task<string> SummarizeChunkAsync(string text, CancellationToken ct)
+    {
+        var chunkSummary = await _summarizer
+            .SummarizeAsync(text, _summaryMaxOutputTokens, ct)
+            .ConfigureAwait(false);
+        if (!HasAnyLetter(chunkSummary))
+        {
+            // Защита от дегенеративного вывода вида «1» / «#», который иначе затрёт историю.
+            throw new InvalidOperationException(
+                "Summarizer returned a degenerate chunk without text (" +
+                (chunkSummary?.Length ?? 0) + " char(s)).");
+        }
+
+        return chunkSummary;
+    }
+
+    /// <summary>Проверяет наличие хотя бы одной буквы в тексте резюме.</summary>
+    private static bool HasAnyLetter(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return false;
+
+        for (var i = 0; i < text!.Length; i++)
+        {
+            if (char.IsLetter(text[i]))
+                return true;
+        }
+
+        return false;
+    }
 
     /// <summary>Splits a transcript on line boundaries into ~maxInputTokens chunks.</summary>
     private static List<string> SplitText(string text, int maxInputTokens)

@@ -28,6 +28,28 @@ public sealed partial class ClassifyTypesTool
                 data: AgentJson.Serialize(new { loaded = false })));
         }
 
+        if (parsed.ParentCodes.Count > 0)
+        {
+            var restricted = table.RestrictToBranches(parsed.ParentCodes, out var unknownBranches);
+            if (unknownBranches.Count > 0 || !restricted.Loaded)
+            {
+                var firstUnknown = unknownBranches.Count > 0 ? unknownBranches[0] : parsed.ParentCodes[0];
+                var suggestions = table.Suggest(firstUnknown, 5)
+                    .Select(entry => entry.Code + " (" + entry.Description + ")")
+                    .ToList();
+                var hint = suggestions.Count > 0
+                    ? " Closest codes: " + string.Join(", ", suggestions) + "."
+                    : " Call list_classification_entries(level=1, leafOnly=false) to see top-level branches.";
+                return ClassifySnapshot.Failed(ToolResult.Fail(
+                    "invalid_arguments",
+                    "Unknown parentCode(s) in classification table: [" +
+                    string.Join(", ", unknownBranches.Count > 0 ? unknownBranches : parsed.ParentCodes) +
+                    "]." + hint));
+            }
+
+            table = restricted;
+        }
+
         List<ElementType>? directTypes = null;
         if (parsed.TypeIds.Count > 0)
         {
@@ -112,11 +134,16 @@ public sealed partial class ClassifyTypesTool
             ? null
             : new HashSet<long>(families.Select(family => family.Id.GetValue()));
 
+        HashSet<long>? placedTypeIds = null;
+        if (parsed.PlacedOnly)
+            placedTypeIds = CollectPlacedTypeIds(doc, categoryIds, ct);
+
         var candidates = new List<(ElementType Type, string? Current)>();
         IEnumerable<ElementType> scan = directTypes ?? new FilteredElementCollector(doc)
             .OfClass(typeof(ElementType))
             .Cast<ElementType>();
         var skippedNotWritable = 0;
+        var skippedUnplaced = 0;
         foreach (var type in scan)
         {
             ct.ThrowIfCancellationRequested();
@@ -141,6 +168,12 @@ public sealed partial class ClassifyTypesTool
             if (!string.IsNullOrEmpty(parsed.NameContains)
                 && NameIndexOf(type, parsed.NameContains!) < 0)
             {
+                continue;
+            }
+
+            if (placedTypeIds is not null && !placedTypeIds.Contains(type.Id.GetValue()))
+            {
+                skippedUnplaced++;
                 continue;
             }
 
@@ -217,8 +250,39 @@ public sealed partial class ClassifyTypesTool
             TypesTotal = typesTotal,
             SkippedAlreadySet = skippedAlreadySet,
             SkippedNotWritable = skippedNotWritable,
+            SkippedUnplaced = skippedUnplaced,
             Warnings = warnings
         };
+    }
+
+    /// <summary>
+    /// Собирает множество <c>ElementType.Id</c> всех реально размещённых в документе экземпляров
+    /// (с опциональным сужением по категориям), чтобы <c>placedOnly=true</c> отсекал неразмещённые типы библиотеки.
+    /// </summary>
+    private static HashSet<long> CollectPlacedTypeIds(
+        Document doc,
+        HashSet<long>? categoryIds,
+        CancellationToken ct)
+    {
+        var placed = new HashSet<long>();
+        var collector = new FilteredElementCollector(doc).WhereElementIsNotElementType();
+        if (categoryIds is not null && categoryIds.Count > 0)
+        {
+            var filters = categoryIds
+                .Select(id => (ElementFilter)new ElementCategoryFilter(ElementIdCompat.Create(id)))
+                .ToList();
+            collector.WherePasses(filters.Count == 1 ? filters[0] : new LogicalOrFilter(filters));
+        }
+
+        foreach (var element in collector)
+        {
+            ct.ThrowIfCancellationRequested();
+            var typeId = element.GetTypeId();
+            if (typeId != ElementId.InvalidElementId)
+                placed.Add(typeId.GetValue());
+        }
+
+        return placed;
     }
 
     /// <summary>
@@ -357,6 +421,12 @@ internal sealed class ClassifyArgs
 
     public bool OnlyEmpty { get; private init; } = true;
 
+    /// <summary>Отбирать только типоразмеры, у которых есть хотя бы один размещённый экземпляр в модели.</summary>
+    public bool PlacedOnly { get; private init; }
+
+    /// <summary>Ограничение подбора веток классификатора (объединение <c>parentCode</c> и <c>parentCodes</c>).</summary>
+    public IReadOnlyList<string> ParentCodes { get; private init; } = Array.Empty<string>();
+
     public int MaxTypes { get; private init; } = DefaultMaxTypes;
 
     public IReadOnlyList<string> TextParameters { get; private init; } = Array.Empty<string>();
@@ -421,6 +491,7 @@ internal sealed class ClassifyArgs
         }
 
         var instructions = AgentJson.GetString(args, "instructions");
+        var parentCodes = CollectParentCodes(args);
 
         return new ClassifyArgs
         {
@@ -429,6 +500,8 @@ internal sealed class ClassifyArgs
             TypeIds = AgentJson.GetLongArray(args, "typeIds"),
             NameContains = AgentJson.GetString(args, "nameContains"),
             OnlyEmpty = AgentJson.GetBool(args, "onlyEmpty", true),
+            PlacedOnly = AgentJson.GetBool(args, "placedOnly", false),
+            ParentCodes = parentCodes,
             MaxTypes = maxTypes,
             TextParameters = AgentJson.GetStringArray(args, "textParameters"),
             MaxFamilies = maxFamilies,
@@ -436,6 +509,25 @@ internal sealed class ClassifyArgs
             CandidateDepth = candidateDepth,
             Instructions = instructions
         };
+    }
+
+    /// <summary>Объединяет одиночный <c>parentCode</c> и массив <c>parentCodes</c> без дубликатов.</summary>
+    private static IReadOnlyList<string> CollectParentCodes(JsonElement args)
+    {
+        var result = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        var single = AgentJson.GetString(args, "parentCode");
+        if (!string.IsNullOrWhiteSpace(single) && seen.Add(single!.Trim()))
+            result.Add(single.Trim());
+
+        foreach (var item in AgentJson.GetStringArray(args, "parentCodes"))
+        {
+            if (!string.IsNullOrWhiteSpace(item) && seen.Add(item.Trim()))
+                result.Add(item.Trim());
+        }
+
+        return result;
     }
 }
 
@@ -463,6 +555,9 @@ internal sealed class ClassifySnapshot
 
     /// <summary>Types matching the filters that cannot store the Assembly Code.</summary>
     public int SkippedNotWritable { get; internal set; }
+
+    /// <summary>Типоразмеры, отброшенные фильтром <c>placedOnly=true</c> из-за отсутствия размещённых экземпляров.</summary>
+    public int SkippedUnplaced { get; internal set; }
 
     /// <summary>Collection-time warnings (unknown textParameters names, …).</summary>
     public List<string> Warnings { get; internal set; } = new();

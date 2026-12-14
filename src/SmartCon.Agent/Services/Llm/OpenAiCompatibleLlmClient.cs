@@ -113,9 +113,11 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
         }
 
         var capabilities = ResolveCapabilities(snapshot);
-        var (effort, format) = request.DisableReasoning
-            ? (string.Empty, AgentReasoningFormat.None)
-            : capabilities.Snapshot();
+        var (requestReasoning, _) =
+            ResolveRequestReasoning(request, snapshot, capabilities);
+        var (effort, format) = requestReasoning is not null
+            ? (requestReasoning.Effort, requestReasoning.Format)
+            : (string.Empty, AgentReasoningFormat.None);
         var cachePlan = AgentProviderCachePolicy.Resolve(
             snapshot.Provider,
             request.Model,
@@ -251,6 +253,8 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
             }
 
             var completion = accumulator.Build(snapshot.Provider, request.Model);
+            var (finalReasoning, finalDisableThinking) =
+                ResolveRequestReasoning(request, snapshot, capabilities);
             SmartConLogger.Info(
                 "LLM turn completed: provider=" + snapshot.Provider +
                 ", model=" + request.Model +
@@ -261,7 +265,7 @@ public sealed partial class OpenAiCompatibleLlmClient : IAgentLlmClient, IDispos
                 ", toolCalls=" + completion.Message.ToolCalls.Count +
                 ", finishReason=" + (completion.FinishReason ?? "(none)") +
                 ", truncated=" + (completion.Truncated ? "true" : "false") +
-                ", reasoningParams=" + EffectiveReasoningDescription);
+                ", reasoningParams=" + DescribeRequestReasoning(finalReasoning, finalDisableThinking));
 
             if (completion.Usage != AgentUsage.Empty)
                 yield return LlmStreamEvent.UsageReceived(completion.Usage);

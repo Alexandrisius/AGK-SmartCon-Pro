@@ -116,7 +116,8 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
 
         var limit = select.Limit ?? int.MaxValue;
         var pairCap = Math.Min(limit, cap);
-        var elements = Select(context, select, categoryIds, systemMemberIds, pairCap + 1, warnings);
+        var isTypeScope = string.Equals(scope, "type", StringComparison.Ordinal);
+        var elements = Select(context, select, categoryIds, systemMemberIds, pairCap + 1, isTypeScope, warnings);
         if (select.IncludeSubComponents == true)
             ExpandWithSubComponents(context.Document, elements, pairCap + 1, warnings, context.CancellationToken);
         if (elements.Count > pairCap)

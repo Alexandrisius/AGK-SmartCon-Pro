@@ -503,6 +503,50 @@ public sealed partial class AgentFamilyJobTests : RevitApiTest
     }
 
     [Test]
+    public async Task FamilyJob_CreateTarget_SharedDefinitionSpecConflict_FailsPreviewWithTypedCode()
+    {
+        if (!SeedFamilies(1))
+        {
+            Skip.Test("Family template or family document creation is unavailable");
+        }
+
+        // Создаём ФОП с текстовым определением, а маппим из числового/длинного источника Ширина:
+        // Preview должен сразу поймать коллизию с кодом target_definition_spec_conflict (не shared_parameter_file_missing).
+        UseSharedParameterFile();
+        const string conflictName = "КонфликтСпекиФОП";
+        var defFile = Doc.Application.OpenSharedParameterFile();
+        var grp = defFile.Groups.get_Item("SmartCon") ?? defFile.Groups.Create("SmartCon");
+        grp.Definitions.Create(new ExternalDefinitionCreationOptions(conflictName, SpecTypeId.String.Text));
+
+        var spec =
+            "{\"select\":{\"nameContains\":\"" + FamilyPrefix + "\",\"placedOnly\":false},\"mappings\":[" +
+            "{\"source\":{\"name\":\"Ширина\"},\"target\":{\"name\":\"" + conflictName + "\"},\"createTarget\":true}]}";
+
+        var preview = Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "map_family_parameters",
+                Mode = JobMode.Preview,
+                SpecJson = spec,
+                Options = Options(batchSize: 1)
+            },
+            Doc);
+
+        await Assert.That(preview.Success).IsTrue();
+        var jobId = preview.Job!.JobId;
+        Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(5));
+
+        var previewRecord = await Store.GetAsync(jobId, CancellationToken.None);
+        await Assert.That(previewRecord!.State).IsEqualTo(JobState.PreviewReady);
+        var previewData = JobJson.Deserialize<JobPreview>(previewRecord.PreviewJson)!;
+        await Assert.That(previewData.FailedCount).IsEqualTo(1);
+        await Assert.That(previewData.WillChangeCount).IsEqualTo(0);
+        await Assert.That(previewData.Sample.First().ErrorCode).IsEqualTo("target_definition_spec_conflict");
+        await Assert.That(previewData.Sample.First().ErrorDetail!).Contains("different data type");
+    }
+
+    [Test]
     public async Task FamilyJob_SkipIfSourceMissing_SkipsMappingInsteadOfFailingUnit()
     {
         if (!SeedFamilies(1))

@@ -105,6 +105,7 @@ ON CONFLICT(session_id) DO UPDATE SET
         state.Constraints ??= new List<string>();
         state.CompletedSteps ??= new List<string>();
         state.PendingSteps ??= new List<string>();
+        state.CompletedJobs ??= new List<string>();
         state.SelectedUniqueIds ??= new List<string>();
         state.TouchedElementIds ??= new List<string>();
         state.ChangeSetIds ??= new List<string>();

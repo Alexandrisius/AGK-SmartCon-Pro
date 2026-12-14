@@ -19,6 +19,12 @@ public static class AgentWorkingStateUpdater
     public const int MaxChangeSetIds = 20;
     public const int MaxOpenQuestions = 10;
 
+    /// <summary>Максимальное число завершённых фоновых джобов, хранимых в <see cref="WorkingState.CompletedJobs"/>.</summary>
+    public const int MaxCompletedJobs = 10;
+
+    /// <summary>Минимальная длина нового сообщения пользователя, чтобы считать его содержательным обновлением задачи.</summary>
+    private const int MinFollowUpTaskLength = 30;
+
     private static readonly string[] ConstraintMarkers =
     {
         "не ",
@@ -41,6 +47,8 @@ public static class AgentWorkingStateUpdater
 
         if (string.IsNullOrWhiteSpace(state.Goal))
             state.Goal = Truncate(text, MaxGoalLength);
+        else if (IsSubstantialFollowUp(text))
+            state.LatestRequest = Truncate(text, MaxGoalLength);
 
         foreach (var candidate in ExtractConstraintCandidates(text))
         {
@@ -154,7 +162,99 @@ public static class AgentWorkingStateUpdater
         {
             ObservePlanSteps(state, steps);
         }
+
+        if (string.Equals(toolName, "start_job", StringComparison.Ordinal)
+            || string.Equals(toolName, "get_job_status", StringComparison.Ordinal))
+        {
+            ObserveJobState(state, data);
+        }
     }
+
+    /// <summary>
+    /// Фиксирует завершённый Apply/Resume-джоб в <see cref="WorkingState.CompletedJobs"/>, чтобы после сжатия
+    /// контекста агент знал, какие массовые операции уже применены к модели.
+    /// Поддерживает как плоский формат <c>JobToolPayloads.Describe</c> (<c>done</c>/<c>skipped</c>/<c>failed</c>
+    /// на верхнем уровне <c>data</c>), так и вложенный объект <c>totals</c>.
+    /// </summary>
+    private static void ObserveJobState(WorkingState state, JsonElement data)
+    {
+        var mode = ReadString(data, "mode");
+        var isAppliedMode = string.Equals(mode, "Apply", StringComparison.OrdinalIgnoreCase)
+                            || string.Equals(mode, "Resume", StringComparison.OrdinalIgnoreCase);
+        if (!isAppliedMode)
+            return;
+
+        var jobState = ReadString(data, "state");
+        if (jobState is null || !IsTerminalAppliedJobState(jobState))
+            return;
+
+        var jobId = ReadString(data, "jobId");
+        var action = ReadString(data, "action");
+        if (jobId is null || action is null)
+            return;
+
+        var shortId = jobId.Length > 8 ? jobId.Substring(0, 8) : jobId;
+        var summary = action + " (" + shortId + "): " + jobState;
+        if (TryReadJobCounters(data, out var done, out var skipped, out var failed))
+        {
+            summary += string.Format(
+                CultureInfo.InvariantCulture,
+                " done={0}, skipped={1}, failed={2}",
+                done,
+                skipped,
+                failed);
+        }
+
+        var idMarker = "(" + shortId + ")";
+        state.CompletedJobs.RemoveAll(existing =>
+            existing.IndexOf(idMarker, StringComparison.OrdinalIgnoreCase) >= 0);
+        state.CompletedJobs.Insert(0, Truncate(summary, MaxConstraintLength));
+        if (state.CompletedJobs.Count > MaxCompletedJobs)
+            state.CompletedJobs.RemoveRange(MaxCompletedJobs, state.CompletedJobs.Count - MaxCompletedJobs);
+    }
+
+    /// <summary>
+    /// Считывает счётчики <c>done</c>/<c>skipped</c>/<c>failed</c> из вложенного объекта <c>totals</c>
+    /// либо напрямую с верхнего уровня <paramref name="data"/> (формат <c>start_job</c>/<c>get_job_status</c>).
+    /// </summary>
+    private static bool TryReadJobCounters(JsonElement data, out int done, out int skipped, out int failed)
+    {
+        if (data.TryGetProperty("totals", out var totals) && totals.ValueKind == JsonValueKind.Object)
+        {
+            done = ReadInt(totals, "done");
+            skipped = ReadInt(totals, "skipped");
+            failed = ReadInt(totals, "failed");
+            return true;
+        }
+
+        if (data.TryGetProperty("done", out _) || data.TryGetProperty("failed", out _))
+        {
+            done = ReadInt(data, "done");
+            skipped = ReadInt(data, "skipped");
+            failed = ReadInt(data, "failed");
+            return true;
+        }
+
+        done = skipped = failed = 0;
+        return false;
+    }
+
+    /// <summary>Определяет, относится ли состояние джоба к завершённому применению или откату.</summary>
+    private static bool IsTerminalAppliedJobState(string state) =>
+        string.Equals(state, "Completed", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(state, "CompletedUnverified", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(state, "CompletedWithFailures", StringComparison.OrdinalIgnoreCase)
+        || string.Equals(state, "RolledBack", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Определяет, является ли последующее сообщение пользователя содержательной новой задачей
+    /// или существенным уточнением (в отличие от коротких реплик вроде «да», «продолжай», «ок»).
+    /// </summary>
+    private static bool IsSubstantialFollowUp(string text) =>
+        text.Length >= MinFollowUpTaskLength
+        || text.IndexOf('\n') >= 0
+        || text.IndexOf('\\') >= 0
+        || text.IndexOf('/') >= 0;
 
     private static void ObserveSelection(WorkingState state, JsonElement data)
     {
@@ -345,8 +445,53 @@ public static class AgentWorkingStateUpdater
     private static IEnumerable<string> SplitLines(string text) =>
         text.Split(new[] { "\r\n", "\n", "\r" }, StringSplitOptions.None);
 
-    private static IEnumerable<string> SplitSentences(string line) =>
-        line.Split(new[] { '.', '!', '?', ';' }, StringSplitOptions.RemoveEmptyEntries);
+    /// <summary>
+    /// Делит строку на предложения по <c>!</c>, <c>?</c>, <c>;</c> и точкам конца предложения,
+    /// не разрывая имена файлов (<c>.rfa</c>, <c>.txt</c>), версии (<c>v1.0</c>, <c>3.1</c>) и сокращения (<c>т.д.</c>).
+    /// </summary>
+    private static IEnumerable<string> SplitSentences(string line)
+    {
+        var start = 0;
+        for (var i = 0; i < line.Length; i++)
+        {
+            var ch = line[i];
+            if (ch == '!' || ch == '?' || ch == ';')
+            {
+                var segment = line.Substring(start, i - start).Trim();
+                if (segment.Length > 0)
+                    yield return segment;
+                start = i + 1;
+                continue;
+            }
+
+            if (ch != '.')
+                continue;
+
+            // Точка внутри слова, числа, версии или расширения файла (без пробела после неё) не делит предложение.
+            var hasNext = i + 1 < line.Length;
+            if (hasNext && !char.IsWhiteSpace(line[i + 1]))
+                continue;
+
+            // Точка после одиночной буквы (сокращения вроде «т.д.», «т.п.», «г.») не делит предложение.
+            if (i >= 1 && char.IsLetter(line[i - 1])
+                && (i == 1 || !char.IsLetterOrDigit(line[i - 2])))
+            {
+                continue;
+            }
+
+            var piece = line.Substring(start, i - start).Trim();
+            if (piece.Length > 0)
+                yield return piece;
+            start = i + 1;
+        }
+
+        if (start < line.Length)
+        {
+            var tail = line.Substring(start).Trim();
+            if (tail.Length > 0)
+                yield return tail;
+        }
+    }
 
     private static string Truncate(string value, int max) =>
         value.Length <= max ? value : value.Substring(0, max) + "…";

@@ -47,6 +47,12 @@ public static class AgentTurnContextBuilder
         if (!string.IsNullOrWhiteSpace(state.Goal))
             lines.Add("goal: " + Value(state.Goal));
 
+        if (!string.IsNullOrWhiteSpace(state.LatestRequest)
+            && !string.Equals(state.LatestRequest, state.Goal, StringComparison.Ordinal))
+        {
+            lines.Add("active_task: " + Value(state.LatestRequest));
+        }
+
         var constraints = Take(state.Constraints, MaxConstraints);
         if (constraints.Count > 0)
         {
@@ -58,6 +64,12 @@ public static class AgentTurnContextBuilder
         var plan = BuildPlanLine(state);
         if (plan is not null)
             lines.Add(plan);
+
+        if (state.CompletedJobs.Count > 0)
+        {
+            var jobs = Take(state.CompletedJobs, MaxChangeSets);
+            lines.Add("completed_jobs: " + string.Join("; ", jobs.Select(Value)));
+        }
 
         var view = BuildCurrentViewLine(state, context);
         if (view is not null)

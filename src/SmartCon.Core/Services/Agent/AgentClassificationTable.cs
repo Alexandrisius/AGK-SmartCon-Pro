@@ -183,6 +183,69 @@ public sealed class AgentClassificationTable
     }
 
     /// <summary>
+    /// Возвращает подтаблицу классификатора, ограниченную указанными ветками <paramref name="parentCodes"/>
+    /// (включая их предков для связности дерева). Исходные <c>IsLeaf</c>, <c>Level</c> и <c>Breadcrumb</c>
+    /// сохраняются без пересчёта. Неизвестные коды веток возвращаются в <paramref name="unknownBranches"/>.
+    /// </summary>
+    public AgentClassificationTable RestrictToBranches(
+        IReadOnlyList<string> parentCodes,
+        out List<string> unknownBranches)
+    {
+        unknownBranches = new List<string>();
+        if (parentCodes is null || parentCodes.Count == 0 || Entries.Count == 0)
+            return this;
+
+        var normalized = new List<string>(parentCodes.Count);
+        var seenBranches = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var raw in parentCodes)
+        {
+            var code = (raw ?? string.Empty).Trim();
+            if (code.Length == 0 || !seenBranches.Add(code))
+                continue;
+
+            var hasMatch = Entries.Any(entry => InSubtree(entry.Code, code));
+            if (!hasMatch)
+                unknownBranches.Add(code);
+            else
+                normalized.Add(code);
+        }
+
+        if (unknownBranches.Count > 0 || normalized.Count == 0)
+            return Empty;
+
+        var included = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in Entries)
+        {
+            if (normalized.Any(branch => InSubtree(entry.Code, branch)))
+            {
+                included.Add(entry.Code);
+                // Подтягиваем цепочку предков, чтобы обход дерева от корня оставался связным.
+                var parent = entry.ParentCode;
+                while (!string.IsNullOrWhiteSpace(parent) && included.Add(parent!))
+                {
+                    parent = _byCode.TryGetValue(parent!, out var parentEntry)
+                        ? parentEntry.ParentCode
+                        : null;
+                }
+            }
+        }
+
+        var filteredEntries = new List<AgentClassificationEntry>(included.Count);
+        var filteredByCode = new Dictionary<string, AgentClassificationEntry>(
+            included.Count, StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in Entries)
+        {
+            if (!included.Contains(entry.Code))
+                continue;
+
+            filteredEntries.Add(entry);
+            filteredByCode[entry.Code] = entry;
+        }
+
+        return new AgentClassificationTable(Source, filteredEntries, filteredByCode);
+    }
+
+    /// <summary>
     /// Rows a missing code was most likely meant to be: the siblings of that code
     /// first, then the codes closest to it by edit distance.
     /// </summary>

@@ -586,4 +586,33 @@ public sealed partial class AgentClassifyTypesTests : RevitApiTest
             }
         }
     }
+
+    [Test]
+    public async Task Classify_PlacedOnlyAndParentCode_FiltersUnplacedTypesAndUnknownBranches()
+    {
+        RequireWallTypes();
+        await Assert.That(LoadSampleTable("classify-filters.txt").Success).IsTrue();
+
+        // В пустом документе без стен placedOnly=true отбрасывает все неразмещённые типы стен.
+        var placedOnlyResult = await ClassifyAsync(new
+        {
+            categories = new[] { "OST_Walls" },
+            placedOnly = true
+        });
+        await Assert.That(placedOnlyResult.Success).IsTrue();
+        var selection = placedOnlyResult.Data!.Value.GetProperty("selection");
+        await Assert.That(selection.GetProperty("placedOnly").GetBoolean()).IsTrue();
+        await Assert.That(selection.GetProperty("skippedUnplaced").GetInt32()).IsGreaterThanOrEqualTo(1);
+        await Assert.That(selection.GetProperty("selected").GetInt32()).IsEqualTo(0);
+
+        // Неизвестный parentCode отклоняется сразу на валидации с подсказкой.
+        var badBranch = await ClassifyAsync(new
+        {
+            categories = new[] { "OST_Walls" },
+            parentCode = "NO_SUCH_BRANCH"
+        });
+        await Assert.That(badBranch.Success).IsFalse();
+        await Assert.That(badBranch.ErrorCode).IsEqualTo("invalid_arguments");
+        await Assert.That(badBranch.Message).Contains("Unknown parentCode");
+    }
 }

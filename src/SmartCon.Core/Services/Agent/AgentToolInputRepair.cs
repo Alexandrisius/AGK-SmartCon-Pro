@@ -26,7 +26,7 @@ public sealed class AgentToolRepairResult
 /// unknown properties. Missing required properties are never invented: the
 /// validator still reports them, so the model gets an actionable error.
 /// </summary>
-public static class AgentToolInputRepair
+public static partial class AgentToolInputRepair
 {
     private const int MaxDepth = 32;
 
@@ -360,7 +360,15 @@ public static class AgentToolInputRepair
         int depth,
         bool dropUnknownProperties)
     {
-        if (value is JsonArray single && single.Count == 1)
+        if (value is JsonValue objScalar
+            && objScalar.GetValueKind() == JsonValueKind.String
+            && TryParseEmbeddedJsonNode(objScalar.GetValue<string>(), '{', '}') is JsonObject parsedObject)
+        {
+            value = parsedObject;
+            repairs.Add(Describe(path, depth, "parsed a JSON-encoded object string"));
+            changed = true;
+        }
+        else if (value is JsonArray single && single.Count == 1)
         {
             var item = single[0];
             single.RemoveAt(0);
@@ -388,7 +396,15 @@ public static class AgentToolInputRepair
         int depth,
         bool dropUnknownProperties)
     {
-        if (value is JsonValue scalar
+        if (value is JsonValue encodedScalar
+            && encodedScalar.GetValueKind() == JsonValueKind.String
+            && TryParseEmbeddedJsonNode(encodedScalar.GetValue<string>(), '[', ']') is JsonArray parsedArray)
+        {
+            value = parsedArray;
+            repairs.Add(Describe(path, depth, "parsed a JSON-encoded array string"));
+            changed = true;
+        }
+        else if (value is JsonValue scalar
             && scalar.GetValueKind() == JsonValueKind.String
             && schema.TryGetProperty("items", out var declaredItems)
             && SchemaType(AgentJsonSchema.Dereference(root, declaredItems)) == "string"
@@ -444,6 +460,29 @@ public static class AgentToolInputRepair
         return value;
     }
 
+    /// <summary>
+    /// Пытается распарсить строку, содержащую сериализованный JSON-массив (<c>[...]</c>) или объект (<c>{...}</c>),
+    /// когда модель ошибочно передала составной аргумент в виде JSON-строки.
+    /// </summary>
+    private static JsonNode? TryParseEmbeddedJsonNode(string? text, char open, char close)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+            return null;
+
+        var trimmed = text!.Trim();
+        if (trimmed.Length < 2 || trimmed[0] != open || trimmed[trimmed.Length - 1] != close)
+            return null;
+
+        try
+        {
+            return JsonNode.Parse(trimmed);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+    }
+
     private static bool IsCommaProtectedPath(string path)
     {
         if (string.IsNullOrEmpty(path))
@@ -453,193 +492,4 @@ public static class AgentToolInputRepair
         var leaf = dot >= 0 ? path.Substring(dot + 1) : path;
         return CommaProtectedArrayFields.Contains(leaf);
     }
-
-    private static JsonNode CoerceScalar(
-        string type,
-        JsonNode value,
-        string path,
-        List<string> repairs,
-        ref bool changed,
-        int depth)
-    {
-        if (value is not JsonValue jsonValue)
-            return value;
-
-        var kind = jsonValue.GetValueKind();
-        switch (type)
-        {
-            case "string":
-                if (kind == JsonValueKind.Number)
-                {
-                    var text = jsonValue.ToJsonString();
-                    repairs.Add(Describe(path, depth, "coerced number " + text + " to string"));
-                    changed = true;
-                    return JsonValue.Create(text)!;
-                }
-
-                if (kind == JsonValueKind.True || kind == JsonValueKind.False)
-                {
-                    var text = kind == JsonValueKind.True ? "true" : "false";
-                    repairs.Add(Describe(path, depth, "coerced boolean " + text + " to string"));
-                    changed = true;
-                    return JsonValue.Create(text)!;
-                }
-
-                break;
-
-            case "integer":
-                if (kind == JsonValueKind.String
-                    && TryParseInteger(jsonValue.GetValue<string>(), out var integer))
-                {
-                    repairs.Add(Describe(
-                        path, depth,
-                        "coerced \"" + jsonValue.GetValue<string>() + "\" to integer"));
-                    changed = true;
-                    return JsonValue.Create(integer)!;
-                }
-
-                break;
-
-            case "number":
-                if (kind == JsonValueKind.String
-                    && TryParseNumber(jsonValue.GetValue<string>(), out var number))
-                {
-                    repairs.Add(Describe(
-                        path, depth,
-                        "coerced \"" + jsonValue.GetValue<string>() + "\" to number"));
-                    changed = true;
-                    return JsonValue.Create(number)!;
-                }
-
-                break;
-
-            case "boolean":
-                if (kind == JsonValueKind.String
-                    && TryParseBoolean(jsonValue.GetValue<string>(), out var boolean))
-                {
-                    var text = boolean ? "true" : "false";
-                    repairs.Add(Describe(
-                        path, depth, "coerced \"" + text + "\" to boolean"));
-                    changed = true;
-                    return JsonValue.Create(boolean)!;
-                }
-
-                break;
-        }
-
-        return value;
-    }
-
-    private static string? FindAlias(JsonObject value, string name)
-    {
-        string? caseInsensitive = null;
-        string? separated = null;
-        foreach (var member in value)
-        {
-            if (caseInsensitive is null
-                && string.Equals(member.Key, name, StringComparison.OrdinalIgnoreCase))
-            {
-                caseInsensitive = member.Key;
-            }
-
-            if (separated is null
-                && (member.Key.IndexOf('_') >= 0 || member.Key.IndexOf('-') >= 0))
-            {
-                var camel = ToCamelCase(member.Key);
-                if (string.Equals(camel, name, StringComparison.Ordinal))
-                    separated = member.Key;
-            }
-        }
-
-        return caseInsensitive ?? separated;
-    }
-
-    private static string? ToCamelCase(string name)
-    {
-        if (name.IndexOf('_') < 0 && name.IndexOf('-') < 0)
-            return null;
-
-        var parts = name.Split(new[] { '_', '-' }, StringSplitOptions.RemoveEmptyEntries);
-        if (parts.Length == 0)
-            return null;
-
-        var builder = new System.Text.StringBuilder(parts[0].ToLowerInvariant());
-        for (var index = 1; index < parts.Length; index++)
-        {
-            var part = parts[index].ToLowerInvariant();
-            if (part.Length == 0)
-                continue;
-
-            builder.Append(char.ToUpperInvariant(part[0]));
-            builder.Append(part.Substring(1));
-        }
-
-        return builder.ToString();
-    }
-
-    private static string? SchemaType(JsonElement schema) =>
-        schema.ValueKind == JsonValueKind.Object
-        && schema.TryGetProperty("type", out var type)
-        && type.ValueKind == JsonValueKind.String
-            ? type.GetString()
-            : null;
-
-    private static bool TryParseInteger(string text, out long value)
-    {
-        if (long.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out value))
-            return true;
-
-        if (double.TryParse(
-                text, NumberStyles.Float, CultureInfo.InvariantCulture, out var parsed)
-            && !double.IsNaN(parsed)
-            && !double.IsInfinity(parsed)
-            && parsed == System.Math.Truncate(parsed)
-            && parsed >= long.MinValue
-            && parsed <= long.MaxValue)
-        {
-            value = (long)parsed;
-            return true;
-        }
-
-        value = 0;
-        return false;
-    }
-
-    private static bool TryParseNumber(string text, out double value)
-    {
-        if (double.TryParse(
-                text, NumberStyles.Float, CultureInfo.InvariantCulture, out value))
-        {
-            return !double.IsNaN(value) && !double.IsInfinity(value);
-        }
-
-        return false;
-    }
-
-    private static bool TryParseBoolean(string text, out bool value)
-    {
-        var trimmed = text.Trim();
-        if (bool.TryParse(trimmed, out value))
-            return true;
-
-        if (trimmed == "1")
-        {
-            value = true;
-            return true;
-        }
-
-        if (trimmed == "0")
-        {
-            value = false;
-            return true;
-        }
-
-        return false;
-    }
-
-    private static string JoinPath(string path, string name) =>
-        string.IsNullOrEmpty(path) ? name : path + "." + name;
-
-    private static string Describe(string path, int depth, string message) =>
-        depth > 1 && !string.IsNullOrEmpty(path) ? path + ": " + message : message;
 }

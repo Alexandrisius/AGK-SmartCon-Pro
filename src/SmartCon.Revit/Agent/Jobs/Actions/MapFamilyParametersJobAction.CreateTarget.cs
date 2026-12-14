@@ -13,11 +13,84 @@ namespace SmartCon.Revit.Agent.Jobs.Actions;
 /// </summary>
 public sealed partial class MapFamilyParametersJobAction
 {
+    /// <summary>Код ошибки: определение с таким именем уже существует в ФОП с другим типом данных.</summary>
+    private const string TargetDefinitionSpecConflict = "target_definition_spec_conflict";
+
+    /// <summary>Код ошибки: определение с таким именем уже существует в ФОП с другим GUID.</summary>
+    private const string TargetDefinitionGuidConflict = "target_definition_guid_conflict";
+
     /// <summary>Typed apply failure so a createTarget problem can carry its own code.</summary>
     private sealed record PlanApplyError(string Code, string Detail);
 
     private static PlanApplyError ItemFailed(string detail) =>
         new(JobErrorCodes.ItemFailed, detail);
+
+    /// <summary>
+    /// Выполняет read-only проверку всех <c>createTarget</c>-записей плана на этапе Preview:
+    /// выявляет коллизию типа данных или GUID с существующим определением в активном ФОП
+    /// до Apply (не модифицируя файл ФОП на диске).
+    /// </summary>
+    private static PlanApplyError? ValidateCreateTargetDefinitions(
+        RevitFamilyManager manager,
+        Document projectDoc,
+        FamilyMapPlan plan)
+    {
+        if (!plan.Entries.Any(entry => entry.CreateTarget))
+            return null;
+
+        DefinitionFile? file;
+        try
+        {
+            file = projectDoc.Application.OpenSharedParameterFile();
+        }
+        catch (Exception)
+        {
+            // Ошибка доступа к ФОП будет сообщена на Apply (или не мешает dry-run при временной недоступности).
+            return null;
+        }
+
+        if (file is null)
+            return null;
+
+        foreach (var entry in plan.Entries)
+        {
+            if (!entry.CreateTarget)
+                continue;
+
+            var source = FindParameter(manager, entry.Source);
+            if (source is null)
+                continue;
+
+            ForgeTypeId spec;
+            try
+            {
+                spec = source.Definition.GetDataType();
+            }
+            catch (Exception)
+            {
+                continue;
+            }
+
+            Guid? targetGuid = null;
+            if (!string.IsNullOrWhiteSpace(entry.Target.SharedParameterGuid)
+                && Guid.TryParse(entry.Target.SharedParameterGuid, out var parsedGuid))
+            {
+                targetGuid = parsedGuid;
+            }
+
+            FindExistingDefinitionReadOnly(
+                file,
+                entry.TargetName,
+                spec,
+                targetGuid,
+                out var conflictCode,
+                out var mismatchError);
+            if (mismatchError is not null)
+                return new PlanApplyError(conflictCode ?? TargetDefinitionSpecConflict, mismatchError);
+        }
+
+        return null;
+    }
 
     private static PlanApplyError? EnsureSharedTargetParameter(
         RevitFamilyManager manager,
@@ -92,18 +165,34 @@ public sealed partial class MapFamilyParametersJobAction
                 "Parameters and retry]");
         }
 
-        ExternalDefinition? definition;
-        try
+        // Сначала проверяем существующее определение read-only, чтобы коллизия типа данных или GUID
+        // вернула точный код (target_definition_spec_conflict / target_definition_guid_conflict),
+        // а не ложный shared_parameter_file_missing.
+        var existing = FindExistingDefinitionReadOnly(
+            file,
+            entry.TargetName,
+            spec,
+            targetGuid,
+            out var conflictCode,
+            out var conflictDetail);
+        if (conflictDetail is not null)
+            return new PlanApplyError(conflictCode ?? TargetDefinitionSpecConflict, conflictDetail);
+
+        ExternalDefinition? definition = existing;
+        if (definition is null)
         {
-            definition = FindOrCreateDefinition(file, entry.TargetName, spec, targetGuid, warnings);
-        }
-        catch (Exception ex)
-        {
-            return new PlanApplyError(
-                "shared_parameter_file_missing",
-                "The shared parameter definition '" + entry.TargetName + "' could not be created: " +
-                ex.Message + ". [Action: check that the shared parameter file is writable and has no " +
-                "duplicate names]");
+            try
+            {
+                definition = CreateDefinitionInFile(file, entry.TargetName, spec, targetGuid, warnings);
+            }
+            catch (Exception ex)
+            {
+                return new PlanApplyError(
+                    "shared_parameter_file_missing",
+                    "The shared parameter definition '" + entry.TargetName + "' could not be created: " +
+                    ex.Message + ". [Action: check that the shared parameter file is writable and has no " +
+                    "duplicate names]");
+            }
         }
 
         if (definition is null)
@@ -179,9 +268,10 @@ public sealed partial class MapFamilyParametersJobAction
             var file = projectDoc.Application.OpenSharedParameterFile();
             if (file is not null)
             {
-                existing = FindExistingDefinitionReadOnly(file, entry.TargetName, spec, targetGuid, out var mismatchError);
+                existing = FindExistingDefinitionReadOnly(
+                    file, entry.TargetName, spec, targetGuid, out var probeConflictCode, out var mismatchError);
                 if (mismatchError is not null)
-                    return ItemFailed(mismatchError);
+                    return new PlanApplyError(probeConflictCode ?? TargetDefinitionSpecConflict, mismatchError);
             }
         }
         catch (Exception)
@@ -213,14 +303,17 @@ public sealed partial class MapFamilyParametersJobAction
 
     /// <summary>
     /// Выполняет строго read-only поиск определения общего параметра в открытом ФОП без создания новых записей на диске.
+    /// При коллизии типа данных или GUID заполняет <paramref name="conflictCode"/> и <paramref name="mismatchError"/>.
     /// </summary>
     private static ExternalDefinition? FindExistingDefinitionReadOnly(
         DefinitionFile file,
         string name,
         ForgeTypeId spec,
         Guid? guid,
+        out string? conflictCode,
         out string? mismatchError)
     {
+        conflictCode = null;
         mismatchError = null;
         foreach (DefinitionGroup candidate in file.Groups)
         {
@@ -236,16 +329,18 @@ public sealed partial class MapFamilyParametersJobAction
 
                 if (!SameDataType(external.GetDataType(), spec))
                 {
+                    conflictCode = TargetDefinitionSpecConflict;
                     mismatchError =
                         "The shared parameter definition '" + external.Name + "' (" +
                         external.GUID.ToString("D") + ") has a different data type (" +
                         external.GetDataType().TypeId + ") than the mapped source (" +
-                        spec.TypeId + "). [Action: pick a matching target definition or fix the source spec]";
+                        spec.TypeId + "). [Action: pick a target definition with a matching data type]";
                     return null;
                 }
 
                 if (guid.HasValue && external.GUID != guid.Value)
                 {
+                    conflictCode = TargetDefinitionGuidConflict;
                     mismatchError =
                         "The shared parameter definition '" + external.Name + "' already exists with GUID " +
                         external.GUID.ToString("D") + ", not " + guid.Value.ToString("D") +
@@ -261,52 +356,16 @@ public sealed partial class MapFamilyParametersJobAction
     }
 
     /// <summary>
-    /// Idempotent definition resolution: an existing definition (matched by GUID or
-    /// name) is reused after its data type is confirmed; a missing one is created in
-    /// the SmartCon group. Creating it writes to the external file, which the job
-    /// undo cannot revert — the caller reports that as a warning.
+    /// Создаёт отсутствующее определение общего параметра в группе SmartCon открытого ФОП.
+    /// Запись изменяет внешний файл на диске (не откатывается undo), о чём добавляется предупреждение.
     /// </summary>
-    private static ExternalDefinition? FindOrCreateDefinition(
+    private static ExternalDefinition? CreateDefinitionInFile(
         DefinitionFile file,
         string name,
         ForgeTypeId spec,
         Guid? guid,
         List<string> warnings)
     {
-        foreach (DefinitionGroup candidate in file.Groups)
-        {
-            foreach (Definition definition in candidate.Definitions)
-            {
-                if (definition is not ExternalDefinition external)
-                {
-                    continue;
-                }
-
-                var sameGuid = guid.HasValue && external.GUID == guid.Value;
-                var sameName = string.Equals(external.Name, name, StringComparison.OrdinalIgnoreCase);
-                if (!sameGuid && !sameName)
-                {
-                    continue;
-                }
-
-                if (!SameDataType(external.GetDataType(), spec))
-                {
-                    throw new InvalidOperationException(
-                        "The shared parameter definition '" + external.Name + "' already exists with a " +
-                        "different data type");
-                }
-
-                if (guid.HasValue && external.GUID != guid.Value)
-                {
-                    throw new InvalidOperationException(
-                        "The shared parameter definition '" + external.Name + "' already exists with GUID " +
-                        external.GUID.ToString("D") + ", not " + guid.Value.ToString("D"));
-                }
-
-                return external;
-            }
-        }
-
         var group = file.Groups.get_Item("SmartCon") ?? file.Groups.Create("SmartCon");
         if (group is null)
         {

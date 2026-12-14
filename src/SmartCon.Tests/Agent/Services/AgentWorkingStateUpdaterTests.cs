@@ -392,6 +392,92 @@ public sealed class AgentWorkingStateUpdaterTests
         Assert.Equal(new[] { "set_parameters: failed" }, state.PendingSteps);
     }
 
+    [Fact]
+    public void UpdateFromUserText_UpdatesLatestRequestOnSubstantialFollowUp_KeepsOriginalGoal()
+    {
+        var state = new WorkingState();
+
+        AgentWorkingStateUpdater.UpdateFromUserText(state, "Первая задача: мигрируй семейства");
+        AgentWorkingStateUpdater.UpdateFromUserText(state, "продолжай");
+        Assert.Null(state.LatestRequest);
+
+        AgentWorkingStateUpdater.UpdateFromUserText(
+            state,
+            "Новая задача: замени вендорские параметры на общие и настрой сортировку спецификаций");
+
+        Assert.Equal("Первая задача: мигрируй семейства", state.Goal);
+        Assert.Contains("Новая задача", state.LatestRequest);
+    }
+
+    [Fact]
+    public void UpdateFromUserText_DoesNotSplitConstraintsOnFileExtensionsOrAbbreviations()
+    {
+        var state = new WorkingState();
+
+        AgentWorkingStateUpdater.UpdateFromUserText(
+            state,
+            "Не добавлять внутрь .rfa файлы и т.д. (версия v1.0). Только размещённые семейства.");
+
+        Assert.Equal(2, state.Constraints.Count);
+        Assert.Equal("Не добавлять внутрь .rfa файлы и т.д. (версия v1.0)", state.Constraints[0]);
+        Assert.Equal("Только размещённые семейства", state.Constraints[1]);
+    }
+
+    [Fact]
+    public void ObserveToolResult_TracksCompletedAppliedJobsAndIgnoresPreviews()
+    {
+        var state = new WorkingState();
+
+        AgentWorkingStateUpdater.ObserveToolResult(
+            state,
+            "start_job",
+            ToolResult.Ok(Payload(new
+            {
+                jobId = "11111111-2222-3333-4444-555555555555",
+                action = "map_family_parameters",
+                mode = "Preview",
+                state = "PreviewReady",
+                done = 0,
+                skipped = (int?)null,
+                failed = 0
+            })));
+        Assert.Empty(state.CompletedJobs);
+
+        // Реальный плоский формат JobToolPayloads.Describe (done/skipped/failed на верхнем уровне data).
+        AgentWorkingStateUpdater.ObserveToolResult(
+            state,
+            "get_job_status",
+            ToolResult.Ok(Payload(new
+            {
+                jobId = "f0d468f8-1450-46eb-b94a-3e14a9440f99",
+                action = "map_family_parameters",
+                mode = "Apply",
+                state = "CompletedUnverified",
+                done = 100,
+                skipped = 22,
+                failed = 0
+            })));
+
+        // Возобновлённый джоб (mode="Resume") также должен фиксироваться.
+        AgentWorkingStateUpdater.ObserveToolResult(
+            state,
+            "start_job",
+            ToolResult.Ok(Payload(new
+            {
+                jobId = "bf81bd99-86e4-4a6d-8a0a-613847e55fa3",
+                action = "remap_parameter_values",
+                mode = "Resume",
+                state = "Completed",
+                done = 4748,
+                skipped = (int?)null,
+                failed = 0
+            })));
+
+        Assert.Equal(2, state.CompletedJobs.Count);
+        Assert.Contains("remap_parameter_values (bf81bd99): Completed done=4748, skipped=0, failed=0", state.CompletedJobs[0]);
+        Assert.Contains("map_family_parameters (f0d468f8): CompletedUnverified done=100, skipped=22, failed=0", state.CompletedJobs[1]);
+    }
+
     private static JsonElement Payload(object value) =>
         JsonSerializer.SerializeToElement(value);
 }

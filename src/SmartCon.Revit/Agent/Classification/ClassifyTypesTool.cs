@@ -376,6 +376,9 @@ public sealed partial class ClassifyTypesTool : IAgentTool
             @"""typeIds"":{""type"":""array"",""items"":{""type"":""integer""},""description"":""Only these element type ids""}," +
             @"""nameContains"":{""type"":""string"",""description"":""Case-insensitive substring of the family or type name""}," +
             @"""onlyEmpty"":{""type"":""boolean"",""default"":true,""description"":""true: only types whose Assembly Code is empty; false: also types that already have a code (reported as current)""}," +
+            @"""placedOnly"":{""type"":""boolean"",""default"":false,""description"":""true: only types that have at least one placed instance in the model (skips unplaced library types)""}," +
+            @"""parentCode"":{""type"":""string"",""description"":""Restrict candidate codes to one branch of the loaded classification table (same syntax as list_classification_entries)""}," +
+            @"""parentCodes"":{""type"":""array"",""items"":{""type"":""string""},""description"":""Restrict candidate codes to these branches of the loaded classification table (e.g. a discipline branch plus shared fixture branches)""}," +
             @"""maxTypes"":{""type"":""integer"",""default"":2000,""maximum"":2000,""description"":""At most this many types per call; a family is never cut in the middle""}," +
             @"""textParameters"":{""type"":""array"",""items"":{""type"":""string""},""description"":""Extra parameter names (type or instance scope) whose values join the matching text""}," +
             @"""maxFamilies"":{""type"":""integer"",""default"":600,""maximum"":600,""description"":""At most this many families per call; families left out are named in notProcessed. The run is auto-split into chunks by a QUESTION budget (default 40 prompts: 1 per family + 1 per type; SMARTCON_DECIDER_MAX_QUESTIONS tunes it per model); a chunk the decision model does not answer is named in warnings, not lost""}," +

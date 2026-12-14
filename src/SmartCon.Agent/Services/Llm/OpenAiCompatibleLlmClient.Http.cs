@@ -65,15 +65,89 @@ public sealed partial class OpenAiCompatibleLlmClient
         }
     }
 
+    /// <summary>
+    /// Вычисляет параметры reasoning/thinking для конкретного запроса с учётом <see cref="AgentChatRequest.DisableReasoning"/>.
+    /// Для forced-thinking моделей Z.ai (GLM-5.3/5.4/4.7) API запрещает отключение thinking и при отсутствии
+    /// <c>reasoning_effort</c> включает максимум — поэтому задаётся минимальный уровень <c>low</c>.
+    /// Для остальных thinking-моделей Z.ai (GLM-4.5/4.6/5/5.1/5.2) явно передаётся <c>thinking.type=disabled</c>.
+    /// </summary>
+    internal static (AgentReasoningOptions? Reasoning, bool DisableThinking) ResolveRequestReasoning(
+        AgentChatRequest request,
+        AgentLlmSnapshot snapshot,
+        AgentProviderCapabilities capabilities)
+    {
+        if (!request.DisableReasoning)
+            return (capabilities.ReasoningOptions(), false);
+
+        if (AgentLlmSettings.IsZaiProvider(snapshot.Provider))
+        {
+            if (IsZaiForcedThinkingModel(request.Model))
+            {
+                return (new AgentReasoningOptions(AgentReasoningFormat.ReasoningEffort, "low"), false);
+            }
+
+            if (IsZaiOptionalThinkingModel(request.Model))
+            {
+                return (null, true);
+            }
+        }
+
+        return (null, false);
+    }
+
+    /// <summary>Форматирует фактические параметры reasoning конкретного запроса для структурированного лога.</summary>
+    internal static string DescribeRequestReasoning(AgentReasoningOptions? reasoning, bool disableThinking)
+    {
+        if (reasoning is not null)
+        {
+            return reasoning.Format switch
+            {
+                AgentReasoningFormat.ReasoningEffort => "reasoning_effort=" + reasoning.Effort,
+                AgentReasoningFormat.ReasoningObject => "reasoning.effort=" + reasoning.Effort,
+                _ => "reasoning=none"
+            };
+        }
+
+        return disableThinking ? "thinking=disabled" : "reasoning=none";
+    }
+
+    /// <summary>Модели Z.ai с принудительным мышлением: thinking.type=disabled вызывает ошибку API, дефолт без effort = max.</summary>
+    private static bool IsZaiForcedThinkingModel(string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model))
+            return false;
+
+        var m = model!.Trim().ToLowerInvariant();
+        return m.StartsWith("glm-5.3", StringComparison.Ordinal)
+            || m.StartsWith("glm-5.4", StringComparison.Ordinal)
+            || m.StartsWith("glm-4.7", StringComparison.Ordinal);
+    }
+
+    /// <summary>Модели Z.ai с отключаемым по умолчанию мышлением (поддерживают thinking.type=disabled).</summary>
+    private static bool IsZaiOptionalThinkingModel(string? model)
+    {
+        if (string.IsNullOrWhiteSpace(model))
+            return false;
+
+        var m = model!.Trim().ToLowerInvariant();
+        return m.StartsWith("glm-4.5", StringComparison.Ordinal)
+            || m.StartsWith("glm-4.6", StringComparison.Ordinal)
+            || m.Equals("glm-5", StringComparison.Ordinal)
+            || m.StartsWith("glm-5-", StringComparison.Ordinal)
+            || m.StartsWith("glm-5.1", StringComparison.Ordinal)
+            || m.StartsWith("glm-5.2", StringComparison.Ordinal);
+    }
+
     private static string BuildPayloadJson(
         AgentChatRequest request,
+        AgentLlmSnapshot snapshot,
         AgentProviderCapabilities capabilities,
         AgentCachePlan cachePlan)
     {
-        var reasoning = request.DisableReasoning ? null : capabilities.ReasoningOptions();
+        var (reasoning, disableThinking) = ResolveRequestReasoning(request, snapshot, capabilities);
         var (budget, omit) = capabilities.EffectiveBudget(request.MaxOutputTokens);
         return JsonSerializer.Serialize(
-            LlmPayloadBuilder.Build(request, cachePlan, reasoning, budget, omit));
+            LlmPayloadBuilder.Build(request, cachePlan, reasoning, budget, omit, disableThinking));
     }
 
     private static string BuildEndpoint(AgentLlmSnapshot snapshot) =>
@@ -98,7 +172,7 @@ public sealed partial class OpenAiCompatibleLlmClient
         {
             ct.ThrowIfCancellationRequested();
 
-            var payloadJson = BuildPayloadJson(request, capabilities, cachePlan);
+            var payloadJson = BuildPayloadJson(request, snapshot, capabilities, cachePlan);
             var timed = new TimedResponse(idleTimeout, capTimeout, ct);
             HttpResponseMessage? response = null;
             try

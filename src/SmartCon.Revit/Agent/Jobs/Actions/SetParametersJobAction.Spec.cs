@@ -252,8 +252,8 @@ public sealed partial class SetParametersJobAction
         public bool? AllowUnverifiedClassification { get; set; }
     }
 
-    /// <summary>At most this many {select, value} pairs per job.</summary>
-    public const int MaxValueEntries = 50;
+    /// <summary>Максимальное число пар {select, value} в одной джобе set_parameters.</summary>
+    public const int MaxValueEntries = 200;
 
     public sealed class SetValueEntry
     {

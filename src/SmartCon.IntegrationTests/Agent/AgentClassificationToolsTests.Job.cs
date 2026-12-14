@@ -261,4 +261,32 @@ public sealed partial class AgentClassificationToolsTests
         await Assert.That(start.Error!.Code).IsEqualTo(JobErrorCodes.InvalidSpec);
         await Assert.That(start.Error.Message).Contains("allowUnverifiedClassification must be true or false");
     }
+
+    [Test]
+    public async Task Job_ScopeType_SelectByTypeIdsAndElementTypeIds_ResolvesDirectlyToUniqueTypes()
+    {
+        await Assert.That(Load(SampleFile("job-table.txt"), dryRun: false).Success).IsTrue();
+        CreateJobRunner();
+        var typeId = FirstWallTypeId();
+        if (typeId == ElementId.InvalidElementId)
+            Skip.Test("В шаблоне проекта по умолчанию нет типа стены");
+
+        // Даже без размещённых экземпляров: typeIds и elementIds с ElementType.Id дают ровно 1 юнит на тип.
+        var byTypeIdsSpec =
+            "{\"select\":{\"typeIds\":[" + typeId.GetValue() +
+            "]},\"builtInParameter\":\"UNIFORMAT_CODE\",\"scope\":\"type\",\"value\":\"20.10.10\"}";
+        var jobByTypeIds = await PreviewJob(byTypeIdsSpec);
+        await Assert.That(PreviewOf(jobByTypeIds).WillChangeCount).IsEqualTo(1);
+        await Assert.That((await ItemsOf(jobByTypeIds)).Count).IsEqualTo(1);
+
+        var byElementTypeIdSpec =
+            "{\"select\":{\"elementIds\":[" + typeId.GetValue() +
+            "]},\"builtInParameter\":\"UNIFORMAT_CODE\",\"scope\":\"type\",\"value\":\"20.10.10\"}";
+        var jobByElemTypeId = await PreviewJob(byElementTypeIdSpec);
+        await Assert.That(PreviewOf(jobByElemTypeId).WillChangeCount).IsEqualTo(1);
+
+        var applied = ApplyJob(jobByElemTypeId, byElementTypeIdSpec);
+        await Assert.That(applied.Error).IsNull();
+        await Assert.That(CodeOfWallType(typeId)).IsEqualTo("20.10.10");
+    }
 }

@@ -48,11 +48,14 @@ public sealed partial class ClassifyTypesTool
             {
                 loaded = true,
                 entries = snapshot.Table.Entries.Count,
-                leafTotal = snapshot.Table.Entries.Count(entry => entry.IsLeaf)
+                leafTotal = snapshot.Table.Entries.Count(entry => entry.IsLeaf),
+                parentCodes = snapshot.Args.ParentCodes.Count > 0 ? snapshot.Args.ParentCodes : null
             },
             ["selection"] = new
             {
                 typesTotal = snapshot.TypesTotal,
+                placedOnly = snapshot.Args.PlacedOnly,
+                skippedUnplaced = snapshot.SkippedUnplaced,
                 skippedNotWritable = snapshot.SkippedNotWritable,
                 skippedAlreadySet = snapshot.SkippedAlreadySet,
                 selected = snapshot.Types.Count,
@@ -155,8 +158,12 @@ public sealed partial class ClassifyTypesTool
                     : snapshot.SkippedAlreadySet > 0
                         ? "Nothing to classify: every selected type already has a classification code " +
                           "(pass onlyEmpty=false to re-classify them; their current codes are reported)."
-                        : "Nothing to classify: no element type that can store the Assembly Code " +
-                          "matches the selection filters. Loosen categories/familyIds/typeIds/nameContains.";
+                        : snapshot.SkippedUnplaced > 0
+                            ? "Nothing to classify: " + snapshot.SkippedUnplaced +
+                              " matching type(s) have no placed instances in the model (placedOnly=true). " +
+                              "Pass placedOnly=false to include unplaced library types."
+                            : "Nothing to classify: no element type that can store the Assembly Code " +
+                              "matches the selection filters. Loosen categories/familyIds/typeIds/nameContains.";
             payload["note"] = note;
         }
 

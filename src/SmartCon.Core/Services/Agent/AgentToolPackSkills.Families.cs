@@ -146,8 +146,9 @@ public static partial class AgentToolPackSkills
    `list_shared_parameters(nameContains:""<часть имени ФОП>"")` →
    `start_job(action:""map_family_parameters"", spec:{select:{categoryNames:[…], placedOnly:true}, mappings:[…]})`
    с `createTarget:true` и `skipIfSourceMissing:true` (одной джобой: `createTarget` наследует scope
-   тип/экземпляр от источника, формульный источник авто-эскалируется в `formula_repointed`, исходные
-   формулы не трогаются) → read-back (`get_family_parameters(sharedOnly:true, compact:true)`).
+   тип/экземпляр от источника для отсутствующего целевого параметра — если же целевой параметр уже
+   есть в семействе с другим scope, задай `target.scope` явно; формульный источник авто-эскалируется
+   в `formula_repointed`, исходные формулы не трогаются) → read-back (`get_family_parameters(sharedOnly:true, compact:true)`).
    Для **системных семейств** (трубы, воздуховоды, стены — у них нет `.rfa`) сверь существующие проектные
    привязки целевого ФОП с исходным стандартом (`list_project_parameters(compact:true)`): при расхождении
    `type↔instance` выровняй через `rebind_project_parameter`, затем перенеси значения через `remap_parameter_values`.

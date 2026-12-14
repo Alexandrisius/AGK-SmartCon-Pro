@@ -236,4 +236,26 @@ public sealed class AgentClassificationTableTests
     {
         Assert.Equal(expected, Math.Sign(AgentClassificationTable.CodeComparer.Compare(left, right)));
     }
+
+    [Fact]
+    public void RestrictToBranches_KeepsSelectedSubtreesAndAncestors_ReportsUnknownBranches()
+    {
+        var table = AgentClassificationTable.Build(Rows, "source.txt");
+
+        var restricted = table.RestrictToBranches(new[] { "30.20" }, out var unknown);
+
+        Assert.Empty(unknown);
+        Assert.True(restricted.Loaded);
+        Assert.Equal("source.txt", restricted.Source);
+        Assert.Equal(
+            new[] { "30", "30.20", "30.20.10", "30.20.10.10", "30.20.20" },
+            restricted.Entries.Select(entry => entry.Code).ToArray());
+        Assert.False(restricted.Find("30.20")!.IsLeaf);
+        Assert.True(restricted.Find("30.20.10.10")!.IsLeaf);
+        Assert.Null(restricted.Find("40"));
+
+        var missing = table.RestrictToBranches(new[] { "30.20", "99.99" }, out var unknown2);
+        Assert.Equal(new[] { "99.99" }, unknown2);
+        Assert.False(missing.Loaded);
+    }
 }

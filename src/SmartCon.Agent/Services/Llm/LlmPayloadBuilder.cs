@@ -10,7 +10,8 @@ internal static class LlmPayloadBuilder
         AgentCachePlan? cache = null,
         AgentReasoningOptions? reasoning = null,
         int? maxOutputTokens = null,
-        bool omitMaxOutputTokens = false)
+        bool omitMaxOutputTokens = false,
+        bool disableThinking = false)
     {
         var messages = request.Messages.Select(BuildMessage).ToList();
         var payload = new Dictionary<string, object?>
@@ -49,6 +50,11 @@ internal static class LlmPayloadBuilder
                 payload["reasoning_effort"] = reasoning.Effort;
             else if (reasoning.Format == AgentReasoningFormat.ReasoningObject)
                 payload["reasoning"] = new Dictionary<string, object?> { ["effort"] = reasoning.Effort };
+        }
+        else if (disableThinking)
+        {
+            // Явное отключение thinking для моделей с включённым по умолчанию мышлением (например, Z.ai GLM-4.6..5.2).
+            payload["thinking"] = new Dictionary<string, object?> { ["type"] = "disabled" };
         }
 
         if (cache is not null)
