@@ -54,16 +54,15 @@ public sealed partial class AddFamilyParametersJobAction
             var plan = BuildPlan(session.FamilyDoc.FamilyManager, args.Parameters!);
             var skippedParameters = plan.Entries.Count(entry =>
                 string.Equals(entry.Action, "skip", StringComparison.Ordinal));
-            // Wave 11: a project-bound shared GUID owns the palette group —
-            // say it up front instead of letting the requested group "change"
-            // silently (live run 6 nuance).
-            FamilyProjectValuePreserver.WarnProjectBoundGroups(context.Document, args.Parameters!, plan.Warnings);
-            // Инспектируем существующие проектные значения добавляемых параметров, чтобы предупредить
-            // о перезаписи формулами и об авто-восстановлении обычных значений после LoadFamily.
+            var preservedSpecs = BuildPreservedParamSpecs(context.Document, plan);
+            // Предупреждаем о проектной привязке того же GUID (группа палитры свойств и конфликт scope).
+            FamilyProjectValuePreserver.WarnProjectBoundGroups(context.Document, preservedSpecs, plan.Warnings);
+            // Инспектируем существующие проектные значения добавляемых параметров в обоих scope (type и instance),
+            // чтобы предупредить о конфликтах scope, перезаписи формулами и авто-восстановлении после LoadFamily.
             var previewPreserved = FamilyProjectValuePreserver.Capture(
                 context.Document,
                 family,
-                BuildPreservedParamSpecs(context.Document, plan));
+                preservedSpecs);
             plan.Warnings.AddRange(previewPreserved.PreviewWarnings);
             return new JobUnitPreview
             {
@@ -292,15 +291,15 @@ public sealed partial class AddFamilyParametersJobAction
             session.SetBackup(backupPath, sourceBackupPath);
 
             var plan = BuildPlan(session.FamilyDoc.FamilyManager, args.Parameters!);
-            // The apply warnings must carry the same project-binding fact as the
-            // preview (the report is the durable record).
-            FamilyProjectValuePreserver.WarnProjectBoundGroups(context.Document, args.Parameters!, plan.Warnings);
-            // Снимаем снимок существующих непустых проектных значений ДО перезагрузки семейства,
-            // чтобы восстановить значения параметров без формулы после LoadFamily.
+            var applyPreservedSpecs = BuildPreservedParamSpecs(context.Document, plan);
+            // Предупреждаем о проектной привязке того же GUID (группа и возможный конфликт scope).
+            FamilyProjectValuePreserver.WarnProjectBoundGroups(context.Document, applyPreservedSpecs, plan.Warnings);
+            // Снимаем снимок существующих непустых проектных значений ДО перезагрузки семейства в обоих scope,
+            // чтобы восстановить/перенести значения параметров без формулы после LoadFamily.
             var projectValuesSnapshot = FamilyProjectValuePreserver.Capture(
                 context.Document,
                 familyForEdit,
-                BuildPreservedParamSpecs(context.Document, plan));
+                applyPreservedSpecs);
             List<string>? applyFailureWarnings = null;
             if (plan.ChangeCount == 0)
             {
@@ -387,16 +386,30 @@ public sealed partial class AddFamilyParametersJobAction
                 return ApplyFail(FamilyJobOutcome.CodeOf(outcome), FamilyJobOutcome.Describe(outcome));
             }
 
-            // Добавляем предупреждения о перезаписи проектных значений формулами только для тех параметров,
-            // чьи формулы Revit действительно принял (не отбросил в removedByFormula).
+            // Добавляем предупреждения о перезаписи проектных значений формулами и конфликтах scope
+            // только для параметров, чьи формулы Revit действительно принял (не отбросил в removedByFormula).
+            var emittedWarnings = new HashSet<string>(plan.Warnings, StringComparer.Ordinal);
             foreach (var (paramName, warn) in projectValuesSnapshot.OverwriteWarningsByParam)
             {
-                if (!removedByFormula.Contains(paramName))
+                if (!removedByFormula.Contains(paramName) && emittedWarnings.Add(warn))
                     plan.Warnings.Add(warn);
             }
 
-            // Автоматически восстанавливаем проектные значения добавленных параметров без формулы,
-            // которые Revit сбросил при смене источника параметра (проектная привязка -> семейство).
+            foreach (var (paramName, warn) in projectValuesSnapshot.ScopeConflictWarningsByParam)
+            {
+                if (!removedByFormula.Contains(paramName) && emittedWarnings.Add(warn))
+                    plan.Warnings.Add(warn);
+            }
+
+            // Исключаем параметры с отклонённой формулой из снимка, чтобы не выдавать ложные предупреждения.
+            if (removedByFormula.Count > 0)
+            {
+                projectValuesSnapshot.HeterogeneousConflicts.RemoveAll(c => removedByFormula.Contains(c.ParamName));
+                projectValuesSnapshot.ToRestore.RemoveAll(v => removedByFormula.Contains(v.ParamName));
+                projectValuesSnapshot.CrossScopeToRestore.RemoveAll(v => removedByFormula.Contains(v.ParamName));
+            }
+
+            // Автоматически восстанавливаем проектные значения добавленных параметров без формулы после LoadFamily.
             FamilyProjectValuePreserver.RestoreAfterLoadBack(
                 context.Document,
                 context.Transactions,

@@ -12,13 +12,21 @@ namespace SmartCon.Core.Services.Agent;
 /// </summary>
 public sealed partial class AgentClassificationMatcher
 {
-    /// <summary>Default pick rules of the non-descent questions.</summary>
+    /// <summary>
+    /// Правила выбора для стадий классификации: первичен функциональный тип элемента и категория Revit,
+    /// а не совпадение отдельного прилагательного-модификатора; при отсутствии подходящего кода
+    /// модель должна выбрать честный отказ (<see cref="AbstainText"/>).
+    /// </summary>
     public const string PickInstructions =
         "Pick the single most specific classification entry that describes the element. " +
-        "Prefer an entry of the same discipline. If nothing fits well, choose the closest " +
-        "anyway - the score will show the doubt. The selection context, when present, is " +
+        "Match by the element's functional type and Revit category FIRST (e.g., an instrument, " +
+        "sensor or fitting is NOT a fan or pump). Sharing only a modifier adjective (such as axial, " +
+        "radial, flanged, vertical, steel) with a different equipment type is a WRONG answer. " +
+        "Prefer an entry of the same discipline. The selection context, when present, is " +
         "binding: when it names a discipline, system or category, an entry of another " +
-        "branch is a wrong answer even if it looks textually close.";
+        "branch is a wrong answer even if it looks textually close. " +
+        "Choose '" + AbstainText + "' when no listed option genuinely fits the element's type: " +
+        "an honest none is better than a wrong code.";
 
     /// <summary>Leaves the lexical prefilter keeps per family.</summary>
     public const int LexicalTopCount = 30;
@@ -172,7 +180,7 @@ public sealed partial class AgentClassificationMatcher
                     "described in each question."),
                 stage1.Select(family => (
                     family.Key,
-                    (IReadOnlyList<SemanticCandidate>)CandidatesOf(candidates[family.Key]),
+                    (IReadOnlyList<SemanticCandidate>)CandidatesWithAbstainOf(candidates[family.Key]),
                     family.FamilyText)).ToList(),
                 options.CandidateDepth,
                 ct).ConfigureAwait(false);
@@ -188,7 +196,16 @@ public sealed partial class AgentClassificationMatcher
                     continue;
                 }
 
-                codesByFamily[stage1[index].Key] = familyOutcome.Matches[index];
+                // Если модель поставила честный отказ (__none__) на 1-е место, сохраняем его маркером,
+                // иначе убираем __none__ из шортлиста реальных кодов, передаваемых в Stage 2.
+                var rawMatches = familyOutcome.Matches[index];
+                var abstained = rawMatches.Count > 0
+                                && string.Equals(rawMatches[0].Id, AbstainId, StringComparison.Ordinal);
+                codesByFamily[stage1[index].Key] = abstained
+                    ? rawMatches
+                    : rawMatches
+                        .Where(match => !string.Equals(match.Id, AbstainId, StringComparison.Ordinal))
+                        .ToArray();
             }
 
             if (codesByFamily.Count == 0)
@@ -203,12 +220,13 @@ public sealed partial class AgentClassificationMatcher
         foreach (var family in staged)
         {
             if (!codesByFamily.TryGetValue(family.Key, out var familyCodes)
-                || familyCodes.Count < 2)
+                || familyCodes.Count < 2
+                || string.Equals(familyCodes[0].Id, AbstainId, StringComparison.Ordinal))
             {
                 continue;
             }
 
-            var codeOptions = CodesOf(candidates[family.Key], familyCodes);
+            var codeOptions = CodesWithAbstainOf(candidates[family.Key], familyCodes);
             for (var index = 0; index < family.Types.Count; index++)
             {
                 typeQueries.Add(("type:" + family.Types[index].ElementId,
@@ -252,6 +270,66 @@ public sealed partial class AgentClassificationMatcher
         return BuildResult(
             families, staged, table, options, typeOutcome, typesByQuery,
             codesByFamily, chainScores, run, differentiation);
+    }
+
+    /// <summary>
+    /// Фиксирует честный отказ решающей модели (<see cref="AbstainId"/>): тип не попадает в <c>Proposed</c>
+    /// и получает статус <see cref="ClassifyTypeStatus.LowConfidence"/> (или <see cref="ClassifyTypeStatus.NoCandidates"/>
+    /// при отсутствии реальных альтернатив) с явной причиной.
+    /// </summary>
+    private static void AddAbstainedResult(
+        ClassifyTypeSnapshot type,
+        IReadOnlyList<SemanticMatch> matches,
+        AgentClassificationTable table,
+        string reason,
+        List<ClassifyTypeResult> results)
+    {
+        var realMatches = matches
+            .Where(match => !string.Equals(match.Id, AbstainId, StringComparison.Ordinal))
+            .ToArray();
+        var candidates = CandidatesOf(realMatches, table);
+        if (candidates.Count == 0)
+        {
+            results.Add(new ClassifyTypeResult(
+                type, ClassifyTypeStatus.NoCandidates, null, 0,
+                Array.Empty<ClassifyCodeCandidate>())
+            {
+                Reason = reason
+            });
+            return;
+        }
+
+        results.Add(new ClassifyTypeResult(
+            type, ClassifyTypeStatus.LowConfidence, candidates[0].Code, 0, candidates)
+        {
+            Reason = reason
+        });
+    }
+
+    /// <summary>
+    /// Формирует список опций для Stage 1 с добавлением честной опции отказа (<see cref="AbstainId"/>),
+    /// чтобы при отсутствии подходящего элемента в таблице модель не была вынуждена выбирать чужое оборудование.
+    /// </summary>
+    private static IReadOnlyList<SemanticCandidate> CandidatesWithAbstainOf(
+        IReadOnlyList<AgentClassificationEntry> leaves)
+    {
+        var options = new List<SemanticCandidate>(leaves.Count + 1);
+        foreach (var leaf in leaves)
+            options.Add(new SemanticCandidate(leaf.Code, CandidateText(leaf)));
+        options.Add(new SemanticCandidate(AbstainId, AbstainText));
+        return options;
+    }
+
+    /// <summary>
+    /// Формирует список опций для Stage 2 из шортлиста кодов с добавлением честной опции отказа (<see cref="AbstainId"/>).
+    /// </summary>
+    private static IReadOnlyList<SemanticCandidate> CodesWithAbstainOf(
+        IReadOnlyList<AgentClassificationEntry> leaves,
+        IReadOnlyList<SemanticMatch> ranked)
+    {
+        var options = new List<SemanticCandidate>(CodesOf(leaves, ranked));
+        options.Add(new SemanticCandidate(AbstainId, AbstainText));
+        return options;
     }
 
     /// <summary>Per-run bookkeeping shared by every stage.</summary>

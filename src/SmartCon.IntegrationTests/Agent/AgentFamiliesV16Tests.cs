@@ -178,7 +178,20 @@ public sealed class AgentFamiliesV16Tests : RevitApiTest
 
         await Assert.That(compactParameter.TryGetProperty("valuesByType", out _)).IsFalse();
         await Assert.That(compactParameter.TryGetProperty("spec", out _)).IsTrue();
+        await Assert.That(compactParameter.TryGetProperty("isBuiltIn", out _)).IsFalse();
         await Assert.That(compactParameter.EnumerateObject().Count()).IsLessThanOrEqualTo(8);
+
+        // Встроенный параметр Revit обязан нести isBuiltIn=true даже в compact-режиме (регрессия ХС).
+        var builtInName = LabelUtils.GetLabelFor(BuiltInParameter.ALL_MODEL_MODEL);
+        var builtInCompact = tool.ExecuteForTests(
+            Doc,
+            Parse("{\"familyId\":" + Seed.FamilyId + ",\"compact\":true," +
+                  "\"parameterNamePrefix\":\"" + builtInName + "\"}"),
+            CancellationToken.None);
+        await Assert.That(builtInCompact.Success).IsTrue();
+        var builtInParams = Data(builtInCompact).GetProperty("families")[0].GetProperty("parameters");
+        await Assert.That(builtInParams.GetArrayLength()).IsGreaterThan(0);
+        await Assert.That(builtInParams[0].GetProperty("isBuiltIn").GetBoolean()).IsTrue();
 
         var prefix = tool.ExecuteForTests(
             Doc,

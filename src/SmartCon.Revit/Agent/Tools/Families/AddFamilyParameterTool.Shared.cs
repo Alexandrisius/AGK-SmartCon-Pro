@@ -1,4 +1,6 @@
+using System.Text.Json;
 using Autodesk.Revit.DB;
+using RevitFamily = Autodesk.Revit.DB.Family;
 using SmartCon.Core.Models.Agent;
 using SmartCon.Core.Services.Agent;
 using SmartCon.Core.Services.Interfaces.Agent;
@@ -13,6 +15,134 @@ namespace SmartCon.Revit.Agent.Tools.Families;
 /// </summary>
 public sealed partial class AddFamilyParameterTool
 {
+    /// <summary>
+    /// Снимает снимок существующих непустых проектных значений (в обоих scope) до открытия и перезагрузки семейства,
+    /// чтобы на <c>dryRun</c> предупредить о конфликтах scope/перезаписи, а на <c>apply</c> восстановить значения после LoadFamily.
+    /// </summary>
+    private protected override object? BeforeFamilyEdit(
+        Document projectDoc,
+        RevitFamily family,
+        JsonElement args,
+        WriteOutcome outcome,
+        bool dryRun)
+    {
+        var request = AgentJson.Deserialize<AddFamilyParameterBatchRequest>(args);
+        var items = request?.Items is { Count: > 0 }
+            ? request.Items!
+            : new List<AddFamilyParameterRequest> { request ?? new AddFamilyParameterRequest() };
+
+        var specs = new List<FamilyProjectValuePreserver.PreservedParamSpec>();
+        foreach (var item in items)
+        {
+            if (string.IsNullOrWhiteSpace(item.Name))
+                continue;
+
+            var name = item.Name!.Trim();
+            Guid? sharedGuid = null;
+            if (item.IsShared)
+            {
+                if (!string.IsNullOrWhiteSpace(item.Guid) && Guid.TryParse(item.Guid, out var explicitGuid) && explicitGuid != Guid.Empty)
+                {
+                    sharedGuid = explicitGuid;
+                    // Если параметр резолвится по GUID из ФОП, используем каноническое имя определения,
+                    // чтобы оно совпало с created.Definition.Name в outcome.Batch.Changed.
+                    var defByGuid = FamilyProjectValuePreserver.FindSharedDefinition(projectDoc, explicitGuid);
+                    if (defByGuid is not null && !string.IsNullOrWhiteSpace(defByGuid.Name))
+                        name = defByGuid.Name;
+                }
+                else
+                {
+                    var def = FamilyProjectValuePreserver.FindSharedDefinition(projectDoc, name);
+                    if (def is not null && def.GUID != Guid.Empty)
+                    {
+                        sharedGuid = def.GUID;
+                        name = def.Name;
+                    }
+                }
+            }
+
+            specs.Add(new FamilyProjectValuePreserver.PreservedParamSpec
+            {
+                Name = name,
+                SharedGuid = sharedGuid,
+                IsInstance = item.IsInstance,
+                OverwritesWithFormulaOrMap = !string.IsNullOrWhiteSpace(item.Formula)
+                                             || !string.IsNullOrWhiteSpace(item.InitialValue)
+            });
+        }
+
+        if (specs.Count == 0)
+            return null;
+
+        return FamilyProjectValuePreserver.Capture(projectDoc, family, specs);
+    }
+
+    /// <summary>
+    /// Добавляет предупреждения снимка проектных значений на <c>dryRun</c> только для параметров,
+    /// которые прошли валидацию в семействе и попали в <see cref="WriteOutcome.Batch"/>.
+    /// </summary>
+    private protected override void AfterFamilyDryRun(object? state, WriteOutcome outcome)
+    {
+        if (state is not FamilyProjectValuePreserver.ProjectValueSnapshot snapshot
+            || outcome.Batch.Changed.Count == 0)
+        {
+            return;
+        }
+
+        var plannedNames = new HashSet<string>(
+            outcome.Batch.Changed.Where(c => !string.IsNullOrWhiteSpace(c.Name)).Select(c => c.Name!),
+            StringComparer.OrdinalIgnoreCase);
+        var emitted = new HashSet<string>(outcome.Warnings, StringComparer.Ordinal);
+        foreach (var (paramName, warn) in snapshot.PreviewWarningsByParam)
+        {
+            if (plannedNames.Contains(paramName) && emitted.Add(warn))
+                outcome.Warnings.Add(warn);
+        }
+    }
+
+    /// <summary>
+    /// Восстанавливает/переносит сохранённые проектные значения после успешного <c>LoadFamily</c>
+    /// для фактически добавленных параметров.
+    /// </summary>
+    private protected override void AfterFamilyLoadBack(
+        Document projectDoc,
+        string familyName,
+        object? state,
+        WriteOutcome outcome)
+    {
+        if (state is not FamilyProjectValuePreserver.ProjectValueSnapshot snapshot)
+            return;
+
+        var addedNames = new HashSet<string>(
+            outcome.Batch.Changed.Where(c => !string.IsNullOrWhiteSpace(c.Name)).Select(c => c.Name!),
+            StringComparer.OrdinalIgnoreCase);
+
+        // Оставляем в снимке только реально добавленные параметры (исключая отклонённые из-за ошибок).
+        snapshot.ToRestore.RemoveAll(v => !addedNames.Contains(v.ParamName));
+        snapshot.CrossScopeToRestore.RemoveAll(v => !addedNames.Contains(v.ParamName));
+        snapshot.HeterogeneousConflicts.RemoveAll(c => !addedNames.Contains(c.ParamName));
+
+        var emitted = new HashSet<string>(outcome.Warnings, StringComparer.Ordinal);
+        foreach (var (paramName, warn) in snapshot.OverwriteWarningsByParam)
+        {
+            if (addedNames.Contains(paramName) && emitted.Add(warn))
+                outcome.Warnings.Add(warn);
+        }
+
+        foreach (var (paramName, warn) in snapshot.ScopeConflictWarningsByParam)
+        {
+            if (addedNames.Contains(paramName) && emitted.Add(warn))
+                outcome.Warnings.Add(warn);
+        }
+
+        FamilyProjectValuePreserver.RestoreAfterLoadBack(
+            projectDoc,
+            Transactions,
+            familyName,
+            snapshot,
+            outcome.Warnings);
+    }
+
     private static ExternalDefinition? ResolveSharedDefinition(
         AgentFamilySession session,
         string name,

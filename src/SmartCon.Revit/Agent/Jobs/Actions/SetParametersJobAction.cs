@@ -43,6 +43,11 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
         {
             // values[] form: several {select, value} groups in ONE job - one
             // preview and one apply instead of 2N calls (S.47, #532).
+            // Перекрывающиеся селекторы разрешаем по правилу last-rule-wins, чтобы
+            // позднее уточняющее правило (например, familyNames поверх categoryNames)
+            // переопределяло раннее без ложного job_preview_stale.
+            var unitIndexByTarget = new Dictionary<string, int>(StringComparer.Ordinal);
+            var overriddenCount = 0;
             for (var index = 0; index < spec.Values.Count; index++)
             {
                 var entry = spec.Values[index];
@@ -57,17 +62,26 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
                 var entryError = ExpandSelection(
                     context, spec, entry.Select!, entry.Value ?? string.Empty,
                     parameterKey, resolveName, scope, allowUnverified,
-                    remaining, index, warnings, units);
+                    remaining, index, warnings, units, unitIndexByTarget, ref overriddenCount);
                 if (entryError is not null)
                     return ExpansionFail(entryError.Value.Code, "values[" + index + "]: " + entryError.Value.Detail);
+            }
+
+            if (overriddenCount > 0)
+            {
+                warnings.Add("values[]: " + overriddenCount +
+                             " element(s)/type(s) matched multiple rules; applied last-rule-wins " +
+                             "(later entry overrides earlier one).");
             }
         }
         else
         {
+            var unusedIndexMap = new Dictionary<string, int>(StringComparer.Ordinal);
+            var unusedOverrides = 0;
             var singleError = ExpandSelection(
                 context, spec, spec.Select!, spec.Value ?? string.Empty,
                 parameterKey, resolveName, scope, allowUnverified,
-                MaxUnits, null, warnings, units);
+                MaxUnits, null, warnings, units, unusedIndexMap, ref unusedOverrides);
             if (singleError is not null)
                 return ExpansionFail(singleError.Value.Code, singleError.Value.Detail);
         }
@@ -85,9 +99,9 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
     }
 
     /// <summary>
-    /// One {select, value} pair of the spec (the classic form has exactly one;
-    /// values[] has several). Appends units, reports per-pair problems through
-    /// warnings; a broken selector returns a typed error for the whole expansion.
+    /// Разворачивает одну пару <c>{select, value}</c> спецификации в список юнитов.
+    /// При использовании <c>values[]</c> перекрывающиеся целевые элементы/типы дедуплицируются
+    /// по правилу last-rule-wins (<paramref name="unitIndexByTarget"/>), чтобы избежать самоконфликта <c>job_preview_stale</c>.
     /// </summary>
     private (string Code, string Detail)? ExpandSelection(
         JobActionContext context,
@@ -101,7 +115,9 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
         int cap,
         int? valuesIndex,
         List<string> warnings,
-        List<JobUnit> units)
+        List<JobUnit> units,
+        Dictionary<string, int> unitIndexByTarget,
+        ref int overriddenCount)
     {
         var where = valuesIndex.HasValue ? "values[" + valuesIndex.Value + "].select" : "select";
         if (!TryResolveCategories(context.Document, select, out var categoryIds, out var categoryError))
@@ -143,10 +159,13 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
                 context.Document, element, resolveName, spec.SharedParameterGuid, scope);
             if (!resolution.Ok)
                 missing++;
-            units.Add(new JobUnit
+
+            var ownerUniqueId = resolution.Ok && resolution.IsTypeScope
+                ? resolution.Parameter!.Element?.UniqueId
+                : null;
+            var newUnit = new JobUnit
             {
-                // The values[] form may aim several values at one element: the
-                // entry index keeps the unit keys distinct.
+                // Индекс правила values[] сохраняем в UnitKey для прозрачности, а дубли по одной цели заменяем ниже.
                 UnitKey = element.UniqueId + "|" + parameterKey + "|" + scope +
                           (valuesIndex.HasValue ? "|v" + valuesIndex.Value : string.Empty),
                 Label = FormatUnitLabel(
@@ -159,9 +178,7 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
                 {
                     ElementId = element.Id.GetValue(),
                     UniqueId = element.UniqueId,
-                    OwnerUniqueId = resolution.Ok && resolution.IsTypeScope
-                        ? resolution.Parameter!.Element?.UniqueId
-                        : null,
+                    OwnerUniqueId = ownerUniqueId,
                     Parameter = spec.Parameter,
                     SharedParameterGuid = spec.SharedParameterGuid,
                     BuiltInParameter = spec.BuiltInParameter,
@@ -172,7 +189,22 @@ public sealed partial class SetParametersJobAction : RevitJobActionBase
                     Error = resolution.Ok ? null : resolution.Reason + " " + ResolutionHint,
                     AllowUnverifiedClassification = allowUnverified
                 })
-            });
+            };
+
+            // Ключ дедупликации опирается на реальный целевой элемент записи (для scope=type — сам ElementType).
+            var targetUniqueId = !string.IsNullOrEmpty(ownerUniqueId) ? ownerUniqueId! : element.UniqueId;
+            var dedupeKey = targetUniqueId + "|" + parameterKey + "|" + scope;
+            if (valuesIndex.HasValue && unitIndexByTarget.TryGetValue(dedupeKey, out var existingIndex))
+            {
+                units[existingIndex] = newUnit;
+                overriddenCount++;
+            }
+            else
+            {
+                if (valuesIndex.HasValue)
+                    unitIndexByTarget[dedupeKey] = units.Count;
+                units.Add(newUnit);
+            }
         }
 
         if (missing > 0)

@@ -80,12 +80,13 @@ public sealed partial class MapFamilyParametersJobAction
             }
 
             var previewWarnings = new List<string>(plan.Warnings);
-            // Предупреждаем на Preview, если createTarget перезапишет уже заполненные проектные значения.
+            // Предупреждаем на Preview, если createTarget перезапишет проектные значения или вызовет конфликт scope.
             var previewCreateSpecs = BuildCreateTargetPreservedSpecs(context.Document, plan);
             if (previewCreateSpecs.Count > 0)
             {
                 var snap = FamilyProjectValuePreserver.Capture(context.Document, family, previewCreateSpecs);
-                previewWarnings.AddRange(snap.OverwriteWarnings);
+                foreach (var warn in snap.OverwriteWarnings.Concat(snap.ScopeConflictWarnings).Distinct(StringComparer.Ordinal))
+                    previewWarnings.Add(warn);
             }
 
             if (plan.Entries.Any(entry => entry.Scope == "instance"))
@@ -243,7 +244,8 @@ public sealed partial class MapFamilyParametersJobAction
             if (applyCreateSpecs.Count > 0)
             {
                 var snap = FamilyProjectValuePreserver.Capture(context.Document, familyForEdit, applyCreateSpecs);
-                applyWarnings.AddRange(snap.OverwriteWarnings);
+                foreach (var warn in snap.OverwriteWarnings.Concat(snap.ScopeConflictWarnings).Distinct(StringComparer.Ordinal))
+                    applyWarnings.Add(warn);
             }
 
             using var transaction = new Transaction(session.FamilyDoc, "SmartCon job: map_family_parameters");

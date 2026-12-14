@@ -239,6 +239,111 @@ public sealed partial class AgentFamilyAddScopeJobTests : RevitApiTest
         await Assert.That(Doc.Application.Documents.Cast<Document>().Count()).IsEqualTo(1);
     }
 
+    /// <summary>
+    /// Регрессия по реальной модели ХС: попытка переключить область видимости встроенного BuiltInParameter
+    /// (например, «Группа модели» / <see cref="BuiltInParameter.ALL_MODEL_MODEL"/>) через
+    /// <c>set_family_parameter_scope</c> обязана отклоняться уже на этапе Preview, не обещая Apply.
+    /// </summary>
+    [Test]
+    public async Task ScopeJob_BuiltInParameter_FailsOnPreviewInsteadOfPromisingApply()
+    {
+        const string familyName = FamilyPrefix + "BuiltInScope_1";
+        var seed = FamilySeed.Create(Application, Doc, familyName, out var reason);
+        if (seed is null)
+            Skip.Test(reason ?? "Family template or family document creation is unavailable");
+        _seeds.Add(seed!);
+
+        var modelParamName = LabelUtils.GetLabelFor(BuiltInParameter.ALL_MODEL_MODEL);
+        var spec =
+            "{\"select\":{\"familyNames\":[\"" + familyName + "\"],\"placedOnly\":false}," +
+            "\"parameterRef\":{\"name\":\"" + modelParamName + "\"},\"isInstance\":true}";
+
+        var preview = Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "set_family_parameter_scope",
+                Mode = JobMode.Preview,
+                SpecJson = spec,
+                Options = Options()
+            },
+            Doc);
+        await Assert.That(preview.Success).IsTrue();
+        var jobId = preview.Job!.JobId;
+        Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(3));
+
+        var previewRecord = await Store.GetAsync(jobId, CancellationToken.None);
+        await Assert.That(previewRecord!.State).IsEqualTo(JobState.PreviewReady);
+        var previewData = JobJson.Deserialize<JobPreview>(previewRecord.PreviewJson)!;
+        await Assert.That(previewData.WillChangeCount).IsEqualTo(0);
+        await Assert.That(previewData.FailedCount).IsEqualTo(1);
+
+        var items = await Store.LoadAllItemsAsync(jobId, CancellationToken.None);
+        await Assert.That(items[0].State).IsEqualTo(JobItemState.Failed);
+        await Assert.That(items[0].ErrorCode).IsEqualTo("family_scope_invalid");
+        await Assert.That(items[0].ErrorDetail ?? string.Empty).Contains("BuiltInParameter");
+    }
+
+    /// <summary>
+    /// Проверяет запрет перевода Image-параметра в instance-scope уже на этапе Preview
+    /// (Revit API запрещает <c>MakeInstance</c> для <see cref="SpecTypeId.Reference.Image"/>).
+    /// </summary>
+    [Test]
+    public async Task ScopeJob_ImageParameterToInstance_FailsOnPreviewInsteadOfPromisingApply()
+    {
+        const string familyName = FamilyPrefix + "ImageScope_1";
+        const string imageParamName = "SC_PreviewImage";
+        var seed = FamilySeed.Create(Application, Doc, familyName, out var reason);
+        if (seed is null)
+            Skip.Test(reason ?? "Family template or family document creation is unavailable");
+        _seeds.Add(seed!);
+
+        // Добавляем в тестовое семейство типовой параметр типа Image и перезагружаем семейство.
+        var family = (Autodesk.Revit.DB.Family)Doc.GetElement(SmartCon.Core.Compatibility.ElementIdCompat.Create(seed!.FamilyId))!;
+        var familyDoc = Doc.EditFamily(family);
+        try
+        {
+            using var tx = new Transaction(familyDoc, "Add image type parameter");
+            tx.Start();
+            familyDoc.FamilyManager.AddParameter(imageParamName, GroupTypeId.IdentityData, SpecTypeId.Reference.Image, isInstance: false);
+            tx.Commit();
+            familyDoc.LoadFamily(Doc, new SmartCon.Revit.Agent.Tools.Families.AgentFamilyLoadOptions());
+        }
+        finally
+        {
+            familyDoc.Close(false);
+        }
+
+        var spec =
+            "{\"select\":{\"familyNames\":[\"" + familyName + "\"],\"placedOnly\":false}," +
+            "\"parameterRef\":{\"name\":\"" + imageParamName + "\"},\"isInstance\":true}";
+
+        var preview = Runner.Start(
+            new JobSpec
+            {
+                DocumentId = DocumentId,
+                Action = "set_family_parameter_scope",
+                Mode = JobMode.Preview,
+                SpecJson = spec,
+                Options = Options()
+            },
+            Doc);
+        await Assert.That(preview.Success).IsTrue();
+        var jobId = preview.Job!.JobId;
+        Runner.RunToCompletion(Doc, TimeSpan.FromMinutes(3));
+
+        var previewRecord = await Store.GetAsync(jobId, CancellationToken.None);
+        await Assert.That(previewRecord!.State).IsEqualTo(JobState.PreviewReady);
+        var previewData = JobJson.Deserialize<JobPreview>(previewRecord.PreviewJson)!;
+        await Assert.That(previewData.WillChangeCount).IsEqualTo(0);
+        await Assert.That(previewData.FailedCount).IsEqualTo(1);
+
+        var items = await Store.LoadAllItemsAsync(jobId, CancellationToken.None);
+        await Assert.That(items[0].State).IsEqualTo(JobItemState.Failed);
+        await Assert.That(items[0].ErrorCode).IsEqualTo("family_scope_invalid");
+        await Assert.That(items[0].ErrorDetail ?? string.Empty).Contains("Image data type");
+    }
+
     private bool SeedFamilies()
     {
         for (var index = 1; index <= FamilyCount; index++)

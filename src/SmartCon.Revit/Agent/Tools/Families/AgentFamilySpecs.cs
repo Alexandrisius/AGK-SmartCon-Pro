@@ -423,6 +423,8 @@ internal static class AgentFamilySpecs
         if (SpecTypeId.Int.Integer.Equals(spec)) return "integer";
         if (SpecTypeId.String.Text.Equals(spec)) return "text";
         if (SpecTypeId.Reference.Material.Equals(spec)) return "material";
+        // Параметр типа Image: Revit запрещает переводить его в instance-scope.
+        if (SpecTypeId.Reference.Image.Equals(spec)) return "image";
 
         return SpecKey(spec) switch
         {
@@ -444,6 +446,7 @@ internal static class AgentFamilySpecs
             "text" => "text",
             "string" => "text",
             "material" => "material",
+            "image" => "image",
             _ => spec.TypeId ?? "unknown"
         };
     }

@@ -418,6 +418,13 @@ public sealed class GetFamilyParametersTool : AgentReadToolBase
                             // tripped the compact-contract parity test.
                             ["isDeterminedByFormula"] = parameter.IsDeterminedByFormula
                         };
+                        if (parameter.IsBuiltIn)
+                        {
+                            // Помечаем встроенные параметры Revit даже в compact-режиме,
+                            // чтобы не путать их с пользовательскими необщими параметрами семейства.
+                            row["isBuiltIn"] = true;
+                        }
+
                         if (parameter.IsDeterminedByFormula
                             && !string.IsNullOrEmpty(parameter.Formula))
                         {

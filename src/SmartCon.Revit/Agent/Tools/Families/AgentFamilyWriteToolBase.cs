@@ -97,6 +97,9 @@ public abstract class AgentFamilyWriteToolBase : AgentWriteToolBase
                 return;
             }
 
+            // Снимаем read-only снимок состояния проекта ДО открытия и перезагрузки семейства (если нужно тулу).
+            var preEditState = BeforeFamilyEdit(document, familyForEdit, args, outcome, dryRun);
+
             session = AgentFamilySession.Open(document, familyForEdit, outcome, Context);
             if (session is null)
                 return;
@@ -190,7 +193,11 @@ public abstract class AgentFamilyWriteToolBase : AgentWriteToolBase
             outcome.ModelChanged = false;
 
             if (dryRun || outcome.AffectedCount == 0)
+            {
+                if (dryRun)
+                    AfterFamilyDryRun(preEditState, outcome);
                 return;
+            }
 
             if (!session.TryLoadBack(outcome))
             {
@@ -200,6 +207,9 @@ public abstract class AgentFamilyWriteToolBase : AgentWriteToolBase
                 outcome.Items.Clear();
                 return;
             }
+
+            // Пост-обработка на стороне проекта после успешного LoadFamily (например, восстановление проектных значений).
+            AfterFamilyLoadBack(document, session.FamilyName, preEditState, outcome);
 
             outcome.ModelChanged = true;
 
@@ -287,6 +297,37 @@ public abstract class AgentFamilyWriteToolBase : AgentWriteToolBase
 
             outcome.Data["sections"] = sections;
         }
+    }
+
+    /// <summary>
+    /// Необязательный перехватчик ДО открытия документа семейства (например, для снимка существующих
+    /// проектных значений параметров до <c>LoadFamily</c>). По умолчанию ничего не делает.
+    /// </summary>
+    private protected virtual object? BeforeFamilyEdit(
+        Document projectDoc,
+        RevitFamily family,
+        JsonElement args,
+        WriteOutcome outcome,
+        bool dryRun) => null;
+
+    /// <summary>
+    /// Необязательный перехватчик ПОСЛЕ завершения <c>dryRun</c> (когда уже известен список
+    /// валидных изменений в <see cref="WriteOutcome.Batch"/>). По умолчанию ничего не делает.
+    /// </summary>
+    private protected virtual void AfterFamilyDryRun(object? state, WriteOutcome outcome)
+    {
+    }
+
+    /// <summary>
+    /// Необязательный перехватчик СРАЗУ ПОСЛЕ успешной перезагрузки семейства в проект (<c>LoadFamily</c>)
+    /// и ДО read-back верификации. По умолчанию ничего не делает.
+    /// </summary>
+    private protected virtual void AfterFamilyLoadBack(
+        Document projectDoc,
+        string familyName,
+        object? state,
+        WriteOutcome outcome)
+    {
     }
 
     /// <summary>

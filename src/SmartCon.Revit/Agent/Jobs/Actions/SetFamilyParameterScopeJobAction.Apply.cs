@@ -62,6 +62,14 @@ public sealed partial class SetFamilyParameterScopeJobAction
 
             var current = parameter.IsInstance ? "instance" : "type";
             var target = args.IsInstance ? "instance" : "type";
+            if (!string.Equals(current, target, StringComparison.Ordinal))
+            {
+                // Проверяем детерминированные запреты Revit API ещё на Preview, чтобы не обещать изменения для BuiltIn/Reporting/Image.
+                var scopeRestriction = ValidateScopeSwitchAllowed(parameter, args.IsInstance, session.FamilyName);
+                if (scopeRestriction is not null)
+                    return Fail(FamilyScopeInvalid, scopeRestriction);
+            }
+
             return new JobUnitPreview
             {
                 Skipped = string.Equals(current, target, StringComparison.Ordinal),
@@ -199,6 +207,10 @@ public sealed partial class SetFamilyParameterScopeJobAction
                     UndoJson = preview.UndoJson
                 };
             }
+
+            var applyRestriction = ValidateScopeSwitchAllowed(parameter, args.IsInstance, session.FamilyName);
+            if (applyRestriction is not null)
+                return ApplyFail(FamilyScopeInvalid, applyRestriction);
 
             var undo = new SetScopeUndoPlan
             {
@@ -456,6 +468,42 @@ public sealed partial class SetFamilyParameterScopeJobAction
                               Path.GetFileName(backupPath!) + "]"
             };
         }
+    }
+
+    /// <summary>
+    /// Проверяет детерминированные запреты Revit API на переключение <c>type ↔ instance</c>
+    /// до запуска транзакции и до этапа Apply (встроенные BuiltInParameter, reporting-параметры и image-параметры).
+    /// </summary>
+    private static string? ValidateScopeSwitchAllowed(
+        FamilyParameter parameter,
+        bool targetIsInstance,
+        string familyName)
+    {
+        var name = parameter.Definition.Name;
+        if (AgentFamilyReader.IsBuiltIn(parameter))
+        {
+            return "Parameter '" + name + "' in family '" + familyName +
+                   "' is a Revit BuiltInParameter — its type/instance scope is fixed by Revit and cannot be switched. " +
+                   "[Action: do not call set_family_parameter_scope on built-in parameters; if a formula locks its value, " +
+                   "clear or edit the formula with set_family_formula]";
+        }
+
+        if (!targetIsInstance && parameter.IsReporting)
+        {
+            return "Parameter '" + name + "' in family '" + familyName +
+                   "' is a reporting parameter — Revit requires reporting parameters to stay instance-scoped. " +
+                   "[Action: keep it as instance or make it non-reporting in the Family Editor first]";
+        }
+
+        if (targetIsInstance
+            && string.Equals(AgentFamilySpecs.SpecName(parameter.Definition), "image", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Parameter '" + name + "' in family '" + familyName +
+                   "' has Image data type — Revit does not allow switching an image parameter to instance scope. " +
+                   "[Action: keep it as a type parameter]";
+        }
+
+        return null;
     }
 
     private static JobUnitApply ApplyFail(string code, string detail) => new()

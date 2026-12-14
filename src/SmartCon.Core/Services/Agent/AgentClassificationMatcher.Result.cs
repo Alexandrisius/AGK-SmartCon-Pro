@@ -56,6 +56,20 @@ public sealed partial class AgentClassificationMatcher
                     continue;
                 }
 
+                // Если модель на Stage 1 выбрала честный отказ (__none__), не отправляем код в Proposed:
+                // возвращаем LowConfidence (или NoCandidates при отсутствии альтернатив) с явной причиной.
+                if (familyCodes.Count > 0
+                    && string.Equals(familyCodes[0].Id, AbstainId, StringComparison.Ordinal))
+                {
+                    AddAbstainedResult(
+                        type,
+                        familyCodes,
+                        table,
+                        "the model answered that none of the shortlisted entries fits the element",
+                        results);
+                    continue;
+                }
+
                 // A single code (the descent result) answers its types directly
                 // from the chain score; a one-option question would only invite
                 // guesses - unless the type went through the differentiation
@@ -102,10 +116,25 @@ public sealed partial class AgentClassificationMatcher
                     continue;
                 }
 
+                // Честный отказ модели на Stage 2 защищает от навязывания ложного кода при совпадении только прилагательного.
+                if (string.Equals(matches[0].Id, AbstainId, StringComparison.Ordinal))
+                {
+                    AddAbstainedResult(
+                        type,
+                        matches,
+                        table,
+                        "the model answered that none of the shortlisted entries fits the type",
+                        results);
+                    continue;
+                }
+
+                var realTypeMatches = matches
+                    .Where(match => !string.Equals(match.Id, AbstainId, StringComparison.Ordinal))
+                    .ToArray();
                 var chainApplied = chainScores.TryGetValue(family.Key, out var familyChain)
-                    ? System.Math.Min(matches[0].Score, familyChain)
-                    : matches[0].Score;
-                AddResult(type, matches[0], matches, chainApplied, table, options, results, alreadySet);
+                    ? System.Math.Min(realTypeMatches[0].Score, familyChain)
+                    : realTypeMatches[0].Score;
+                AddResult(type, realTypeMatches[0], realTypeMatches, chainApplied, table, options, results, alreadySet);
             }
         }
 

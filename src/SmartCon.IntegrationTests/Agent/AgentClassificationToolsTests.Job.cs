@@ -315,4 +315,40 @@ public sealed partial class AgentClassificationToolsTests
         await Assert.That(applied.Error).IsNull();
         await Assert.That(CodeOfWallType(typeId)).IsEqualTo("20.10.10");
     }
+
+    /// <summary>
+    /// Регрессия по реальной модели ХС: когда в <c>values[]</c> более поздний селектор перекрывает
+    /// элемент/тип из более раннего селектора (например, точечный тип поверх целой категории),
+    /// <see cref="SetParametersJobAction"/> применяет правило last-rule-wins без дублей и без <c>job_preview_stale</c>.
+    /// </summary>
+    [Test]
+    public async Task Job_ValuesOverlappingSelectors_AppliesLastRuleWinsWithoutPreviewStale()
+    {
+        var wallIds = SeedWalls(2);
+        if (wallIds.Count < 1)
+            Skip.Test("В шаблоне проекта по умолчанию не удалось создать стены");
+        await Assert.That(Load(SampleFile("job-table.txt"), dryRun: false).Success).IsTrue();
+        CreateJobRunner();
+        var typeId = FirstWallTypeId();
+
+        var spec =
+            "{\"builtInParameter\":\"UNIFORMAT_CODE\",\"scope\":\"type\",\"values\":[" +
+            "{\"select\":{\"categoryNames\":[\"OST_Walls\"]},\"value\":\"10.10.10\"}," +
+            "{\"select\":{\"typeIds\":[" + typeId.GetValue() + "]},\"value\":\"20.10.10\"}]}";
+
+        var job = await PreviewJob(spec);
+        var preview = PreviewOf(job);
+        var items = await ItemsOf(job);
+
+        // Перекрывшийся тип должен остаться одним юнитом с последним правилом и предупреждением last-rule-wins.
+        await Assert.That(items.Count).IsEqualTo(1);
+        await Assert.That(preview.Warnings.Any(w => w.Contains("last-rule-wins"))).IsTrue();
+
+        var applied = ApplyJob(job, spec);
+        await Assert.That(applied.Error).IsNull();
+        var done = await ItemsOf(job);
+        await Assert.That(done.All(item => item.State is JobItemState.Done or JobItemState.Skipped)).IsTrue();
+        await Assert.That(done.Count(item => item.ErrorCode == JobErrorCodes.PreviewStale)).IsEqualTo(0);
+        await Assert.That(CodeOfWallType(typeId)).IsEqualTo("20.10.10");
+    }
 }
