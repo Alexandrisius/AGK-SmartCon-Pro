@@ -125,6 +125,13 @@
     <InternalsVisibleTo Include="SmartCon.Tests" />
   </ItemGroup>
 
+  <!-- Встроенные семейства тёплого пола (отвод, калач и маркер расхода) для автономной работы без внешних библиотек. -->
+  <ItemGroup>
+    <EmbeddedResource Include="FloorHeating\Resources\adsk_pex_elbow.rfa" LogicalName="SmartCon.FloorHeating.adsk_pex_elbow.rfa" />
+    <EmbeddedResource Include="FloorHeating\Resources\adsk_pex_uturn.rfa" LogicalName="SmartCon.FloorHeating.adsk_pex_uturn.rfa" />
+    <EmbeddedResource Include="FloorHeating\Resources\agk_floor_heating_marker.rfa" LogicalName="SmartCon.FloorHeating.agk_floor_heating_marker.rfa" />
+  </ItemGroup>
+
   <!-- Agent (Phase 0+) requires Revit 2023+ APIs (ForgeTypeId-era parameter and unit APIs).
        Older configurations exclude the whole Agent folder. -->
   <ItemGroup Condition="'$(RevitVersion)' == '2019' Or '$(RevitVersion)' == '2021' Or '$(RevitVersion)' == '2022'">

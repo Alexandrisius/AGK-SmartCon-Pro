@@ -40,6 +40,7 @@ using SmartCon.Revit.Events;
 using SmartCon.Revit.Family;
 using SmartCon.Revit.FamilyManager;
 using SmartCon.Revit.Fittings;
+using SmartCon.Revit.FloorHeating;
 using SmartCon.Revit.Network;
 using SmartCon.Revit.Navigation;
 using SmartCon.Revit.Parameters;
@@ -117,6 +118,12 @@ public static partial class ServiceRegistrar
         services.AddSingleton<IFittingMapper, FittingMapper>();
         services.AddSingleton<IFittingInsertService, RevitFittingInsertService>();
         services.AddSingleton<IFittingChainResolver, FittingChainResolver>();
+
+        // --- FloorHeating (нативное Rust-ядро agk_fh_core.dll через Anti-Corruption Layer) ---
+        services.AddSingleton<IFloorHeatingCoreAdapter, SmartCon.Core.Services.FloorHeating.FloorHeatingCoreAdapter>();
+        services.AddSingleton<IFloorHeatingPhysicsCalculator, SmartCon.Core.Services.FloorHeating.FloorHeatingHydraulicsEngine>();
+        services.AddSingleton<IFloorHeatingFamilyProvider, RevitFloorHeatingFamilyProvider>();
+        services.AddSingleton<IFloorHeatingLayoutBuilder, RevitFloorHeatingLayoutBuilder>();
 
         // --- FamilyManager Validation (Import Validation Gate) ---
         services.AddSingleton<IFamilyValidationEngine, FamilyValidationEngine>();

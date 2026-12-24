@@ -126,4 +126,9 @@
     <ProjectReference Include="..\SmartCon.Agent\SmartCon.Agent.csproj" />
   </ItemGroup>
 
+  <!-- Эталонные JSON-фикстуры ядра AGK.FloorHeating.Core для интеграционных тестов построения труб в Revit. -->
+  <ItemGroup>
+    <None Include="FloorHeating\Fixtures\*.json" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

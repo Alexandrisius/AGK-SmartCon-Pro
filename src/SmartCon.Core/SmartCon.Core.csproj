@@ -32,4 +32,10 @@
     <PackageReference Include="Microsoft.Data.Sqlite" />
   </ItemGroup>
 
+  <!-- Нативное Rust-ядро расчёта тёплого пола (x64, +crt-static, 0 зависимостей от vcruntime).
+       Копируется рядом с выходной сборкой только если DLL присутствует локально (файл в .gitignore). -->
+  <ItemGroup Condition="Exists('Native\win-x64\agk_fh_core.dll')">
+    <Content Include="Native\win-x64\agk_fh_core.dll" Link="agk_fh_core.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
 </Project>

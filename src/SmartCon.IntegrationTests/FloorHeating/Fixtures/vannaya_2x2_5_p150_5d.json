@@ -1,0 +1,977 @@
+{
+  "success": true,
+  "circuits": [
+    {
+      "circuitIndex": 0,
+      "zoneId": "vannaya_2x2_5",
+      "primitives": [
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1100,
+            "y": -150
+          },
+          "endPoint": {
+            "x": 1100,
+            "y": -29.999999999999986
+          },
+          "sourceEdgeId": 0,
+          "role": "TransitSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1180,
+            "y": -29.999999999999986
+          },
+          "radiusMm": 80,
+          "startAngleRad": 3.141592653589793,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1180,
+            "y": 50.000000000000014
+          },
+          "endPoint": {
+            "x": 1870,
+            "y": 50
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1870,
+            "y": 130
+          },
+          "radiusMm": 80,
+          "startAngleRad": -1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1950,
+            "y": 130
+          },
+          "endPoint": {
+            "x": 1950,
+            "y": 2370
+          },
+          "sourceEdgeId": 1,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1870,
+            "y": 2370
+          },
+          "radiusMm": 80,
+          "startAngleRad": 0,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1870,
+            "y": 2450
+          },
+          "endPoint": {
+            "x": 130,
+            "y": 2450
+          },
+          "sourceEdgeId": 2,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 130,
+            "y": 2370
+          },
+          "radiusMm": 80,
+          "startAngleRad": 1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 50,
+            "y": 2370
+          },
+          "endPoint": {
+            "x": 50,
+            "y": 130
+          },
+          "sourceEdgeId": 3,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 130,
+            "y": 130
+          },
+          "radiusMm": 80,
+          "startAngleRad": 3.141592653589793,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 129.99999999999997,
+            "y": 50
+          },
+          "endPoint": {
+            "x": 720,
+            "y": 50
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 720,
+            "y": 130
+          },
+          "radiusMm": 80,
+          "startAngleRad": -1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 800,
+            "y": 130
+          },
+          "endPoint": {
+            "x": 800,
+            "y": 267.5
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 882.5,
+            "y": 267.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 3.141592653589793,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 882.5,
+            "y": 350
+          },
+          "endPoint": {
+            "x": 1567.5,
+            "y": 350
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1567.5,
+            "y": 432.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": -1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1650,
+            "y": 432.5
+          },
+          "endPoint": {
+            "x": 1650,
+            "y": 2067.5
+          },
+          "sourceEdgeId": 1,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1567.5,
+            "y": 2067.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 0,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1567.5,
+            "y": 2150
+          },
+          "endPoint": {
+            "x": 432.5,
+            "y": 2150
+          },
+          "sourceEdgeId": 2,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 432.5,
+            "y": 2067.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 350,
+            "y": 2067.5
+          },
+          "endPoint": {
+            "x": 350,
+            "y": 732.5
+          },
+          "sourceEdgeId": 3,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 432.5,
+            "y": 732.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 3.141592653589793,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 432.5,
+            "y": 650
+          },
+          "endPoint": {
+            "x": 1267.5,
+            "y": 650
+          },
+          "sourceEdgeId": 3,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1267.5,
+            "y": 732.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": -1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1350,
+            "y": 732.5
+          },
+          "endPoint": {
+            "x": 1350,
+            "y": 1767.5
+          },
+          "sourceEdgeId": 1,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1267.5,
+            "y": 1767.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 0,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1267.5,
+            "y": 1850
+          },
+          "endPoint": {
+            "x": 732.5,
+            "y": 1850
+          },
+          "sourceEdgeId": 2,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 732.5,
+            "y": 1767.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 650,
+            "y": 1767.5
+          },
+          "endPoint": {
+            "x": 650,
+            "y": 1032.5
+          },
+          "sourceEdgeId": 3,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 732.5,
+            "y": 1032.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 3.141592653589793,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 732.5,
+            "y": 950
+          },
+          "endPoint": {
+            "x": 967.5,
+            "y": 950
+          },
+          "sourceEdgeId": 3,
+          "role": "LoopSupply"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 967.5,
+            "y": 1032.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": -1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "CenterTurn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1050,
+            "y": 1032.5
+          },
+          "endPoint": {
+            "x": 1050,
+            "y": 1470
+          },
+          "sourceEdgeId": 1,
+          "role": "CenterTurn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 970,
+            "y": 1470
+          },
+          "radiusMm": 80,
+          "startAngleRad": 0,
+          "sweepAngleRad": 4.037257447447658,
+          "isOmegaOrS": true,
+          "isRadiusViolation": false,
+          "role": "CenterTurn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 870,
+            "y": 1345.100040032032
+          },
+          "radiusMm": 80,
+          "startAngleRad": 0.8956647938578651,
+          "sweepAngleRad": -0.895664793857865,
+          "isOmegaOrS": true,
+          "isRadiusViolation": false,
+          "role": "CenterTurn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 950,
+            "y": 1345.100040032032
+          },
+          "endPoint": {
+            "x": 950,
+            "y": 1180
+          },
+          "sourceEdgeId": 3,
+          "role": "CenterTurn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 870,
+            "y": 1180
+          },
+          "radiusMm": 80,
+          "startAngleRad": 0,
+          "sweepAngleRad": -3.4970138552800165,
+          "isOmegaOrS": true,
+          "isRadiusViolation": false,
+          "role": "CenterTurn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 720,
+            "y": 1235.6776436283003
+          },
+          "radiusMm": 80,
+          "startAngleRad": -0.35542120169022395,
+          "sweepAngleRad": 0.35542120169022345,
+          "isOmegaOrS": true,
+          "isRadiusViolation": false,
+          "role": "CenterTurn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 800,
+            "y": 1235.6776436283003
+          },
+          "endPoint": {
+            "x": 800,
+            "y": 1617.5
+          },
+          "sourceEdgeId": 3,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 882.5,
+            "y": 1617.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 3.141592653589793,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 882.5,
+            "y": 1700
+          },
+          "endPoint": {
+            "x": 1117.5,
+            "y": 1700
+          },
+          "sourceEdgeId": 2,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1117.5,
+            "y": 1617.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 1.5707963267948966,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1200,
+            "y": 1617.5
+          },
+          "endPoint": {
+            "x": 1200,
+            "y": 882.5
+          },
+          "sourceEdgeId": 1,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1117.5,
+            "y": 882.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 0,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1117.5,
+            "y": 800
+          },
+          "endPoint": {
+            "x": 582.5,
+            "y": 800
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 582.5,
+            "y": 882.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": -1.5707963267948966,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 500,
+            "y": 882.5
+          },
+          "endPoint": {
+            "x": 500,
+            "y": 1917.5
+          },
+          "sourceEdgeId": 3,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 582.5,
+            "y": 1917.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 3.141592653589793,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 582.5,
+            "y": 2000
+          },
+          "endPoint": {
+            "x": 1417.5,
+            "y": 2000
+          },
+          "sourceEdgeId": 2,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1417.5,
+            "y": 1917.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 1.5707963267948966,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1500,
+            "y": 1917.5
+          },
+          "endPoint": {
+            "x": 1500,
+            "y": 582.5
+          },
+          "sourceEdgeId": 1,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1417.5,
+            "y": 582.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 0,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1417.5,
+            "y": 500
+          },
+          "endPoint": {
+            "x": 732.5,
+            "y": 500
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 732.5,
+            "y": 417.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 650,
+            "y": 417.5
+          },
+          "endPoint": {
+            "x": 650,
+            "y": 282.5
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 567.5,
+            "y": 282.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 0,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 567.5,
+            "y": 200
+          },
+          "endPoint": {
+            "x": 282.5,
+            "y": 200
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 282.5,
+            "y": 282.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": -1.5707963267948966,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 200,
+            "y": 282.5
+          },
+          "endPoint": {
+            "x": 200,
+            "y": 2217.5
+          },
+          "sourceEdgeId": 3,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 282.5,
+            "y": 2217.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 3.141592653589793,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 282.5,
+            "y": 2300
+          },
+          "endPoint": {
+            "x": 1717.5,
+            "y": 2300
+          },
+          "sourceEdgeId": 2,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1717.5,
+            "y": 2217.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 1.5707963267948966,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1800,
+            "y": 2217.5
+          },
+          "endPoint": {
+            "x": 1800,
+            "y": 282.5
+          },
+          "sourceEdgeId": 1,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1717.5,
+            "y": 282.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 0,
+          "sweepAngleRad": -1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 1717.5,
+            "y": 200
+          },
+          "endPoint": {
+            "x": 1032.5,
+            "y": 200
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "arc",
+          "center": {
+            "x": 1032.5,
+            "y": 117.5
+          },
+          "radiusMm": 82.5,
+          "startAngleRad": 1.5707963267948966,
+          "sweepAngleRad": 1.5707963267948966,
+          "isOmegaOrS": false,
+          "isRadiusViolation": false,
+          "role": "LoopReturn"
+        },
+        {
+          "kind": "line",
+          "startPoint": {
+            "x": 950,
+            "y": 117.50000000000001
+          },
+          "endPoint": {
+            "x": 950,
+            "y": -150
+          },
+          "sourceEdgeId": 0,
+          "role": "LoopReturn"
+        }
+      ],
+      "supplyPort": {
+        "x": 1100,
+        "y": -150
+      },
+      "returnPort": {
+        "x": 950,
+        "y": -150
+      },
+      "activeLengthMm": 33426.40994418122,
+      "internalTransitLengthMm": 120.00000000000001,
+      "externalTransitLengthMm": 0,
+      "heatingLengthInRoomMm": 33546.40994418122,
+      "totalLengthMm": 33546.40994418122
+    }
+  ],
+  "zones": [
+    {
+      "zoneId": "vannaya_2x2_5",
+      "circuitIndex": 0,
+      "polygon": {
+        "points": [
+          {
+            "x": 0,
+            "y": 0
+          },
+          {
+            "x": 2000,
+            "y": 0
+          },
+          {
+            "x": 2000,
+            "y": 2500
+          },
+          {
+            "x": 0,
+            "y": 2500
+          }
+        ]
+      },
+      "holes": [],
+      "areaMm2": 5000000
+    }
+  ],
+  "expansionJointLines": [],
+  "vanishZones": [],
+  "unreachableZones": [],
+  "diagnostics": [
+    {
+      "severity": "Warning",
+      "code": "TIGHT_BEND_MODE",
+      "message": "\u0422\u0435\u0441\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0433\u0438\u0431\u043A\u0438 (Manual5d: R_min=80 \u043C\u043C \u043F\u0440\u0438 p=150 \u043C\u043C, d_wall=50 \u043C\u043C): \u0431\u0443\u0434\u0443\u0442 \u043F\u0440\u0438\u043C\u0435\u043D\u0435\u043D\u044B \u043E\u043C\u0435\u0433\u0430-\u043F\u0435\u0442\u043B\u0438 / S-\u0441\u0432\u044F\u0437\u043A\u0438 / \u0437\u0430\u0449\u0438\u0442\u0430 \u0432\u043E\u0433\u043D\u0443\u0442\u044B\u0445 \u0443\u0433\u043B\u043E\u0432",
+      "location": null,
+      "measuredValue": null,
+      "limitValue": null
+    }
+  ],
+  "metrics": {
+    "totalPipeLengthM": 33.54640994418122,
+    "expectedLengthM": 33.29615651513333,
+    "lengthRatio": 1.0039119659047941,
+    "circuitLengthsM": [
+      33.54640994418122
+    ],
+    "circuitLengthSpreadPct": 0,
+    "properCrossingsLoopLoop": 0,
+    "properCrossingsTransitLoop": 0,
+    "minBranchClearanceMm": 90.00992192844228,
+    "clearanceViolations": 0,
+    "wallViolations": 0,
+    "minRadiusFactMm": 80,
+    "radiusViolations": 0,
+    "c1KinkCount": 0,
+    "maxParallelDevDeg": 0,
+    "lineCount": 33,
+    "arcCount": 34,
+    "arcLengthPct": 13.613938288408923,
+    "arcsPerRingVertex": 1.2142857142857142,
+    "globalCoveragePct": 98.83176787026,
+    "reachableCoveragePct": 98.83046348086349,
+    "maxWallGapMm": 203.90625,
+    "maxCenterGapMm": 447.8341513856109,
+    "localGapP95DevMm": 60.25535382746247,
+    "maxLocalGapDevMm": 201.6098803315881,
+    "localGapAnomalyCount": 23,
+    "areaConservationErrPct": 0,
+    "gridOffCorners": 0,
+    "minStraightBetweenArcsMm": 135,
+    "shortStraightBetweenArcsCount": 0,
+    "minArcChordMm": 28.28427124746194,
+    "totalTurnAngleDeg": 3203.363894705657,
+    "turn90Count": 30,
+    "omegaOrSBendCount": 4,
+    "maxZoneAspectRatio": 0,
+    "maxZoneSideMm": 0,
+    "calcTimeMs": 4.5357
+  },
+  "debug": null
+}

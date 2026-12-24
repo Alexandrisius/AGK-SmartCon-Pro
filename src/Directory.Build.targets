@@ -232,6 +232,22 @@
     </ItemGroup>
   </Target>
 
+  <!-- Внешнее замороженное ядро AGK.FloorHeating.Core лежит вне src/Directory.Build.props,
+       поэтому для конфигураций Debug.R19..Release.R26 .NET SDK не включает Optimize=true
+       (сборка ядра работает в 3.5-4x медленнее). Принудительно собираем его в Release
+       на прямых и транзитивных ProjectReference во всех проектах решения. -->
+  <Target Name="_SmartConForceReleaseForFloorHeatingCore"
+          AfterTargets="AssignProjectConfiguration"
+          BeforeTargets="ResolveProjectReferences">
+    <ItemGroup>
+      <ProjectReferenceWithConfiguration Update="@(ProjectReferenceWithConfiguration)"
+                                         Condition="'%(Filename)' == 'AGK.FloorHeating.Core'">
+        <SetConfiguration>Configuration=Release</SetConfiguration>
+        <AdditionalProperties>Optimize=true</AdditionalProperties>
+      </ProjectReferenceWithConfiguration>
+    </ItemGroup>
+  </Target>
+
   <Target Name="_SmartConRestoreRefsAfterMarkupCompile"
           AfterTargets="MarkupCompilePass1"
           Condition="'@(_SmartConOrigRefPathForMarkup)' != ''">

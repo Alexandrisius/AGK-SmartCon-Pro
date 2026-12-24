@@ -1,0 +1,663 @@
+{
+  "collector": {
+    "roomId": "R_3_539656",
+    "centerPoint": {
+      "x": -6265.82,
+      "y": 8000
+    },
+    "spanMm": 1400,
+    "portPitchMm": 50,
+    "outerLeadDepthMm": 0,
+    "forwardDir": null,
+    "collectorId": "C1",
+    "maxCircuits": null
+  },
+  "rooms": [
+    {
+      "roomId": "R_1_539650",
+      "boundary": {
+        "points": [
+          {
+            "x": -11565.82,
+            "y": 1130.89
+          },
+          {
+            "x": -8265.82,
+            "y": 1130.89
+          },
+          {
+            "x": -8265.82,
+            "y": 4330.89
+          },
+          {
+            "x": -11565.82,
+            "y": 4330.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    },
+    {
+      "roomId": "R_2_539653",
+      "boundary": {
+        "points": [
+          {
+            "x": -21065.82,
+            "y": 4730.89
+          },
+          {
+            "x": -21065.82,
+            "y": 1130.89
+          },
+          {
+            "x": -11565.82,
+            "y": 1130.89
+          },
+          {
+            "x": -11565.82,
+            "y": 5830.89
+          },
+          {
+            "x": -16165.82,
+            "y": 5830.89
+          },
+          {
+            "x": -16165.82,
+            "y": 4730.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    },
+    {
+      "roomId": "R_3_539656",
+      "boundary": {
+        "points": [
+          {
+            "x": -16165.82,
+            "y": 9130.89
+          },
+          {
+            "x": -16165.82,
+            "y": 5830.89
+          },
+          {
+            "x": -11565.82,
+            "y": 5830.89
+          },
+          {
+            "x": -11565.82,
+            "y": 4330.89
+          },
+          {
+            "x": -6265.82,
+            "y": 4330.89
+          },
+          {
+            "x": -6265.82,
+            "y": 9130.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": false,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    },
+    {
+      "roomId": "R_4_539659",
+      "boundary": {
+        "points": [
+          {
+            "x": -21065.82,
+            "y": 9130.89
+          },
+          {
+            "x": -21065.82,
+            "y": 4730.89
+          },
+          {
+            "x": -16165.82,
+            "y": 4730.89
+          },
+          {
+            "x": -16165.82,
+            "y": 9130.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    },
+    {
+      "roomId": "R_5_539662",
+      "boundary": {
+        "points": [
+          {
+            "x": -12365.82,
+            "y": 12030.89
+          },
+          {
+            "x": -21065.82,
+            "y": 12030.89
+          },
+          {
+            "x": -21065.82,
+            "y": 9130.89
+          },
+          {
+            "x": -12365.82,
+            "y": 9130.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    },
+    {
+      "roomId": "R_6_539665",
+      "boundary": {
+        "points": [
+          {
+            "x": -5765.82,
+            "y": 12030.89
+          },
+          {
+            "x": -12365.82,
+            "y": 12030.89
+          },
+          {
+            "x": -12365.82,
+            "y": 9130.89
+          },
+          {
+            "x": -5765.82,
+            "y": 9130.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    },
+    {
+      "roomId": "R_7_539668",
+      "boundary": {
+        "points": [
+          {
+            "x": -1265.82,
+            "y": 12030.89
+          },
+          {
+            "x": -5765.82,
+            "y": 12030.89
+          },
+          {
+            "x": -5765.82,
+            "y": 9130.89
+          },
+          {
+            "x": -1265.82,
+            "y": 9130.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    },
+    {
+      "roomId": "R_8_539671",
+      "boundary": {
+        "points": [
+          {
+            "x": -1265.82,
+            "y": 4330.89
+          },
+          {
+            "x": -1265.82,
+            "y": 9130.89
+          },
+          {
+            "x": -6265.82,
+            "y": 9130.89
+          },
+          {
+            "x": -6265.82,
+            "y": 4330.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    },
+    {
+      "roomId": "R_9_539674",
+      "boundary": {
+        "points": [
+          {
+            "x": -8265.82,
+            "y": 1130.89
+          },
+          {
+            "x": -1265.82,
+            "y": 1130.89
+          },
+          {
+            "x": -1265.82,
+            "y": 4330.89
+          },
+          {
+            "x": -8265.82,
+            "y": 4330.89
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 120000,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2,
+        "maxAllowedSpreadPct": 5,
+        "maxCenterGapMm": 350,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": false,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true
+      },
+      "isHeated": false,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": "C1"
+    }
+  ],
+  "doors": [
+    {
+      "id": "D_539398",
+      "roomA": "R_3_539656",
+      "roomB": "R_1_539650",
+      "origin": {
+        "x": -9915.82,
+        "y": 4330.89
+      },
+      "axis": {
+        "x": -1,
+        "y": 0
+      },
+      "spanStartMm": -650,
+      "spanEndMm": 650
+    },
+    {
+      "id": "D_539419",
+      "roomA": "R_3_539656",
+      "roomB": "R_9_539674",
+      "origin": {
+        "x": -7265.82,
+        "y": 4330.89
+      },
+      "axis": {
+        "x": -1,
+        "y": 0
+      },
+      "spanStartMm": -650,
+      "spanEndMm": 650
+    },
+    {
+      "id": "D_539457",
+      "roomA": "R_8_539671",
+      "roomB": "R_3_539656",
+      "origin": {
+        "x": -6265.82,
+        "y": 6230.89
+      },
+      "axis": {
+        "x": 0,
+        "y": 1
+      },
+      "spanStartMm": -650,
+      "spanEndMm": 650
+    },
+    {
+      "id": "D_539491",
+      "roomA": "R_7_539668",
+      "roomB": "R_8_539671",
+      "origin": {
+        "x": -3665.82,
+        "y": 9130.89
+      },
+      "axis": {
+        "x": -1,
+        "y": 0
+      },
+      "spanStartMm": -650,
+      "spanEndMm": 650
+    },
+    {
+      "id": "D_539515",
+      "roomA": "R_6_539665",
+      "roomB": "R_3_539656",
+      "origin": {
+        "x": -9315.82,
+        "y": 9130.89
+      },
+      "axis": {
+        "x": -1,
+        "y": 0
+      },
+      "spanStartMm": -650,
+      "spanEndMm": 650
+    },
+    {
+      "id": "D_539569",
+      "roomA": "R_5_539662",
+      "roomB": "R_3_539656",
+      "origin": {
+        "x": -14265.82,
+        "y": 9130.89
+      },
+      "axis": {
+        "x": -1,
+        "y": 0
+      },
+      "spanStartMm": -650,
+      "spanEndMm": 650
+    },
+    {
+      "id": "D_539604",
+      "roomA": "R_4_539659",
+      "roomB": "R_3_539656",
+      "origin": {
+        "x": -16165.82,
+        "y": 7330.89
+      },
+      "axis": {
+        "x": 0,
+        "y": -1
+      },
+      "spanStartMm": -650,
+      "spanEndMm": 650
+    },
+    {
+      "id": "D_539623",
+      "roomA": "R_2_539653",
+      "roomB": "R_3_539656",
+      "origin": {
+        "x": -13565.82,
+        "y": 5830.89
+      },
+      "axis": {
+        "x": 1,
+        "y": 0
+      },
+      "spanStartMm": -650,
+      "spanEndMm": 650
+    }
+  ],
+  "mode": "DualLayerSubSlab",
+  "gridOrigin": {
+    "x": 0,
+    "y": 0
+  },
+  "elevationShiftMm": 100,
+  "maxIterations": 24,
+  "collectors": [
+    {
+      "roomId": "R_3_539656",
+      "centerPoint": {
+        "x": -6265.82,
+        "y": 8000
+      },
+      "spanMm": 1400,
+      "portPitchMm": 50,
+      "outerLeadDepthMm": 0,
+      "forwardDir": null,
+      "collectorId": "C1",
+      "maxCircuits": null
+    }
+  ]
+}

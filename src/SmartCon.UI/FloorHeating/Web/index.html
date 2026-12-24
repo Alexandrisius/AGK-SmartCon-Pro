@@ -1,0 +1,469 @@
+<!DOCTYPE html>
+<html lang="ru" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SmartCon — Напольное отопление</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="shell">
+    <!-- Верхняя панель -->
+    <header class="topbar">
+      <div class="brand">
+        <span class="dot"></span>
+        <span>SmartCon Тёплый пол</span>
+        <span class="badge" id="spatialBadge">Room</span>
+      </div>
+
+      <nav class="tabs" id="mainTabs">
+        <button class="tab active" data-tab="plan">План (SVG)</button>
+        <button class="tab" data-tab="rooms">Помещения и тепло</button>
+        <button class="tab" data-tab="pie">Пирог пола</button>
+        <button class="tab" data-tab="hydraulics">Гидравлика</button>
+        <button class="tab" data-tab="spec">Спецификация</button>
+      </nav>
+
+      <div class="spacer"></div>
+
+      <button class="btn" id="btnRepick" title="Выбрать помещения или пространства рамкой в Revit">Выбрать в Revit</button>
+      <button class="btn" id="btnSave" title="Сохранить настройки в проекте Revit (ExtensibleStorage)">Сохранить</button>
+      <button class="btn" id="btnExportJson" title="Сохранить JSON-дамп для отладки ядра">JSON</button>
+      <button class="btn" id="btnTheme" title="Переключить тему">◐</button>
+      <button class="btn lic-badge" id="btnLicenseBadge" style="display:none;" title="Статус и активация лицензии SmartCon Тёплый пол">Лицензия</button>
+      <button class="btn primary" id="btnBuildRevit" title="Построить трубы, отводы и калачи в модели Revit">Построить в Revit</button>
+    </header>
+
+    <!-- Основное пространство -->
+    <main class="content">
+      <!-- ВКЛАДКА 1: ИНТЕРАКТИВНЫЙ SVG-ПЛАН -->
+      <section class="tab-pane active" id="pane-plan">
+        <div class="plan-toolbar">
+          <div class="segmented" id="routingModeSwitch">
+            <button data-mode="DualLayerSubSlab" class="active" title="Транзиты под утеплителем, контуры в стяжке">2 слоя</button>
+            <button data-mode="SingleLayerCutout" title="Все трубы в одной стяжке">1 слой</button>
+          </div>
+          <label class="chk"><input type="checkbox" id="chkTransits" checked /> Транзиты</label>
+          <label class="chk"><input type="checkbox" id="chkLoops" checked /> Контуры</label>
+          <label class="chk"><input type="checkbox" id="chkLabels" checked /> Подписи</label>
+          <label class="chk"><input type="checkbox" id="chkThermalMap" /> Теплокарта</label>
+          <span class="toolbar-sep"></span>
+          <button class="btn sm" id="btnPickCollector" title="Скрыть окно, выбрать существующий коллектор в модели Revit и подключить к нему контуры">Коллектор из Revit</button>
+          <button class="btn sm" id="btnAddCollector" title="Добавить дополнительный коллектор и поставить кликом на плане">+ Коллектор</button>
+          <button class="btn sm" id="btnAddExclusion" title="Добавить зону без тёплого пола (под кухней, шкафом, кроватью, холодильником)">+ Зона без ТП</button>
+          <div class="spacer"></div>
+          <button class="btn sm" id="btnFitView">Подогнать (F)</button>
+          <button class="btn sm" id="btnAnimate">▶ Анимация</button>
+          <button class="btn sm danger" id="btnClearRevit" title="Удалить построенные трубы из модели Revit">Очистить</button>
+          <span class="pill" id="statusPill">Загрузка…</span>
+        </div>
+
+        <div class="plan-layout">
+          <div class="canvas-wrap" id="canvasWrap">
+            <svg id="floorSvg" xmlns="http://www.w3.org/2000/svg"></svg>
+            <div class="compute-banner" id="computeBanner" style="display:none;">
+              <div class="cb-row">
+                <span class="cb-spinner"></span>
+                <span class="cb-title" id="computeBannerText">Расчёт раскладки тёплого пола…</span>
+                <span class="cb-timer" id="computeBannerTimer">0.0 с</span>
+              </div>
+              <div class="cb-track"><div class="cb-bar"></div></div>
+            </div>
+            <div class="canvas-hint" id="canvasHint">Клик по комнате — свойства · Колесо — зум · Перетаскивание — сдвиг</div>
+          </div>
+
+          <aside class="inspector" id="inspectorPanel">
+            <div class="inspector-section">
+              <h3>Общие параметры</h3>
+              <div class="grid2">
+                <label class="field"><span>Труба Ø, мм</span>
+                  <select id="selPipeDia">
+                    <option value="16">Ø16×2.2</option>
+                    <option value="20">Ø20×2.8</option>
+                  </select>
+                </label>
+                <label class="field"><span>L макс, м</span>
+                  <input id="inpMaxLoop" type="number" min="40" max="200" step="5" value="100" />
+                </label>
+                <label class="field"><span>Метод расчёта</span>
+                  <select id="selThermalMethod" title="Методика теплотехнического расчёта">
+                    <option value="ValtecAnalytical">Valtec 6.3</option>
+                    <option value="ValtecCoefficients">Valtec 6.2 / EN 1264</option>
+                  </select>
+                </label>
+                <label class="field"><span>ΔZ слоёв, мм</span>
+                  <input id="inpElevShift" type="number" min="35" max="300" step="5" value="100" />
+                </label>
+                <div class="field-chk-cell">
+                  <label class="chk" title="Автоматически делить контуры по min(L макс, L при ΔP макс)">
+                    <input type="checkbox" id="chkLimitDp" checked /> <span>Учитывать ΔP</span>
+                  </label>
+                </div>
+                <label class="field"><span>ΔP макс, кПа</span>
+                  <input id="inpMaxDp" type="number" min="5" max="60" step="1" value="20" />
+                </label>
+              </div>
+              <label class="chk inspector-chk" title="Разрешить проход транзитных труб сквозь стену, если дверной проём слишком узкий">
+                <input type="checkbox" id="chkWallPenetration" checked /> <span>Проход сквозь стену (если узкая дверь)</span>
+              </label>
+            </div>
+
+            <div class="inspector-section">
+              <div class="section-head">
+                <h3>Коллекторы (<span id="collectorsCount">0</span>)</h3>
+              </div>
+              <div id="collectorsList" class="collectors-list"></div>
+            </div>
+
+            <div class="inspector-section" id="roomInspector">
+              <h3>Выбранное помещение</h3>
+              <div class="muted">Кликните по помещению на плане</div>
+            </div>
+
+            <div class="inspector-section" id="diagBox" style="display:none;">
+              <h3>Диагностика ядра</h3>
+              <div id="diagList" class="diag-list"></div>
+            </div>
+          </aside>
+        </div>
+      </section>
+
+      <!-- ВКЛАДКА 2: ПОМЕЩЕНИЯ И ТЕПЛОТЕХНИКА -->
+      <section class="tab-pane" id="pane-rooms">
+        <div class="pane-header">
+          <div>
+            <h2>Помещения и теплотехнический расчёт</h2>
+            <p class="muted" id="thermalMethodCaption">Valtec 6.3 (аналитический послойный метод с учётом потерь вниз и температуры пола).</p>
+          </div>
+          <div class="row-gap">
+            <button class="btn sm primary" id="btnAutoPitchAll" title="Включить автоматический подбор шага (250 → 200 → 150 → 100 мм) для всех отапливаемых комнат">Автоподбор шага</button>
+            <button class="btn sm" id="btnApplyNorms" title="Заполнить t_в, t_п.max, удельные потери и автоподбор шага по СП 60.13330.2020 и ГОСТ 30494-2011">По нормам ГОСТ/СП</button>
+            <button class="btn sm" id="btnApply80">Всем 80 Вт/м²</button>
+            <button class="btn sm" id="btnApplyPitch150">Всем шаг 150</button>
+            <button class="btn sm" id="btnApplyPitch200">Всем шаг 200</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="roomsTable">
+            <thead>
+              <tr>
+                <th>Помещение</th>
+                <th class="num">S, м²</th>
+                <th class="ctr">Греть</th>
+                <th>Режим</th>
+                <th class="num">Q / q</th>
+                <th class="num">t_в, °C</th>
+                <th>Покрытие (R_λ,B)</th>
+                <th class="num">Шаг, мм</th>
+                <th class="num">Контуры</th>
+                <th class="ctr">Колл.</th>
+                <th class="num">q⁺ факт</th>
+                <th class="num" title="Теплоотдача проходящих через помещение транзитов вверх">Транз., +Вт</th>
+                <th class="num">q⁻ вниз</th>
+                <th class="num">t₀ треб.</th>
+                <th class="num">t_п min / ср / max</th>
+                <th class="ctr">Статус</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ВКЛАДКА 3: ПИРОГ ПОЛА -->
+      <section class="tab-pane" id="pane-pie">
+        <div class="pane-header pie-header">
+          <div>
+            <h2>Конструкция пирога пола и прокладка транзитов</h2>
+            <p class="muted">Послойная теплофизика Valtec 6.3 · учёт теплоотдачи и теплоизоляции транзитов в 1 и 2 слоях.</p>
+          </div>
+          <div class="pie-presets-wrap">
+            <span class="pie-presets-lbl">Шаблоны:</span>
+            <div id="piePresetsBar" class="pie-presets-bar"></div>
+          </div>
+        </div>
+
+        <div class="pie-layout">
+          <!-- Левая колонка: масштабируемый SVG-разрез и живые KPI -->
+          <div class="pie-visual-col">
+            <div class="card pie-svg-card">
+              <div class="pie-card-head">
+                <h3>Разрез конструкции</h3>
+                <span id="pieModeBadge" class="pie-mode-badge">—</span>
+              </div>
+              <div id="pieSvgHost" class="pie-svg-host"></div>
+            </div>
+            <div id="pieKpiGrid" class="pie-kpi-grid"></div>
+          </div>
+
+          <!-- Правая колонка: редактор слоёв, изоляции транзитов и условий снизу -->
+          <div class="pie-editor-col">
+            <div class="card">
+              <div class="pie-card-head">
+                <h3>1. Стяжка и слои над трубой</h3>
+                <span class="muted" style="font-size:11px;">Чистовое покрытие задаётся в комнате</span>
+              </div>
+              <div class="pie-chips-row" id="pieScreedChips"></div>
+              <div class="grid2" style="margin-top:8px;">
+                <label class="field"><span>Стяжка над трубой δ_ст+, мм</span>
+                  <input id="inpScreedMm" type="number" min="15" max="180" step="5" value="45" />
+                </label>
+                <label class="field"><span>λ стяжки, Вт/(м·°C)</span>
+                  <input id="inpScreedLambda" type="number" min="0.3" max="3.0" step="0.05" value="1.2" />
+                </label>
+              </div>
+              <div class="subhead">
+                <span>Дополнительные слои над стяжкой</span>
+                <div class="pie-add-bar">
+                  <select id="selAddAboveMat" class="pie-mat-select"></select>
+                  <button type="button" class="btn sm" id="btnAddLayerAbove">+ Добавить</button>
+                </div>
+              </div>
+              <div id="layersAboveList" class="pie-layers-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="pie-card-head">
+                <h3>2. Труба и теплоизоляция транзитов</h3>
+                <span class="muted" style="font-size:11px;">EN 1264-3 / СП 61.13330</span>
+              </div>
+              <div id="pieInsulCards" class="pie-insul-grid"></div>
+              <div id="pieDualInsulRow" class="pie-dual-box">
+                <div class="pie-dual-row">
+                  <label class="field" style="flex:1;">
+                    <span>Слой ЭППС над транзитом (для режима «2 слоя»), мм</span>
+                    <input id="inpDualTransitInsulMm" type="number" min="0" max="200" step="5" value="30" />
+                  </label>
+                </div>
+                <div id="pieDualInsulHint" class="pie-dual-hint"></div>
+              </div>
+              <div class="grid2" style="margin-top:10px;">
+                <label class="field"><span>λ стенки трубы, Вт/(м·°C)</span>
+                  <input id="inpPipeLambda" type="number" min="0.1" max="1.5" step="0.01" value="0.38" />
+                </label>
+                <label class="field"><span>Шероховатость k, мм</span>
+                  <input id="inpPipeRough" type="number" min="0.001" max="0.2" step="0.001" value="0.007" />
+                </label>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="pie-card-head">
+                <h3>3. Слои под трубой (сверху вниз)</h3>
+                <span class="muted" style="font-size:11px;">Утеплитель + перекрытие</span>
+              </div>
+              <div class="subhead" style="margin-top:4px;">
+                <span>Справочник материалов</span>
+                <div class="pie-add-bar">
+                  <select id="selAddBelowMat" class="pie-mat-select"></select>
+                  <button type="button" class="btn sm" id="btnAddLayerBelow">+ Добавить</button>
+                </div>
+              </div>
+              <div id="layersBelowList" class="pie-layers-list"></div>
+            </div>
+
+            <div class="card">
+              <div class="pie-card-head">
+                <h3>4. Основание и условия снизу</h3>
+              </div>
+              <div class="pie-seg-switch" id="pieBaseSwitch">
+                <button type="button" data-base="slab" class="active">Над перекрытием</button>
+                <button type="button" data-base="ground">Пол по грунту (Valtec 6.3.4)</button>
+              </div>
+              <div class="grid2" style="margin-top:10px;">
+                <label class="field" id="pieGroundZoneWrap" style="display:none;"><span>Зона пола по грунту</span>
+                  <select id="selGroundZone">
+                    <option value="1">1-я (до 2 м от наруж. стены, t_н)</option>
+                    <option value="2">2-я (2–4 м, −7 °C)</option>
+                    <option value="3">3-я (4–6 м, +5 °C)</option>
+                    <option value="4">4-я (&gt;6 м, +14 °C)</option>
+                  </select>
+                </label>
+                <label class="field" id="pieBelowTempWrap"><span>Температура нижележащего помещения t⁻, °C</span>
+                  <input id="inpBelowTemp" type="number" min="-45" max="30" step="1" value="18" />
+                </label>
+              </div>
+              <div class="pie-chips-row" id="pieBelowTempChips" style="margin-top:8px;">
+                <button type="button" class="pie-chip" data-temp="20">+20 °C жилой</button>
+                <button type="button" class="pie-chip" data-temp="18">+18 °C смежный</button>
+                <button type="button" class="pie-chip" data-temp="5">+5 °C подвал</button>
+                <button type="button" class="pie-chip" data-temp="-5">−5 °C проезд/гараж</button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ВКЛАДКА 4: ГИДРАВЛИКА -->
+      <section class="tab-pane" id="pane-hydraulics">
+        <div class="pane-header">
+          <div>
+            <h2>Гидравлический расчёт и балансировка</h2>
+            <p class="muted">Линейные потери (Дарси–Вейсбах / Colebrook–White) + сумма местных сопротивлений Σζ + потери на клапане (Kv). Синим отмечен базовый контур (максимальное ΔP — по нему подбирается насос; остальные дросселируются до него). Красным — только превышения лимитов ΔP или длины.</p>
+          </div>
+          <div class="row-gap">
+            <span class="pill" id="hydroSummaryPill">—</span>
+            <button class="btn sm" id="btnExportCsv">Экспорт CSV</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table" id="hydroTable">
+            <thead>
+              <tr>
+                <th class="ctr">Колл.</th>
+                <th>Помещение</th>
+                <th class="num">№</th>
+                <th class="num">L общ., м</th>
+                <th class="num">Q, Вт</th>
+                <th class="num">ΔT, K</th>
+                <th class="num">G, кг/ч</th>
+                <th class="num">G, л/мин</th>
+                <th class="num">v, м/с</th>
+                <th>Re / режим</th>
+                <th class="num">R, Па/м</th>
+                <th class="num">ΔP лин, кПа</th>
+                <th class="num">Σζ</th>
+                <th class="num">ΔP мест, кПа</th>
+                <th class="num">ΔP клап, кПа</th>
+                <th class="num">ΔP общ, кПа</th>
+                <th class="num" title="Сколько давления нужно погасить на балансировочном клапане, чтобы выровнять контур с базовым (самым нагруженным). У базового контура дросселирование = 0.">Доб. дросс., кПа</th>
+                <th class="num">Kv предн.</th>
+              </tr>
+            </thead>
+            <tbody></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- ВКЛАДКА 5: СПЕЦИФИКАЦИЯ И РАСКРОЙ БУХТ -->
+      <section class="tab-pane" id="pane-spec">
+        <div class="pane-header">
+          <div>
+            <h2>Спецификация труб и раскрой бухт</h2>
+            <p class="muted">Цельная труба без фитингов: метраж каждого контура с запасом на подключение и оптимальная нарезка из стандартных бухт.</p>
+          </div>
+          <div class="row-gap spec-controls">
+            <label class="field-inline"><span>Бухта</span>
+              <select id="selCoilMode">
+                <option value="200">200 м (стандарт)</option>
+                <option value="400">400 м</option>
+                <option value="100">100 м</option>
+                <option value="240">240 м</option>
+                <option value="500">500 м</option>
+                <option value="600">600 м</option>
+                <option value="opt_200_400">Авто: 200 + 400 м</option>
+                <option value="opt_100_200">Авто: 100 + 200 м</option>
+                <option value="opt_100_200_400">Авто: 100 + 200 + 400 м</option>
+              </select>
+            </label>
+            <label class="field-inline" title="Запас на подъём к коллектору и обрезку на один контур (подача + обратка)"><span>Запас / конт., м</span>
+              <input id="inpCoilReserve" type="number" min="0" max="20" step="0.5" value="2" />
+            </label>
+            <button class="btn sm" id="btnExportSpecCsv">Экспорт CSV</button>
+          </div>
+        </div>
+        <div class="spec-scroll" id="specCards"></div>
+      </section>
+    </main>
+
+    <footer class="statusbar">
+      <span id="footerInfo">Готово</span>
+      <div class="spacer"></div>
+      <span id="footerDoc"></span>
+    </footer>
+  </div>
+
+  <!-- Модальное окно результата построения/очистки модели Revit -->
+  <div id="resultModal" class="modal-backdrop" style="display:none;">
+    <div class="modal-card">
+      <div class="modal-head">
+        <span class="modal-badge ok" id="modalBadge">Готово</span>
+        <h3 id="modalTitle">Построение в Revit завершено</h3>
+      </div>
+      <div id="modalBody" class="modal-body"></div>
+      <div class="modal-actions">
+        <button class="btn" id="modalBtnSpec" style="display:none;">Открыть спецификацию</button>
+        <button class="btn primary" id="modalBtnOk">ОК</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Модальное окно активации оффлайн-лицензии Ed25519 -->
+  <div id="licenseModal" class="modal-backdrop" style="display:none;">
+    <div class="modal-card lic-modal-card">
+      <div class="lic-hero">
+        <div class="lic-hero-icon" aria-hidden="true">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round">
+            <circle cx="8" cy="9" r="4.5"></circle>
+            <path d="M11.5 12.5 20 21"></path>
+            <path d="M16 17 13.5 19.5"></path>
+            <path d="M19 20 16.5 22.5"></path>
+          </svg>
+        </div>
+        <div class="lic-hero-text">
+          <div class="lic-hero-row">
+            <h3 id="licModalTitle">Лицензия SmartCon Тёплый пол</h3>
+            <span class="modal-badge warn" id="licModalBadge">Требуется</span>
+          </div>
+          <div id="licStatusBox" class="lic-status-sub"></div>
+        </div>
+        <button class="lic-close-x" id="btnLicCloseX" title="Закрыть" aria-label="Закрыть">✕</button>
+      </div>
+
+      <div class="lic-body">
+        <div class="lic-step-card">
+          <div class="lic-step-head">
+            <div class="lic-step-title">
+              <span class="lic-step-num">1</span>
+              <span>Код вашего компьютера</span>
+            </div>
+            <button class="btn sm" id="btnLicCopyRequest">Скопировать код</button>
+          </div>
+          <div id="licRequestOutput" class="lic-code-box" title="Нажмите, чтобы выделить весь код">Загрузка кода…</div>
+        </div>
+
+        <div class="lic-step-card lic-tg-card">
+          <div class="lic-step-title">
+            <span class="lic-step-num">2</span>
+            <div>
+              <div>Отправьте код в Telegram</div>
+              <div class="lic-step-hint">В ответ вы получите персональный ключ активации</div>
+            </div>
+          </div>
+          <button class="btn lic-tg-btn" id="btnLicOpenTelegram">
+            <svg width="14" height="14" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+              <path d="M21.9 3.6c.3-1.2-.8-2.1-1.9-1.7L2.6 8.6c-1.2.5-1.2 2.2.1 2.6l4.4 1.4 1.7 5.3c.3 1 1.6 1.3 2.3.5l2.5-2.6 4.7 3.5c.9.7 2.2.2 2.5-1L21.9 3.6zM9.2 12.1l8.6-5.4-6.7 6.8-.3 3.1-1.2-3.8-.4-.7z"/>
+            </svg>
+            <span>@KlimovichAlexandr</span>
+          </button>
+        </div>
+
+        <div class="lic-step-card">
+          <div class="lic-step-head">
+            <div class="lic-step-title">
+              <span class="lic-step-num">3</span>
+              <span>Вставьте полученный ключ</span>
+            </div>
+            <span class="lic-step-hint">Начинается с SC-LIC-</span>
+          </div>
+          <textarea id="licCodeInput" class="lic-textarea" rows="4" spellcheck="false" placeholder="Вставьте сюда ключ SC-LIC-... и нажмите «Активировать»"></textarea>
+        </div>
+
+        <div id="licModalMsg" class="lic-msg" style="display:none;"></div>
+      </div>
+
+      <div class="lic-footer">
+        <span class="lic-footer-note">Расчёт и SVG-превью бесплатны · лицензия открывает 3D в Revit</span>
+        <div class="lic-footer-actions">
+          <button class="btn" id="btnLicClose">Закрыть</button>
+          <button class="btn primary" id="btnLicActivate">Активировать</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script src="svg-viewer.js"></script>
+  <script src="pie-editor.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
