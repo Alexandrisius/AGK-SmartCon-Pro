@@ -133,7 +133,7 @@ elseif ($Prerelease) {
 
 if (-not $Changelog -and -not $DryRun) {
     if ($ChangelogFile -and (Test-Path $ChangelogFile)) {
-        $Changelog = Get-Content -Path $ChangelogFile -Raw
+        $Changelog = Get-Content -Path $ChangelogFile -Raw -Encoding UTF8
         Write-Host "Changelog loaded from $ChangelogFile" -ForegroundColor Green
     }
     else {
