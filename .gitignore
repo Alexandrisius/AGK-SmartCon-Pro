@@ -25,6 +25,13 @@ artifacts/
 *.ilk
 *.meta
 
+## Приватное нативное ядро тёплого пола (закрытая ИС — не коммитить в публичный репозиторий)
+**/agk_fh_core.dll
+src/SmartCon.Core/Native/
+
+## Локальная утилита генерации ключей лицензий (не публиковать в репозиторий)
+tools/SmartCon.LicenseGenerator/
+
 ## NuGet
 *.nupkg
 packages/

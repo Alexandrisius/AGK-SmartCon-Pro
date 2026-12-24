@@ -1,4 +1,4 @@
-[CmdletBinding()]
+﻿[CmdletBinding()]
 param(
     [string]$Version,
     [switch]$AutoIncrement,
@@ -9,6 +9,7 @@ param(
     [switch]$SkipTests,
     [switch]$SkipInstaller,
     [switch]$DryRun,
+    [switch]$IncludeNativeCore,
     [string]$Changelog,
     [string]$ChangelogFile,
     [string]$GitHubOwner = "Alexandrisius",
@@ -264,7 +265,7 @@ $mergedListPath = Join-Path $SrcDir "SmartCon.App\Resources\merged-dependencies.
 
 $publishScript = {
     param($dotnet, $project, $config, $tfm, $publishDir, $zipPath, $versionArgs, $updaterDir,
-          $isNet48, $mergedListPath, $root, $log)
+          $isNet48, $mergedListPath, $root, $log, $includeNativeCore)
 
     Set-Location $root
     $OutputEncoding = [System.Text.Encoding]::UTF8
@@ -294,8 +295,13 @@ $publishScript = {
     # ТОЛЬКО net48-архивы: на net8 те же имена нужны как loose-файлы и удалять их нельзя.
     if ($isNet48) { Copy-Item $mergedListPath (Join-Path $publishDir "obsolete-files.txt") -Force }
 
-    # Remove RevitAPI/AdWindows from output (ExcludeAssets=runtime should handle this, but verify)
-    foreach ($pattern in @("RevitAPI*.dll", "AdWindows*.dll", "UIAutomation*.dll")) {
+    # Remove RevitAPI/AdWindows from output (ExcludeAssets=runtime should handle this, but verify).
+    # Приватное нативное ядро agk_fh_core*.dll по умолчанию исключается из публичных артефактов;
+    # при явном флаге -IncludeNativeCore лицензированная DLL сохраняется и в ZIP (для автообновления),
+    # и в setup.exe.
+    $excludePatterns = @("RevitAPI*.dll", "AdWindows*.dll", "UIAutomation*.dll")
+    if (-not $includeNativeCore) { $excludePatterns += "agk_fh_core*.dll" }
+    foreach ($pattern in $excludePatterns) {
         Get-ChildItem -Path $publishDir -Filter $pattern -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
     }
@@ -326,7 +332,7 @@ foreach ($bc in $buildConfigs) {
         Log = $log
         Job = Start-Job -ScriptBlock $publishScript -ArgumentList `
             $dotnetExe, $appProject, $bc.Config, $bc.Tfm, $publishDir, $zipPath, $dotnetVersionArgs, `
-            $updaterPublishDir, $isNet48, $mergedListPath, $workDir, $log
+            $updaterPublishDir, $isNet48, $mergedListPath, $workDir, $log, $IncludeNativeCore.IsPresent
     }
     Write-Host ("[PUBLISH] {0} started (log: {1})" -f $tag, $log) -ForegroundColor Cyan
 }

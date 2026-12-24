@@ -35,6 +35,10 @@
          уже запинен ниже. -->
     <PackageVersion Include="Markdig" Version="1.6.0" />
 
+    <!-- Microsoft.Web.WebView2 — встроенный Edge/Chromium контрол для интерактивного
+         окна расчёта и SVG-превью тёплого пола (net48 + net8.0-windows). -->
+    <PackageVersion Include="Microsoft.Web.WebView2" Version="1.0.4402.50" />
+
     <!-- Frozen polyfill versions (ADR-042): HelixToolkit.Wpf.SharpDX 3.1.2 transitively
          pulls System.Memory 4.6.3 + System.Buffers 4.6.1 + System.Runtime.CompilerServices.Unsafe 6.1.2
          which break net48 (CS1739 AppendFormatted — DefaultInterpolatedStringHandler changes signature).

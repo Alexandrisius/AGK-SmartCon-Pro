@@ -1,0 +1,85 @@
+<Window x:Class="SmartCon.UI.FloorHeating.FloorHeatingWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:wv2="clr-namespace:Microsoft.Web.WebView2.Wpf;assembly=Microsoft.Web.WebView2.Wpf"
+        Title="SmartCon — Напольное отопление"
+        Width="1680"
+        Height="960"
+        MinWidth="1024"
+        MinHeight="640"
+        WindowStartupLocation="CenterScreen"
+        Background="#12161D"
+        UseLayoutRounding="True">
+    <Grid Background="#12161D">
+        <!-- WebView2 держим Hidden (не Collapsed), чтобы HwndHost инициализировался с реальными размерами без airspace-перекрытия экрана загрузки. -->
+        <wv2:WebView2 x:Name="Browser" Visibility="Hidden" />
+
+        <!-- Стартовый экран загрузки, закрывающий WebView2 на время холодного старта процесса msedgewebview2.exe. -->
+        <Border x:Name="LoadingOverlay"
+                Background="#12161D"
+                IsHitTestVisible="True">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" Width="340">
+                <!-- Анимированное кольцо-спиннер в фирменном цвете SmartCon -->
+                <Grid Width="54" Height="54" HorizontalAlignment="Center" Margin="0,0,0,20">
+                    <Ellipse Stroke="#252D3D" StrokeThickness="4" />
+                    <Path Stroke="#3B82F6"
+                          StrokeThickness="4"
+                          StrokeStartLineCap="Round"
+                          StrokeEndLineCap="Round"
+                          Data="M 27,2 A 25,25 0 0 1 52,27"
+                          RenderTransformOrigin="0.5,0.5">
+                        <Path.RenderTransform>
+                            <RotateTransform x:Name="SpinnerRotate" Angle="0" />
+                        </Path.RenderTransform>
+                    </Path>
+                    <Ellipse Width="10" Height="10" Fill="#F59E0B" HorizontalAlignment="Center" VerticalAlignment="Center" />
+                </Grid>
+
+                <TextBlock Text="SmartCon — Напольное отопление"
+                           Foreground="#E6ECF5"
+                           FontSize="17"
+                           FontWeight="SemiBold"
+                           HorizontalAlignment="Center"
+                           Margin="0,0,0,6" />
+
+                <TextBlock x:Name="LoadingStatusText"
+                           Text="Запуск графического движка…"
+                           Foreground="#8E9CB2"
+                           FontSize="12.5"
+                           HorizontalAlignment="Center"
+                           Margin="0,0,0,18" />
+
+                <Border Height="3" CornerRadius="1.5" Background="#222938" ClipToBounds="True">
+                    <ProgressBar IsIndeterminate="True"
+                                 Background="Transparent"
+                                 Foreground="#3B82F6"
+                                 BorderThickness="0"
+                                 Height="3" />
+                </Border>
+            </StackPanel>
+        </Border>
+
+        <Border x:Name="FallbackPanel"
+                Visibility="Collapsed"
+                Background="#12161D"
+                Padding="36">
+            <StackPanel VerticalAlignment="Center" HorizontalAlignment="Center" MaxWidth="560">
+                <TextBlock Text="Не удалось инициализировать WebView2"
+                           Foreground="#F0F4F8"
+                           FontSize="20"
+                           FontWeight="SemiBold"
+                           Margin="0,0,0,12" />
+                <TextBlock x:Name="FallbackMessage"
+                           Foreground="#B0BCCB"
+                           FontSize="13"
+                           TextWrapping="Wrap"
+                           LineHeight="20"
+                           Margin="0,0,0,16" />
+                <TextBlock Foreground="#8A99AD"
+                           FontSize="12"
+                           TextWrapping="Wrap"
+                           Text="Убедитесь, что в системе установлен Microsoft Edge WebView2 Evergreen Runtime, и повторите запуск команды." />
+            </StackPanel>
+        </Border>
+    </Grid>
+</Window>

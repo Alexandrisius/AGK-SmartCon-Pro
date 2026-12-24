@@ -26,11 +26,15 @@
     <!-- Crop-поведения (Behavior<T>) и FamilyTooltipView (i:Interaction), перенесены
          из FamilyManager для устранения local-type XAML / WPF _wpftmp double-compile. -->
     <PackageReference Include="Microsoft.Xaml.Behaviors.Wpf" />
+    <!-- WebView2 для автономного HTML/SVG-интерфейса напольного отопления (net48 + net8.0-windows). -->
+    <PackageReference Include="Microsoft.Web.WebView2" />
   </ItemGroup>
 
   <!-- Generic.xaml must be embedded as raw XAML for XamlReader.Load (works on net48 when loaded via Assembly.LoadFrom) -->
   <ItemGroup>
     <EmbeddedResource Include="Generic.xaml" />
+    <!-- Автономный HTML/CSS/JS интерфейс окна тёплого пола (WebView2, без localhost). -->
+    <EmbeddedResource Include="FloorHeating\Web\*" LogicalName="SmartCon.UI.FloorHeating.Web.%(Filename)%(Extension)" />
   </ItemGroup>
 
 </Project>

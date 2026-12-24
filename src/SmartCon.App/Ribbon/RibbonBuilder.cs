@@ -36,6 +36,19 @@ public static class RibbonBuilder
 
         psPanel.AddItem(pipeConnectButton);
 
+        var floorHeatingButton = new PushButtonData(
+            name: "FloorHeating",
+            text: "Floor\nHeating",
+            assemblyName: Assembly.GetExecutingAssembly().Location,
+            className: "SmartCon.App.Commands.FloorHeatingCommand")
+        {
+            ToolTip = "Водяной тёплый пол: расчёт Valtec/EN 1264, гидравлика, SVG-превью (WebView2) и построение в Revit",
+            LargeImage = GetEmbeddedImage("SmartCon.App.Resources.Icons.FloorHeating_32x32.png"),
+            Image = GetEmbeddedImage("SmartCon.App.Resources.Icons.FloorHeating_16x16.png")
+        };
+
+        psPanel.AddItem(floorHeatingButton);
+
         psPanel.AddSeparator();
 
         var settingsButton = new PushButtonData(
