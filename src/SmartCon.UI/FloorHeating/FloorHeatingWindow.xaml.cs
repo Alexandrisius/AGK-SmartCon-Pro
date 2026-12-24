@@ -136,7 +136,12 @@ public partial class FloorHeatingWindow : Window
                 Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
                 "AGK", "SmartCon");
             var userDataFolder = Path.Combine(localRoot, "WebView2");
-            var webFolder = Path.Combine(localRoot, "FloorHeatingWeb", "p_" + System.Diagnostics.Process.GetCurrentProcess().Id);
+#if NET8_0_OR_GREATER
+            var processId = Environment.ProcessId;
+#else
+            var processId = System.Diagnostics.Process.GetCurrentProcess().Id;
+#endif
+            var webFolder = Path.Combine(localRoot, "FloorHeatingWeb", "p_" + processId);
             Directory.CreateDirectory(userDataFolder);
             EnsureWebAssetsExtracted(webFolder);
 

@@ -104,14 +104,14 @@ public sealed class ProjectBindingNote
     /// safe key), name as the fallback for the rare same-name non-shared
     /// binding. Null when the project does not bind it.
     /// </summary>
-    public static ProjectBindingNote? Resolve(Document projectDoc, Guid? guid, string name)
+    public static ProjectBindingNote? Resolve(Document projectDoc, Guid? parameterGuid, string name)
     {
         try
         {
             foreach (var row in AgentProjectParameterReader.Collect(projectDoc))
             {
-                var byGuid = guid is not null && row.Guid == guid;
-                var byName = guid is null
+                var byGuid = parameterGuid is not null && row.Guid == parameterGuid;
+                var byName = parameterGuid is null
                              && string.Equals(row.Name, name, StringComparison.OrdinalIgnoreCase);
                 if (!byGuid && !byName)
                     continue;

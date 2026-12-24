@@ -8,7 +8,10 @@ namespace SmartCon.Core.Services.Agent;
 public sealed record AgentSharedParameterFileEntry(
     string Group,
     string Name,
+    // Сохраняем имя свойства Guid для совместимости с контрактом и форматом Revit .txt.
+#pragma warning disable CA1720
     string Guid,
+#pragma warning restore CA1720
     string DataType,
     bool Visible,
     bool UserModifiable,

@@ -362,7 +362,7 @@ public sealed class UndoUntilTool : IAgentTool
                             }
                             else
                             {
-                                _undoLast.ApplyChainSetForDryRun(doc, details, outcome, force, ct, worksharing);
+                                _undoLast.ApplyChainSetForDryRun(doc, details, outcome, force, worksharing, ct);
                             }
 
                             var entry = SummarizeOutcome(header, outcome);

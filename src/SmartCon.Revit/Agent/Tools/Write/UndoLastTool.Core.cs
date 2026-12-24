@@ -24,8 +24,8 @@ public sealed partial class UndoLastTool
         ChangeSetDetails details,
         WriteOutcome outcome,
         bool force,
-        CancellationToken ct,
-        AgentWorksharingScope worksharing)
+        AgentWorksharingScope worksharing,
+        CancellationToken ct)
     {
         var args = AgentJson.Serialize(new
         {

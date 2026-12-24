@@ -258,9 +258,10 @@ public sealed class FloorHeatingCoreAdapterTests
 
         // Assert
         Assert.True(output.Layout.Success, string.Join("; ", output.Layout.Diagnostics.Select(d => d.Code + ":" + d.Message)));
-        var area = output.Layout.Rooms.First(r => r.RoomId == "Corridor").HeatingAreas.FirstOrDefault();
-        Assert.NotNull(area);
-        var p = area!.Request.Params;
+        var areas = output.Layout.Rooms.First(r => r.RoomId == "Corridor").HeatingAreas;
+        Assert.NotEmpty(areas);
+        var area = areas[0];
+        var p = area.Request.Params;
         Assert.Equal(customParams.DefaultExteriorWallOffsetMm, p.DefaultExteriorWallOffsetMm);
         Assert.Equal(customParams.DefaultInteriorWallOffsetMm, p.DefaultInteriorWallOffsetMm);
         Assert.Equal(customParams.DefaultHoleOffsetMm, p.DefaultHoleOffsetMm);

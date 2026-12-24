@@ -296,10 +296,14 @@ public sealed partial class ReplaceFamilyParameterJobAction
             if (document.GetElement(typeId) is FamilySymbol symbol)
             {
                 var key = SmartCon.Revit.Agent.AgentNameMatch.Normalize(symbol.Name);
+#if NET8_0_OR_GREATER
+                symbols.TryAdd(key, symbol);
+#else
                 if (!symbols.ContainsKey(key))
                 {
                     symbols.Add(key, symbol);
                 }
+#endif
             }
         }
 

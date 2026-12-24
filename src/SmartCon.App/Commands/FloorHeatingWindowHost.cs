@@ -216,7 +216,7 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
             if (string.IsNullOrWhiteSpace(reason))
             {
                 var errDiag = output.Layout.Diagnostics.FirstOrDefault(d => d.Severity == FhDiagnosticSeverity.Error)
-                              ?? output.Layout.Diagnostics.FirstOrDefault();
+                              ?? (output.Layout.Diagnostics.Count > 0 ? output.Layout.Diagnostics[0] : null);
                 reason = errDiag is not null
                     ? DescribeBuildBlockReason(errDiag)
                     : "алгоритм не смог подготовить безопасную схему труб и вертикальных переходов.";
