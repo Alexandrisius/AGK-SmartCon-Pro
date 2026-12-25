@@ -295,15 +295,23 @@ $publishScript = {
     # ТОЛЬКО net48-архивы: на net8 те же имена нужны как loose-файлы и удалять их нельзя.
     if ($isNet48) { Copy-Item $mergedListPath (Join-Path $publishDir "obsolete-files.txt") -Force }
 
-    # Remove RevitAPI/AdWindows from output (ExcludeAssets=runtime should handle this, but verify).
+    # Remove RevitAPI/AdWindows and native core PDBs from output (ExcludeAssets=runtime should handle this, but verify).
     # Приватное нативное ядро agk_fh_core*.dll по умолчанию исключается из публичных артефактов;
     # при явном флаге -IncludeNativeCore лицензированная DLL сохраняется и в ZIP (для автообновления),
-    # и в setup.exe.
-    $excludePatterns = @("RevitAPI*.dll", "AdWindows*.dll", "UIAutomation*.dll")
+    # и в setup.exe. Файлы символов agk_fh_core*.pdb запрещены в любых релизных артефактах.
+    $excludePatterns = @("RevitAPI*.dll", "AdWindows*.dll", "UIAutomation*.dll", "agk_fh_core*.pdb")
     if (-not $includeNativeCore) { $excludePatterns += "agk_fh_core*.dll" }
     foreach ($pattern in $excludePatterns) {
         Get-ChildItem -Path $publishDir -Filter $pattern -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
+    }
+
+    # Жёсткий fail-гейт: гарантируем отсутствие .pdb нативного ядра в публикуемом каталоге (V10).
+    $leakedPdbs = @(Get-ChildItem -Path $publishDir -Recurse -Filter "agk_fh_core*.pdb" -ErrorAction SilentlyContinue)
+    if ($leakedPdbs.Count -gt 0) {
+        $watch.Stop()
+        "PDB_LEAK_BLOCKED: $($leakedPdbs.FullName -join ', ')" | Out-File -FilePath $log -Append -Encoding utf8
+        return [pscustomobject]@{ ExitCode = 2; Seconds = [math]::Round($watch.Elapsed.TotalSeconds); SizeMB = 0; Log = $log }
     }
 
     if (Test-Path $zipPath) { Remove-Item $zipPath -Force }
