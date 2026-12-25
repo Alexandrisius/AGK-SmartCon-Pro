@@ -50,7 +50,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
         var circuitResults = new List<FhCircuitBuildResult>(layout.Circuits.Count);
         using var measure = SmartConLogger.Measure("FloorHeatingBuild");
 
-        if (!TryResolveDocumentTypes(doc, opts, out var pipeTypeId, out var systemTypeId, out var levelId, out var flexPipeTypeId, globalIssues))
+        if (!TryResolveDocumentTypes(doc, opts, out var pipeTypeId, out var supplySystemTypeId, out var returnSystemTypeId, out var levelId, out var flexPipeTypeId, globalIssues))
         {
             return new FhLayoutBuildResult { Success = false, Issues = globalIssues, ElapsedMs = measure.GetElapsedMilliseconds() };
         }
@@ -61,7 +61,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
             circuitResults.Add(BuildFloorCircuit(
                 doc, plans[i].CircuitIndex, "C1", plans[i].ZoneId,
                 new[] { plans[i] }, verticalTransitions: null,
-                pipeTypeId!, systemTypeId!, levelId!, flexPipeTypeId, opts));
+                pipeTypeId!, supplySystemTypeId!, returnSystemTypeId, levelId!, flexPipeTypeId, opts));
         }
 
         return AggregateResult(circuitResults, globalIssues, measure.GetElapsedMilliseconds());
@@ -93,7 +93,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
             return new FhLayoutBuildResult { Success = false, Issues = globalIssues, ElapsedMs = measure.GetElapsedMilliseconds() };
         }
 
-        if (!TryResolveDocumentTypes(doc, opts, out var pipeTypeId, out var systemTypeId, out var levelId, out var flexPipeTypeId, globalIssues))
+        if (!TryResolveDocumentTypes(doc, opts, out var pipeTypeId, out var supplySystemTypeId, out var returnSystemTypeId, out var levelId, out var flexPipeTypeId, globalIssues))
         {
             return new FhLayoutBuildResult { Success = false, Issues = globalIssues, ElapsedMs = measure.GetElapsedMilliseconds() };
         }
@@ -116,7 +116,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
 
             circuitResults.Add(BuildFloorCircuit(
                 doc, circuit.CircuitIndex, circuit.CollectorId, circuit.RoomId,
-                runPlans, transitions, pipeTypeId!, systemTypeId!, levelId!, flexPipeTypeId, circuitOpts));
+                runPlans, transitions, pipeTypeId!, supplySystemTypeId!, returnSystemTypeId, levelId!, flexPipeTypeId, circuitOpts));
         }
 
         return AggregateResult(circuitResults, globalIssues, measure.GetElapsedMilliseconds());
@@ -135,7 +135,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
         var globalIssues = new List<FhBuildIssue>();
         using var measure = SmartConLogger.Measure("FloorHeatingFloorPreviewBuild");
 
-        if (!TryResolveDocumentTypes(doc, opts, out var pipeTypeId, out var systemTypeId, out var levelId, out var flexPipeTypeId, globalIssues))
+        if (!TryResolveDocumentTypes(doc, opts, out var pipeTypeId, out var supplySystemTypeId, out var returnSystemTypeId, out var levelId, out var flexPipeTypeId, globalIssues))
             return new FhLayoutBuildResult { Success = false, Issues = globalIssues, ElapsedMs = measure.GetElapsedMilliseconds() };
 
         var circuitResults = new List<FhCircuitBuildResult>();
@@ -191,7 +191,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
                 circuitResults.Add(BuildFloorCircuit(
                     doc, circuit.CircuitIndex, roomCollectorId, room.RoomId,
                     runPlans, verticalTransitions: null,
-                    pipeTypeId!, systemTypeId!, levelId!, flexPipeTypeId, opts));
+                    pipeTypeId!, supplySystemTypeId!, returnSystemTypeId, levelId!, flexPipeTypeId, opts));
             }
         }
 
@@ -254,6 +254,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
     /// Строит весь контур (все горизонтальные части <c>Runs[]</c> и 3D-переходы <c>Transitions[]</c>)
     /// в одной транзакции, чтобы сохранить исходный <paramref name="circuitIndex"/>, единый тег и подключить
     /// вертикальные переходы через два штатных отвода к трубам всех отметок.
+    /// При разных системах подачи и обратки разделяет контур ровно в центре петли под вставку маркера <c>AGK_Тёплый пол</c>.
     /// </summary>
     private FhCircuitBuildResult BuildFloorCircuit(
         Document doc,
@@ -263,7 +264,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
         IReadOnlyList<FhCircuitBuildPlan> runPlans,
         IReadOnlyList<FhSBendInstancePlan>? verticalTransitions,
         ElementId pipeTypeId,
-        ElementId systemTypeId,
+        ElementId supplySystemTypeId,
+        ElementId? returnSystemTypeId,
         ElementId levelId,
         ElementId? flexPipeTypeId,
         FhBuildOptions opts)
@@ -282,6 +284,16 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
         var uTurnsCreated = 0;
         var flexCreated = 0;
         var actualLengthMm = 0.0;
+        long? markerSupplyPipeId = null;
+        long? markerReturnPipeId = null;
+
+        // Разделяем контур на подачу и обратку только если задана отдельная система обратки и в документе загружен маркер-разделитель.
+        var wantSplit = returnSystemTypeId is not null &&
+                        returnSystemTypeId != supplySystemTypeId &&
+                        FloorHeatingLoopMarkerPlacer.IsMarkerFamilyLoaded(doc);
+        var (splitRunIdx, splitSegSeqIdx) = wantSplit
+            ? SelectMarkerSplitTarget(runPlans)
+            : (-1, -1);
 
         var levelElevationFt = GetLevelElevationFt(doc, levelId);
         var upperBaseZFt = levelElevationFt + FloorHeatingRevitPlanBuilder.MmToFeet(opts.ElevationOffsetMm);
@@ -289,7 +301,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
         var circuitTag = opts.GenerationTag + "|" + collectorId + "|C" + circuitIndex.ToString(CultureInfo.InvariantCulture);
         var tagCtx = new FhTagContext(opts.GenerationTag, collectorId, circuitIndex, circuitTag, opts.WriteLegacyCommentTag);
 
-        var runPipeMaps = new List<Dictionary<int, ElementId>>(runPlans.Count);
+        var runStartPipeMaps = new List<Dictionary<int, ElementId>>(runPlans.Count);
+        var runEndPipeMaps = new List<Dictionary<int, ElementId>>(runPlans.Count);
         var allCircuitPipeIds = new List<ElementId>();
 
         var committed = _transactionService.RunInTransaction(doc, "SmartCon: построение контура ТП #" + circuitIndex, d =>
@@ -299,15 +312,41 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
             {
                 var plan = runPlans[r];
                 var pipeZFt = upperBaseZFt + FloorHeatingRevitPlanBuilder.MmToFeet(plan.ElevationMm);
-                var segmentPipeIds = new Dictionary<int, ElementId>(plan.Segments.Count);
-                runPipeMaps.Add(segmentPipeIds);
+                var segmentStartPipeIds = new Dictionary<int, ElementId>(plan.Segments.Count);
+                var segmentEndPipeIds = new Dictionary<int, ElementId>(plan.Segments.Count);
+                runStartPipeMaps.Add(segmentStartPipeIds);
+                runEndPipeMaps.Add(segmentEndPipeIds);
 
-                pipesCreated += CreateStraightPipes(d, plan, systemTypeId, pipeTypeId, levelId, pipeZFt, diameterFt, tagCtx, segmentPipeIds, createdIds, issues);
-                foreach (var pipeId in segmentPipeIds.Values)
+                // Определяем режим систем для данного Run относительно точки раздела в центре петли.
+                // Переводим хвостовые Runs (r > splitRunIdx) в обратку ТОЛЬКО если центральный сплит реально состоялся.
+                var splitApplied = markerSupplyPipeId.HasValue && markerReturnPipeId.HasValue;
+                var runSystemMode = splitRunIdx < 0
+                    ? 0
+                    : (r < splitRunIdx ? 0 : (r > splitRunIdx ? (splitApplied ? 1 : 0) : 2));
+                var runSplitSeq = runSystemMode == 2 ? splitSegSeqIdx : -1;
+                var effectiveRunSystemId = runSystemMode == 1 ? returnSystemTypeId! : supplySystemTypeId;
+
+                pipesCreated += CreateStraightPipes(
+                    d, plan, effectiveRunSystemId, returnSystemTypeId, pipeTypeId, levelId, pipeZFt, diameterFt,
+                    tagCtx, runSplitSeq, segmentStartPipeIds, segmentEndPipeIds, createdIds, issues,
+                    out var splitSupId, out var splitRetId);
+
+                if (splitSupId.HasValue && splitRetId.HasValue)
+                {
+                    markerSupplyPipeId = splitSupId;
+                    markerReturnPipeId = splitRetId;
+                }
+
+                foreach (var pipeId in segmentStartPipeIds.Values)
                     allCircuitPipeIds.Add(pipeId);
+                foreach (var kv in segmentEndPipeIds)
+                {
+                    if (!segmentStartPipeIds.TryGetValue(kv.Key, out var startId) || startId != kv.Value)
+                        allCircuitPipeIds.Add(kv.Value);
+                }
 
                 if (opts.SpecialBendMode == FhSpecialBendMode.FlexPipe)
-                    flexCreated += CreateSpecialFlexPipes(d, plan, systemTypeId, flexPipeTypeId, levelId, pipeZFt, diameterFt, tagCtx, createdIds, issues);
+                    flexCreated += CreateSpecialFlexPipes(d, plan, effectiveRunSystemId, flexPipeTypeId, levelId, pipeZFt, diameterFt, tagCtx, createdIds, issues);
             }
 
             d.Regenerate();
@@ -316,14 +355,15 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
             {
                 var plan = runPlans[r];
                 var pipeZFt = upperBaseZFt + FloorHeatingRevitPlanBuilder.MmToFeet(plan.ElevationMm);
-                var segmentPipeIds = runPipeMaps[r];
+                var startPipeIds = runStartPipeMaps[r];
+                var endPipeIds = runEndPipeMaps[r];
                 var hintByPair = BuildElbowHintMap(plan.ElbowHints);
 
                 if (opts.CreateElbows)
-                    elbowsCreated += CreateElbows(d, plan, levelId, pipeZFt, opts, tagCtx, segmentPipeIds, hintByPair, createdIds, issues);
+                    elbowsCreated += CreateElbows(d, plan, levelId, pipeZFt, opts, tagCtx, startPipeIds, endPipeIds, hintByPair, createdIds, issues);
 
                 if (opts.SpecialBendMode == FhSpecialBendMode.UTurnFamily)
-                    uTurnsCreated += PlaceUTurnFamilies(d, plan, levelId, pipeZFt, opts, tagCtx, segmentPipeIds, createdIds, issues);
+                    uTurnsCreated += PlaceUTurnFamilies(d, plan, levelId, pipeZFt, opts, tagCtx, startPipeIds, endPipeIds, createdIds, issues);
             }
 
             if (opts.SpecialBendMode == FhSpecialBendMode.UTurnFamily &&
@@ -331,7 +371,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
                 verticalTransitions is { Count: > 0 })
             {
                 var (pAdd, eAdd) = PlaceVerticalDualElbows(
-                    d, verticalTransitions, pipeTypeId, systemTypeId, levelId, upperBaseZFt, diameterFt,
+                    d, verticalTransitions, pipeTypeId, supplySystemTypeId, levelId, upperBaseZFt, diameterFt,
                     opts, tagCtx, circuitIndex, allCircuitPipeIds, createdIds, issues);
                 pipesCreated += pAdd;
                 elbowsCreated += eAdd;
@@ -372,6 +412,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
             AnalyticalLengthMm = analyticalLengthMm,
             ActualRevitLengthMm = actualLengthMm,
             CreatedElementIds = createdIds,
+            MarkerSupplyPipeId = markerSupplyPipeId,
+            MarkerReturnPipeId = markerReturnPipeId,
             Issues = issues
         };
     }
@@ -417,24 +459,40 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
         };
     }
 
-    private static bool TryResolveDocumentTypes(
+    private bool TryResolveDocumentTypes(
         Document doc,
         FhBuildOptions opts,
         out ElementId? pipeTypeId,
-        out ElementId? systemTypeId,
+        out ElementId? supplySystemTypeId,
+        out ElementId? returnSystemTypeId,
         out ElementId? levelId,
         out ElementId? flexPipeTypeId,
         List<FhBuildIssue> globalIssues)
     {
-        pipeTypeId = ResolvePipeTypeId(doc, opts.PipeTypeName);
-        systemTypeId = ResolvePipingSystemTypeId(doc, opts.PipingSystemTypeName);
+        pipeTypeId = FloorHeatingPipeTypeManager.ResolveOrEnsurePipeTypeId(
+            doc, _transactionService, _familyProvider, opts.PipeTypeName, opts.PipeDiameterMm);
+
+        // Если явно передана система обратки — резолвим обе системы; если null — сохраняем односистемное поведение по умолчанию.
+        if (opts.ReturnPipingSystemTypeName is not null)
+        {
+            (supplySystemTypeId, returnSystemTypeId) = FloorHeatingPipeTypeManager.ResolveOrEnsureSystemTypeIds(
+                doc, _transactionService, opts.PipingSystemTypeName, opts.ReturnPipingSystemTypeName);
+        }
+        else
+        {
+            var (supId, _) = FloorHeatingPipeTypeManager.ResolveOrEnsureSystemTypeIds(
+                doc, _transactionService, opts.PipingSystemTypeName, FloorHeatingPipeTypeManager.SameAsSupplyToken);
+            supplySystemTypeId = supId;
+            returnSystemTypeId = null;
+        }
+
         levelId = ResolveLevelId(doc, opts.LevelName);
         flexPipeTypeId = opts.SpecialBendMode == FhSpecialBendMode.FlexPipe ? ResolveFlexPipeTypeId(doc) : null;
 
-        if (pipeTypeId is not null && systemTypeId is not null && levelId is not null)
+        if (pipeTypeId is not null && supplySystemTypeId is not null && levelId is not null)
             return true;
 
-        var missing = BuildMissingTypeMessage(pipeTypeId, systemTypeId, levelId);
+        var missing = BuildMissingTypeMessage(pipeTypeId, supplySystemTypeId, levelId);
         globalIssues.Add(new FhBuildIssue(FhBuildIssueKind.MissingRevitType, -1, missing));
         SmartConLogger.Warn(missing + " [Action: выберите шаблон с настроенными PipeType, PipingSystemType и Level]");
         return false;

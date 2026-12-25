@@ -41,6 +41,10 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
     private Dictionary<string, double>? _lastResolvedPitches;
     private IReadOnlyList<string> _pipeTypes = Array.Empty<string>();
     private IReadOnlyList<string> _systemTypes = Array.Empty<string>();
+    private IReadOnlyList<FhUiPipeTypeInfo> _pipeTypeInfos = Array.Empty<FhUiPipeTypeInfo>();
+    private IReadOnlyList<FhUiSystemTypeInfo> _systemTypeInfos = Array.Empty<FhUiSystemTypeInfo>();
+    private string? _suggestedSupplySystemName;
+    private string? _suggestedReturnSystemName;
     private string _documentTitle = string.Empty;
     private string? _activeLevelName;
     private CancellationTokenSource? _activeComputeCts;
@@ -67,8 +71,7 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
         _documentTitle = _targetDoc.Title;
         _activeLevelName = uiApp.ActiveUIDocument.ActiveView?.GenLevel?.Name;
         _settings = FloorHeatingProjectStorage.Load(_targetDoc);
-        _pipeTypes = ReadElementNames<PipeType>(_targetDoc);
-        _systemTypes = ReadElementNames<PipingSystemType>(_targetDoc);
+        RefreshDocumentPipingInfo(_targetDoc);
         CaptureSpatialSnapshot(_targetDoc, initialElements, initialKind);
         _lastRevitSpec = TryReadExistingSpec(_targetDoc);
     }
@@ -101,7 +104,7 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
         try { prev?.Cancel(); prev?.Dispose(); } catch { /* старый расчёт мог уже завершиться */ }
 
         var ct = cts.Token;
-        return Task.Run(() => ComputeInternal(settings, roomsSnap, doorsSnap, revitSpecSnap, ct).Response, ct);
+        return Task.Run(() => ComputeInternal(settings, roomsSnap, doorsSnap, revitSpecSnap, prepareRevitPlan: false, ct).Response, ct);
     }
 
     /// <inheritdoc />
@@ -135,6 +138,7 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
             {
                 if (!cancelled && elems.Count > 0)
                 {
+                    RefreshDocumentPipingInfo(uiDoc.Document);
                     CaptureSpatialSnapshot(uiDoc.Document, elems, kind);
                     _activeLevelName = uiDoc.ActiveView?.GenLevel?.Name ?? _activeLevelName;
                     _lastRevitSpec = TryReadExistingSpec(uiDoc.Document);
@@ -191,7 +195,7 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
             levelName = _activeLevelName;
         }
 
-        var (computed, output) = await Task.Run(() => ComputeInternal(toBuild, roomsSnap, doorsSnap, revitSpec: null));
+        var (computed, output) = await Task.Run(() => ComputeInternal(toBuild, roomsSnap, doorsSnap, revitSpec: null, prepareRevitPlan: true));
         if (output is null)
             return computed with { StatusMessage = "Нет геометрии для построения." };
 
@@ -232,17 +236,19 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
 
         var (statusMsg, revitSpec) = await RunInRevitAsync(doc =>
         {
-            FloorHeatingProjectStorage.Save(doc, _txService, toBuild);
+            var savedSettings = toBuild with { RevitPipingConfigured = true };
+            FloorHeatingProjectStorage.Save(doc, _txService, savedSettings);
             _builder.ClearGenerated(doc, ActiveGenerationTag);
             if (_familyProvider is RevitFloorHeatingFamilyProvider concreteProvider)
-                FloorHeatingEmbeddedFamilies.EnsureAllLoaded(doc, concreteProvider, toBuild.PipeTypeName);
+                FloorHeatingEmbeddedFamilies.EnsureAllLoaded(doc, concreteProvider, savedSettings.PipeTypeName);
 
             var buildOpts = new FhBuildOptions
             {
-                PipeDiameterMm = toBuild.PipeOuterDiameterMm,
-                ElevationOffsetMm = toBuild.ElevationOffsetMm,
-                PipeTypeName = toBuild.PipeTypeName,
-                PipingSystemTypeName = toBuild.PipingSystemTypeName,
+                PipeDiameterMm = savedSettings.PipeOuterDiameterMm,
+                ElevationOffsetMm = savedSettings.ElevationOffsetMm,
+                PipeTypeName = savedSettings.PipeTypeName,
+                PipingSystemTypeName = savedSettings.PipingSystemTypeName,
+                ReturnPipingSystemTypeName = savedSettings.ReturnPipingSystemTypeName,
                 LevelName = levelName,
                 UTurnFamilyName = FloorHeatingEmbeddedFamilies.UTurnFamilyName,
                 CreateElbows = true,
@@ -255,10 +261,13 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
             SmartConLogger.Info(
                 "FloorHeating build start (BuildFloorPlan): circuits=" + output.RevitPlan.Circuits.Count +
                 ", vTransitions=" + output.RevitPlan.Circuits.Sum(c => c.Transitions.Count) +
-                ", rigid=" + output.RevitPlan.IsFullyRigidRevitBuild);
+                ", rigid=" + output.RevitPlan.IsFullyRigidRevitBuild +
+                ", pipeType='" + (string.IsNullOrWhiteSpace(savedSettings.PipeTypeName) ? FloorHeatingPipeTypeManager.DefaultPipeTypeName : savedSettings.PipeTypeName) +
+                "', sysSup='" + (string.IsNullOrWhiteSpace(savedSettings.PipingSystemTypeName) ? "AUTO" : savedSettings.PipingSystemTypeName) +
+                "', sysRet='" + (string.IsNullOrWhiteSpace(savedSettings.ReturnPipingSystemTypeName) ? "AUTO" : savedSettings.ReturnPipingSystemTypeName) + "'");
             var res = _builder.BuildFloorPlan(doc, output.RevitPlan, buildOpts);
 
-            // Автоматически вставляем в каждый контур маркер AGK_Тёплый пол (расход для коллектора + паспорт для спецификации).
+            // Автоматически вставляем в каждый контур маркер AGK_Тёплый пол (расход для коллектора + граница Подача/Обратка + паспорт).
             var markerData = new List<FhLoopMarkerData>(res.Circuits.Count);
             for (var ci = 0; ci < res.Circuits.Count; ci++)
             {
@@ -272,52 +281,71 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
                     string.Equals(t.RoomId, cr.ZoneId, StringComparison.Ordinal));
                 var pitch = th is not null && th.SelectedPitchMm > 0
                     ? th.SelectedPitchMm
-                    : (toBuild.Rooms.TryGetValue(cr.ZoneId, out var rSet) ? rSet.PitchMm : 250.0);
+                    : (savedSettings.Rooms.TryGetValue(cr.ZoneId, out var rSet) ? rSet.PitchMm : 250.0);
 
                 markerData.Add(new FhLoopMarkerData(
                     cr.CollectorId,
                     cr.ZoneId,
                     cr.CircuitIndex,
                     cr.CreatedElementIds,
-                    toBuild.PipeOuterDiameterMm,
+                    savedSettings.PipeOuterDiameterMm,
                     pitch,
                     hyd?.TotalLengthM ?? (cr.ActualRevitLengthMm / 1000.0),
                     hyd?.FlowRateLpm ?? 0.0,
                     hyd?.TotalPressureDropKpa ?? 0.0,
                     th?.FloorMaxTempC ?? 29.0,
-                    th?.FloorAvgTempC ?? 26.0));
+                    th?.FloorAvgTempC ?? 26.0,
+                    cr.MarkerSupplyPipeId,
+                    cr.MarkerReturnPipeId));
             }
             var markersPlaced = FloorHeatingLoopMarkerPlacer.PlaceAll(
                 doc, _txService, _familyProvider, markerData, ActiveGenerationTag);
 
             // Если какой-либо коллектор привязан к реальному элементу модели — подключаем контуры к его коннекторам.
             var connectedCircuits = 0;
-            var pipeTypeId = FindElementIdByName<PipeType>(doc, toBuild.PipeTypeName);
-            var sysTypeId = FindElementIdByName<PipingSystemType>(doc, toBuild.PipingSystemTypeName);
-            var levelId = !string.IsNullOrWhiteSpace(levelName) ? FindElementIdByName<Level>(doc, levelName!) : null;
-            if (pipeTypeId is not null && sysTypeId is not null && levelId is not null)
+            var hasLinkedCollectors = savedSettings.Collectors.Any(c => c.LinkedElementId.HasValue || !string.IsNullOrWhiteSpace(c.LinkedUniqueId));
+            if (hasLinkedCollectors)
             {
-                for (var ci = 0; ci < toBuild.Collectors.Count; ci++)
+                var pipeTypeId = FloorHeatingPipeTypeManager.ResolveOrEnsurePipeTypeId(
+                    doc, _txService, _familyProvider, savedSettings.PipeTypeName, savedSettings.PipeOuterDiameterMm,
+                    suppressCompatibilityWarnings: true);
+                var (supSysTypeId, retSysTypeId) = FloorHeatingPipeTypeManager.ResolveOrEnsureSystemTypeIds(
+                    doc, _txService, savedSettings.PipingSystemTypeName, savedSettings.ReturnPipingSystemTypeName);
+                var levelId = !string.IsNullOrWhiteSpace(levelName) ? FindElementIdByName<Level>(doc, levelName!) : null;
+                if (pipeTypeId is not null && supSysTypeId is not null && levelId is not null)
                 {
-                    var colSet = toBuild.Collectors[ci];
-                    FamilyInstance? colInst = null;
-                    if (colSet.LinkedElementId.HasValue)
-                        colInst = doc.GetElement(ElementIdCompat.Create(colSet.LinkedElementId.Value)) as FamilyInstance;
-                    if (colInst is null && !string.IsNullOrWhiteSpace(colSet.LinkedUniqueId))
-                        colInst = doc.GetElement(colSet.LinkedUniqueId) as FamilyInstance;
-                    if (colInst is null) continue;
+                    for (var ci = 0; ci < savedSettings.Collectors.Count; ci++)
+                    {
+                        var colSet = savedSettings.Collectors[ci];
+                        FamilyInstance? colInst = null;
+                        if (colSet.LinkedElementId.HasValue)
+                            colInst = doc.GetElement(ElementIdCompat.Create(colSet.LinkedElementId.Value)) as FamilyInstance;
+                        if (colInst is null && !string.IsNullOrWhiteSpace(colSet.LinkedUniqueId))
+                            colInst = doc.GetElement(colSet.LinkedUniqueId) as FamilyInstance;
+                        if (colInst is null) continue;
 
-                    var targets = res.Circuits
-                        .Where(c => string.Equals(c.CollectorId, colSet.CollectorId, StringComparison.OrdinalIgnoreCase) && c.CreatedElementIds.Count > 0)
-                        .Select(c => new FhCollectorConnectionTarget(c.CollectorId, c.CircuitIndex, c.CreatedElementIds))
-                        .ToList();
-                    connectedCircuits += FloorHeatingCollectorConnector.ConnectCircuitsToCollector(
-                        doc, _txService, colInst, targets, pipeTypeId, sysTypeId, levelId,
-                        toBuild.PipeOuterDiameterMm, ActiveGenerationTag);
+                        var targets = res.Circuits
+                            .Where(c => string.Equals(c.CollectorId, colSet.CollectorId, StringComparison.OrdinalIgnoreCase) && c.CreatedElementIds.Count > 0)
+                            .Select(c => new FhCollectorConnectionTarget(c.CollectorId, c.CircuitIndex, c.CreatedElementIds))
+                            .ToList();
+                        connectedCircuits += FloorHeatingCollectorConnector.ConnectCircuitsToCollector(
+                            doc, _txService, colInst, targets, pipeTypeId, supSysTypeId, levelId,
+                            savedSettings.PipeOuterDiameterMm, ActiveGenerationTag, retSysTypeId);
+                    }
                 }
             }
 
-            var spec = FloorHeatingRevitQuantityReader.ReadSummary(doc, ActiveGenerationTag);
+            lock (_stateLock)
+            {
+                _settings = savedSettings;
+                RefreshDocumentPipingInfo(doc);
+            }
+
+            var spec = FloorHeatingRevitQuantityReader.ReadSummary(
+                doc,
+                ActiveGenerationTag,
+                computed.SpecTotals.ElbowsM,
+                computed.SpecTotals.UTurnsM);
             var msg = "Построено: " + res.TotalPipesCreated + " труб, " + res.TotalElbowsCreated +
                       " отводов, " + res.TotalUTurnsCreated + " калачей" +
                       (markersPlaced > 0 ? ", " + markersPlaced + " маркеров расхода" : string.Empty) +
@@ -325,8 +353,27 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
             return (msg, spec);
         });
 
-        lock (_stateLock) _lastRevitSpec = revitSpec;
-        return computed with { RevitSpec = revitSpec, StatusMessage = statusMsg };
+        IReadOnlyList<FhUiPipeTypeInfo> freshPipeInfos;
+        IReadOnlyList<FhUiSystemTypeInfo> freshSysInfos;
+        string? freshSup;
+        string? freshRet;
+        lock (_stateLock)
+        {
+            _lastRevitSpec = revitSpec;
+            freshPipeInfos = _pipeTypeInfos;
+            freshSysInfos = _systemTypeInfos;
+            freshSup = _suggestedSupplySystemName;
+            freshRet = _suggestedReturnSystemName;
+        }
+        return computed with
+        {
+            RevitSpec = revitSpec,
+            StatusMessage = statusMsg,
+            PipeTypeInfos = freshPipeInfos,
+            SystemTypeInfos = freshSysInfos,
+            SuggestedSupplySystemName = freshSup,
+            SuggestedReturnSystemName = freshRet
+        };
     }
 
     /// <inheritdoc />
@@ -452,6 +499,7 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
         "PORTAL_SPAN_TOO_NARROW" => "дверной проём слишком узкий для пучка труб — проверьте «Проход сквозь стену», лимит «Учитывать ΔP», шаг трубы или добавьте второй коллектор.",
         "COLLECTOR_CAPACITY_EXCEEDED" => "превышено максимальное число контуров на коллекторе — увеличьте «Макс. контуров» или добавьте второй коллектор.",
         "INVALID_FLOOR_PORTAL" => "коллектор расположен некорректно относительно стены — перетащите его на ровный участок стены подальше от углов и дверей.",
+        "CORRIDOR_HEAT_DISCONNECTED" => "в режиме «1 слой» транзиты разделили проходное помещение на несвязанные части — переключитесь на «2 слоя» или переместите коллектор.",
         "CORRIDOR_HEAT_INSUFFICIENT" => "транзитных труб недостаточно для обогрева проходного помещения — включите для него собственный контур.",
         "FLOOR_VERIFICATION_FAILED" => "обнаружены геометрические нарушения при проверке трассы (подробности в блоке «Диагностика ядра»).",
         "FLOOR_BALANCE_CYCLE" => "расчёт попал в цикл при подборе длин подводок — сдвиньте коллектор вдоль стены, измените шаг или передайте разработчику ядра файл FloorHeatingDumps\\last_failure.json.",

@@ -25,11 +25,30 @@ internal sealed partial class FloorHeatingWindowHost
         Doors = new List<FhDoorPortal>(_doors),
         CoveringPresets = FhFloorCoveringCatalog.Presets,
         PipeTypes = _pipeTypes,
+        PipeTypeInfos = _pipeTypeInfos,
         SystemTypes = _systemTypes,
+        SystemTypeInfos = _systemTypeInfos,
+        SuggestedSupplySystemName = _suggestedSupplySystemName,
+        SuggestedReturnSystemName = _suggestedReturnSystemName,
         LastRevitSpec = _lastRevitSpec,
         LicenseStatus = ReadCurrentLicenseStatus(),
         IsDarkTheme = true
     };
+
+    private void RefreshDocumentPipingInfo(Document doc)
+    {
+        var info = FloorHeatingPipeTypeManager.InspectDocumentPiping(doc);
+        _pipeTypeInfos = info.PipeTypes
+            .Select(p => new FhUiPipeTypeInfo(p.Name, p.IsSmartConManaged, p.HasCompatibleElbow, p.AvailableDiametersMm, p.Warning))
+            .ToList();
+        _pipeTypes = _pipeTypeInfos.Select(p => p.Name).ToList();
+        _systemTypeInfos = info.SystemTypes
+            .Select(s => new FhUiSystemTypeInfo(s.Name, s.Classification))
+            .ToList();
+        _systemTypes = _systemTypeInfos.Select(s => s.Name).ToList();
+        _suggestedSupplySystemName = info.SuggestedSupplySystemName;
+        _suggestedReturnSystemName = info.SuggestedReturnSystemName;
+    }
 
     private void CaptureSpatialSnapshot(Document doc, List<SpatialElement> elements, FhSpatialKind kind)
     {
@@ -87,6 +106,7 @@ internal sealed partial class FloorHeatingWindowHost
         IReadOnlyList<FhUiRoomSnapshot> roomsSnap,
         IReadOnlyList<FhDoorPortal> doorsSnap,
         FhRevitSpecSummary? revitSpec,
+        bool prepareRevitPlan = false,
         CancellationToken cancellationToken = default)
     {
         if (roomsSnap.Count == 0)
@@ -120,7 +140,7 @@ internal sealed partial class FloorHeatingWindowHost
         FhFloorRoutingOutput output;
         try
         {
-            output = _adapter.RouteFloor(graph, prepareRevitPlan: true, cancellationToken);
+            output = _adapter.RouteFloor(graph, prepareRevitPlan: prepareRevitPlan, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -156,7 +176,7 @@ internal sealed partial class FloorHeatingWindowHost
                 var refinedGraph = BuildFloorGraph(settings, roomsSnap, doorsSnap, pitchOverrides: refinedPitches);
                 try
                 {
-                    var refinedOut = _adapter.RouteFloor(refinedGraph, prepareRevitPlan: true, cancellationToken);
+                    var refinedOut = _adapter.RouteFloor(refinedGraph, prepareRevitPlan: prepareRevitPlan, cancellationToken);
                     if (refinedOut.Layout.Success)
                     {
                         resolvedPitches = refinedPitches;
@@ -175,7 +195,7 @@ internal sealed partial class FloorHeatingWindowHost
 
         var hydraulics = output.RevitPlan is not null
             ? FloorHeatingHydraulicsEngine.EvaluateFloor(output.RevitPlan, settings, thermalByRoom)
-            : new List<FhDetailedCircuitHydraulics>();
+            : FloorHeatingHydraulicsEngine.EvaluateFloorPreview(output.Layout, settings, thermalByRoom);
 
         // Точный пакетный подбор числа контуров по фактическому ΔP из EvaluateFloor (погрешность 0 кПа):
         // поднимаем сразу ВСЕ комнаты с реальным ΔP > MaxLoopPressureDropKpa за один повторный проход ядра
@@ -253,7 +273,7 @@ internal sealed partial class FloorHeatingWindowHost
                 FhFloorRoutingOutput? candOutput = null;
                 try
                 {
-                    candOutput = _adapter.RouteFloor(candGraph, prepareRevitPlan: true, cancellationToken);
+                    candOutput = _adapter.RouteFloor(candGraph, prepareRevitPlan: prepareRevitPlan, cancellationToken);
                     dpPasses++;
                 }
                 catch (OperationCanceledException) { throw; }
@@ -264,7 +284,8 @@ internal sealed partial class FloorHeatingWindowHost
 
                 // Резервный вариант: если пакетное деление не прошло (например, узкая дверь),
                 // пробуем добавить +1 только самой нагруженной комнате.
-                if ((candOutput is null || !candOutput.Layout.Success || candOutput.RevitPlan is null) && batchChanges.Count > 1)
+                var candInvalid = candOutput is null || !candOutput.Layout.Success || (prepareRevitPlan && candOutput.RevitPlan is null);
+                if (candInvalid && batchChanges.Count > 1)
                 {
                     var top = overRooms.First(r => batchChanges.ContainsKey(r.RoomId));
                     trialOverrides = new Dictionary<string, int>(forcedOverrides, StringComparer.Ordinal)
@@ -274,7 +295,7 @@ internal sealed partial class FloorHeatingWindowHost
                     candGraph = BuildFloorGraph(settings, roomsSnap, doorsSnap, trialOverrides, resolvedPitches);
                     try
                     {
-                        candOutput = _adapter.RouteFloor(candGraph, prepareRevitPlan: true, cancellationToken);
+                        candOutput = _adapter.RouteFloor(candGraph, prepareRevitPlan: prepareRevitPlan, cancellationToken);
                         dpPasses++;
                     }
                     catch (OperationCanceledException) { throw; }
@@ -285,7 +306,7 @@ internal sealed partial class FloorHeatingWindowHost
                     }
                 }
 
-                if (candOutput is null || !candOutput.Layout.Success || candOutput.RevitPlan is null)
+                if (candOutput is null || !candOutput.Layout.Success || (prepareRevitPlan && candOutput.RevitPlan is null))
                 {
                     var worst = overRooms[0];
                     var worstName = roomsSnap.FirstOrDefault(r => r.RoomId == worst.RoomId)?.Name ?? worst.RoomId;
@@ -300,7 +321,9 @@ internal sealed partial class FloorHeatingWindowHost
 
                 forcedOverrides = trialOverrides;
                 var (candThermalList, candThermalByRoom) = ComputeThermalMap(settings, roomsSnap, candOutput, resolvedPitches);
-                var candHydraulics = FloorHeatingHydraulicsEngine.EvaluateFloor(candOutput.RevitPlan, settings, candThermalByRoom);
+                var candHydraulics = candOutput.RevitPlan is not null
+                    ? FloorHeatingHydraulicsEngine.EvaluateFloor(candOutput.RevitPlan, settings, candThermalByRoom)
+                    : FloorHeatingHydraulicsEngine.EvaluateFloorPreview(candOutput.Layout, settings, candThermalByRoom);
                 output = candOutput;
                 graph = candGraph;
                 thermalList = candThermalList;
@@ -348,6 +371,12 @@ internal sealed partial class FloorHeatingWindowHost
             " (" + firstDiag + ")" +
             (failDumpPath is not null ? " dump=" + failDumpPath : ""));
 
+        // Детально логируем причины non-rigid плана (ok=True && !rigid) для быстрой диагностики ядра.
+        if (output.Layout.Success && output.RevitPlan is { IsFullyRigidRevitBuild: false } nonRigidPlan)
+        {
+            LogNonRigidPlanDetails(nonRigidPlan, graph, settings, roomsSnap);
+        }
+
         var specTotals = new FhUiSpecTotals
         {
             StraightPipeM = System.Math.Round(hydraulics.Sum(h => h.StraightPipeLengthM), 2),
@@ -390,7 +419,7 @@ internal sealed partial class FloorHeatingWindowHost
         return (new FhUiComputeResponse
         {
             CoreSuccess = output.Layout.Success,
-            IsFullyRigid = output.RevitPlan?.IsFullyRigidRevitBuild ?? false,
+            IsFullyRigid = output.RevitPlan?.IsFullyRigidRevitBuild ?? output.Layout.PreviewIsFullyRigid ?? false,
             CalcTimeMs = output.CalcTimeMs,
             Diagnostics = diagnostics,
             ContinuedRooms = continued,
@@ -491,17 +520,6 @@ internal sealed partial class FloorHeatingWindowHost
             SmartConLogger.Debug("Skip reading existing FloorHeating spec: " + ex.Message);
             return null;
         }
-    }
-
-    private static IReadOnlyList<string> ReadElementNames<T>(Document doc) where T : ElementType
-    {
-        var names = new List<string>();
-        using var col = new FilteredElementCollector(doc).OfClass(typeof(T));
-        foreach (var e in col)
-        {
-            if (!string.IsNullOrWhiteSpace(e.Name)) names.Add(e.Name);
-        }
-        return names.OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToList();
     }
 
     private sealed class ActionExternalEventHandler : IExternalEventHandler

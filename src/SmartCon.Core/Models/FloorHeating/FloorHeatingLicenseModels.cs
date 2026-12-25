@@ -28,6 +28,9 @@ public static class FhLicenseErrorCodes
     /// <summary>Обнаружен откат системных часов &gt; 24 ч или повреждён файл штампа времени.</summary>
     public const string ClockRollback = "LICENSE_CLOCK_ROLLBACK";
 
+    /// <summary>Обнаружено нарушение целостности модуля <c>agk_fh_core.dll</c>.</summary>
+    public const string IntegrityError = "LICENSE_INTEGRITY_ERROR";
+
     /// <summary>Возвращает <c>true</c>, если строка ошибки относится к запрету по лицензии (C#-fallback запрещён).</summary>
     public static bool IsLicenseError(string? error)
     {

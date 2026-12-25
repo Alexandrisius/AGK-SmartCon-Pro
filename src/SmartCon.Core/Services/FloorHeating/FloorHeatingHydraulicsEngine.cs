@@ -263,6 +263,138 @@ public sealed class FloorHeatingHydraulicsEngine : IFloorHeatingPhysicsCalculato
         return results;
     }
 
+    /// <summary>
+    /// Выполняет 100% точный гидравлический расчёт и балансировку контуров этажа по бесплатным
+    /// скалярным сводкам <see cref="FhFloorLayoutResult.CircuitSpecSummaries"/> без обращения к <c>RevitFloorPlan</c>.
+    /// Позволяет рассчитывать ΔP, расходы, скорости, преднастройку Kv и спецификацию труб/фитингов в бесплатном превью.
+    /// </summary>
+    public static List<FhDetailedCircuitHydraulics> EvaluateFloorPreview(
+        FhFloorLayoutResult layout,
+        FhProjectSettings settings,
+        IReadOnlyDictionary<string, FhRoomThermalResult> thermalByRoom)
+    {
+        var summaries = layout.CircuitSpecSummaries;
+        if (summaries is null || summaries.Count == 0)
+            return new List<FhDetailedCircuitHydraulics>();
+
+        var results = new List<FhDetailedCircuitHydraulics>(summaries.Count);
+        var dOuterMm = settings.PipeOuterDiameterMm;
+        var dInnerMm = System.Math.Max(4.0, dOuterMm - 2.0 * settings.PipeWallThicknessMm);
+        var collectorsById = new Dictionary<string, FhCollectorSettings>(StringComparer.OrdinalIgnoreCase);
+        for (var ci = 0; ci < settings.Collectors.Count; ci++)
+        {
+            var cItem = settings.Collectors[ci];
+            if (!string.IsNullOrWhiteSpace(cItem.CollectorId) && !collectorsById.ContainsKey(cItem.CollectorId))
+                collectorsById[cItem.CollectorId] = cItem;
+        }
+
+        var roomCircuits = summaries
+            .GroupBy(c => c.RoomId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
+
+        for (var i = 0; i < summaries.Count; i++)
+        {
+            var s = summaries[i];
+            collectorsById.TryGetValue(s.CollectorId, out var col);
+            var tSupply = col?.SupplyTempC ?? 42.0;
+            var tReturn = col?.ReturnTempC ?? 35.0;
+            var deltaT = System.Math.Max(1.0, tSupply - tReturn);
+            var valveKv = col is not null && col.LoopValveKv > 0.05 ? col.LoopValveKv : 1.2;
+            var heatCarrier = col?.HeatCarrier ?? FhHeatCarrierType.Water;
+
+            // Восстанавливаем точную Σζ по сгруппированным радиусам и угловым множителям из ядра.
+            var sumZeta = 0.0;
+            if (s.BendTerms is not null)
+            {
+                for (var b = 0; b < s.BendTerms.Count; b++)
+                {
+                    var term = s.BendTerms[b];
+                    var ratio = System.Math.Max(1.0, term.BendRadiusMm / dInnerMm);
+                    var zeta90 = 0.13 + 0.34 / System.Math.Pow(ratio, 0.95);
+                    sumZeta += zeta90 * term.AngleFactorSum;
+                }
+            }
+
+            var straightM = s.StraightLengthMm / 1000.0;
+            var elbowsM = s.ElbowsLengthMm / 1000.0;
+            var uTurnsM = s.UTurnsLengthMm / 1000.0;
+            var totalLenM = straightM + elbowsM + uTurnsM;
+
+            double heatWatts;
+            if (thermalByRoom.TryGetValue(s.RoomId, out var tr))
+            {
+                var share = 1.0 / System.Math.Max(1, roomCircuits[s.RoomId]);
+                if (tr.OwnLoopsDesignHeatWatts.HasValue)
+                {
+                    heatWatts = System.Math.Max(50.0, tr.OwnLoopsDesignHeatWatts.Value * share + tr.ExternalTransitLossPerLoopWatts);
+                }
+                else
+                {
+                    var baseWatts = tr.RequiredHeatWatts > 0 ? tr.RequiredHeatWatts : tr.ActualUpwardWatts;
+                    heatWatts = (baseWatts + tr.DownwardLossWatts) * share;
+                }
+            }
+            else
+            {
+                heatWatts = System.Math.Max(200.0, totalLenM * 10.0);
+            }
+
+            results.Add(ComputeSingle(
+                s.CollectorId,
+                s.RoomId,
+                s.CircuitIndex,
+                straightM,
+                elbowsM,
+                uTurnsM,
+                0.0,
+                0.0,
+                s.ElbowCount,
+                s.UTurnCount,
+                0,
+                0,
+                sumZeta,
+                heatWatts,
+                0.5 * (tSupply + tReturn),
+                deltaT,
+                dInnerMm,
+                settings.PipeRoughnessMm,
+                valveKv,
+                heatCarrier));
+        }
+
+        // Балансировка по каждому коллектору отдельно: находим диктующий контур (max ΔP) и Kv преднастройки.
+        var criticalByCol = results
+            .GroupBy(r => r.CollectorId, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.Max(x => x.TotalPressureDropKpa), StringComparer.OrdinalIgnoreCase);
+
+        for (var i = 0; i < results.Count; i++)
+        {
+            var r = results[i];
+            collectorsById.TryGetValue(r.CollectorId, out var colForBal);
+            var hc = colForBal?.HeatCarrier ?? FhHeatCarrierType.Water;
+            var avgT = colForBal is not null ? 0.5 * (colForBal.SupplyTempC + colForBal.ReturnTempC) : 38.5;
+            var densityFactor = hc == FhHeatCarrierType.Water
+                ? 1.0
+                : FloorHeatingFluidCatalog.GetProperties(hc, avgT).DensityKgM3 / 1000.0;
+
+            var maxDp = criticalByCol[r.CollectorId];
+            var extraDp = System.Math.Max(0.0, maxDp - r.TotalPressureDropKpa);
+            var isCrit = extraDp < 0.05;
+            var targetValveDp = r.ValvePressureDropKpa + extraDp;
+            var flowM3H = r.FlowRateLpm * 0.06;
+            var recKv = targetValveDp > 0.01 ? flowM3H * System.Math.Sqrt(densityFactor / (targetValveDp / 100.0)) : 0.0;
+
+            results[i] = r with
+            {
+                IsCriticalCircuit = isCrit,
+                BalancingDropKpa = System.Math.Round(extraDp, 2),
+                RecommendedKv = System.Math.Round(recKv, 3)
+            };
+        }
+
+        return results;
+    }
+
     /// <inheritdoc />
     public IReadOnlyList<FhCircuitPhysicsResult> Evaluate(IReadOnlyList<FhCircuitPhysicsInput> circuits)
     {

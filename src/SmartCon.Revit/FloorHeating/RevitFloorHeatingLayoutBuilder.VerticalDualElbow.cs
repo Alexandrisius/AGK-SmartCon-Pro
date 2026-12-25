@@ -167,7 +167,13 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
             inLc.Curve = newInLine;
             outLc.Curve = newOutLine;
 
-            slopedPipe = Pipe.Create(doc, systemTypeId, pipeTypeId, level.Id, q1, q2);
+            // Наклонная труба перехода наследует тип системы (подача или обратка) от стыкуемых труб.
+            var transitionSystemTypeId = inPipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId();
+            var effectiveTransitionSystemId = transitionSystemTypeId is not null && transitionSystemTypeId != ElementId.InvalidElementId
+                ? transitionSystemTypeId
+                : systemTypeId;
+
+            slopedPipe = Pipe.Create(doc, effectiveTransitionSystemId, pipeTypeId, level.Id, q1, q2);
             var diaParam = slopedPipe.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM);
             if (diaParam is not null && !diaParam.IsReadOnly)
                 diaParam.Set(diameterFt);

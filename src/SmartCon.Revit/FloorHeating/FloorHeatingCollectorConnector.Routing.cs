@@ -86,6 +86,7 @@ public static partial class FloorHeatingCollectorConnector
     private sealed record PlannedBranch(
         Connector Port,
         FloorBranchEnd FloorEnd,
+        ElementId BranchSystemTypeId,
         bool IsFrontPortRow,
         double PortUFt,
         double PortVFt,
@@ -105,19 +106,25 @@ public static partial class FloorHeatingCollectorConnector
         double MinVertBeforeFloorFt);
 
     /// <summary>Подключает свободные концы построенных контуров к реальным 3D-коннекторам выбранного коллектора
-    /// через заднеплоскостную расчёску у стены и обрезанную гребёнку труб на полу.</summary>
+    /// через заднеплоскостную расчёску у стены и обрезанную гребёнку труб на полу.
+    /// При передаче <paramref name="returnSystemTypeId"/> стояки обратки создаются в системе обратки
+    /// и строго сопоставляются с обратными ветвями контуров.</summary>
     public static int ConnectCircuitsToCollector(
         Document doc,
         ITransactionService txService,
         FamilyInstance collector,
         IReadOnlyList<FhCollectorConnectionTarget> targets,
         ElementId pipeTypeId,
-        ElementId systemTypeId,
+        ElementId supplySystemTypeId,
         ElementId levelId,
         double pipeDiameterMm,
-        string generationTag)
+        string generationTag,
+        ElementId? returnSystemTypeId = null)
     {
         if (targets.Count == 0) return 0;
+
+        var effectiveReturnSystemId = returnSystemTypeId ?? supplySystemTypeId;
+        var hasDistinctSystems = effectiveReturnSystemId != supplySystemTypeId;
 
         var (supplyPorts, returnPorts, axisHost, centerFt, _, _) = ExtractPortPairs(collector);
         var pairCount = System.Math.Min(supplyPorts.Count, returnPorts.Count);
@@ -209,29 +216,17 @@ public static partial class FloorHeatingCollectorConnector
                 return;
             }
 
-            // 2. Сортируем пары слева направо; сначала определяем, какой ряд портов ближе к стене (задний),
-            //    и назначаем левый конец пары заднему ряду, правый — переднему (гарантия монотонности в vWall
-            //    даже на перевёрнутых коллекторах, где обратка ближе к стене, чем подача).
+            // 2. Сортируем пары слева направо и определяем соответствие концов пола рядам подачи и обратки ПОПАРНО:
+            //    если пара на полу разделена (Supply + Return), строго сопоставляем по типу системы трубы пола;
+            //    если конкретный контур остался односистемным, геометрический fallback применяется только к нему.
             openPairs.Sort((a, b) => a.CenterU.CompareTo(b.CenterU));
             var usableCount = System.Math.Min(openPairs.Count, pairCount);
-            var roughBackV = supplyPorts.Take(usableCount).Average(c => DotXY(c.Origin - centerFt, forwardFt));
-            var roughFrontV = returnPorts.Take(usableCount).Average(c => DotXY(c.Origin - centerFt, forwardFt));
-            var prelimSupBack = roughBackV <= roughFrontV;
 
-            var backEnds = new List<FloorBranchEnd>(usableCount);
-            var frontEnds = new List<FloorBranchEnd>(usableCount);
-            for (var i = 0; i < usableCount; i++)
-            {
-                var p = openPairs[i];
-                if (p.EndA.UFt <= p.EndB.UFt) { backEnds.Add(p.EndA); frontEnds.Add(p.EndB); }
-                else { backEnds.Add(p.EndB); frontEnds.Add(p.EndA); }
-            }
-            backEnds.Sort((a, b) => a.UFt.CompareTo(b.UFt));
-            frontEnds.Sort((a, b) => a.UFt.CompareTo(b.UFt));
-
-            // 3. Центрируем используемое окно из usableCount портов коллектора над центром пучка труб пола.
-            var allU = backEnds.Concat(frontEnds).Select(e => e.UFt).ToList();
-            var bundleCenterU = allU.Average();
+            // Сначала центрируем окно портов коллектора по всем концам пола, чтобы точно знать isSupBack.
+            var allCandidateU = openPairs.Take(usableCount)
+                .SelectMany(p => new[] { p.EndA.UFt, p.EndB.UFt })
+                .ToList();
+            var bundleCenterU = allCandidateU.Average();
             var startIdx = ChooseCenteredPortWindow(supplyPorts, usableCount, centerFt, axisHost, bundleCenterU);
 
             var selSup = supplyPorts.Skip(startIdx).Take(usableCount).ToList();
@@ -239,12 +234,43 @@ public static partial class FloorHeatingCollectorConnector
             var avgSupV = selSup.Average(c => DotXY(c.Origin - centerFt, forwardFt));
             var avgRetV = selRet.Average(c => DotXY(c.Origin - centerFt, forwardFt));
             var isSupBack = avgSupV <= avgRetV;
-            if (isSupBack != prelimSupBack)
-                (backEnds, frontEnds) = (frontEnds, backEnds);
             var backPorts = isSupBack ? selSup : selRet;
             var frontPorts = isSupBack ? selRet : selSup;
-            var supEnds = isSupBack ? backEnds : frontEnds;
-            var retEnds = isSupBack ? frontEnds : backEnds;
+
+            var supEnds = new List<FloorBranchEnd>(usableCount);
+            var retEnds = new List<FloorBranchEnd>(usableCount);
+            for (var i = 0; i < usableCount; i++)
+            {
+                var p = openPairs[i];
+                if (hasDistinctSystems)
+                {
+                    var sysA = p.EndA.Pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId();
+                    var sysB = p.EndB.Pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId();
+                    if (sysA == supplySystemTypeId && sysB == effectiveReturnSystemId)
+                    {
+                        supEnds.Add(p.EndA);
+                        retEnds.Add(p.EndB);
+                        continue;
+                    }
+                    if (sysB == supplySystemTypeId && sysA == effectiveReturnSystemId)
+                    {
+                        supEnds.Add(p.EndB);
+                        retEnds.Add(p.EndA);
+                        continue;
+                    }
+                }
+
+                // Геометрическое распределение для односистемной пары (левый конец -> задний ряд, правый -> передний).
+                var leftEnd = p.EndA.UFt <= p.EndB.UFt ? p.EndA : p.EndB;
+                var rightEnd = p.EndA.UFt <= p.EndB.UFt ? p.EndB : p.EndA;
+                if (isSupBack) { supEnds.Add(leftEnd); retEnds.Add(rightEnd); }
+                else { retEnds.Add(leftEnd); supEnds.Add(rightEnd); }
+            }
+
+            supEnds.Sort((a, b) => a.UFt.CompareTo(b.UFt));
+            retEnds.Sort((a, b) => a.UFt.CompareTo(b.UFt));
+            var backEnds = isSupBack ? supEnds : retEnds;
+            var frontEnds = isSupBack ? retEnds : supEnds;
 
             var vBackFt = backPorts.Average(c => DotXY(c.Origin - centerFt, forwardFt));
             var vFrontFt = frontPorts.Average(c => DotXY(c.Origin - centerFt, forwardFt));
@@ -322,8 +348,12 @@ public static partial class FloorHeatingCollectorConnector
                     var isFront = !isSupBack;
                     var targetU = useFallbackPullBack && isFront ? supU + sideShiftFt : supU;
                     var targetV = useFallbackPullBack && isFront ? vBackFt : supV;
+                    var supFloorSysId = supEnds[i].Pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId();
+                    var effectiveSupBranchSysId = supFloorSysId is not null && supFloorSysId != ElementId.InvalidElementId
+                        ? supFloorSysId
+                        : supplySystemTypeId;
                     branches.Add(new PlannedBranch(
-                        selSup[i], supEnds[i], isFront,
+                        selSup[i], supEnds[i], effectiveSupBranchSysId, isFront,
                         supU, supV, targetU, targetV,
                         supEnds[i].UFt, supEnds[i].VFt, supEnds[i].NearPt.Z));
                 }
@@ -334,8 +364,12 @@ public static partial class FloorHeatingCollectorConnector
                     var isFront = isSupBack;
                     var targetU = useFallbackPullBack && isFront ? retU + sideShiftFt : retU;
                     var targetV = useFallbackPullBack && isFront ? vBackFt : retV;
+                    var retFloorSysId = retEnds[i].Pipe.get_Parameter(BuiltInParameter.RBS_PIPING_SYSTEM_TYPE_PARAM)?.AsElementId();
+                    var effectiveRetBranchSysId = retFloorSysId is not null && retFloorSysId != ElementId.InvalidElementId
+                        ? retFloorSysId
+                        : effectiveReturnSystemId;
                     branches.Add(new PlannedBranch(
-                        selRet[i], retEnds[i], isFront,
+                        selRet[i], retEnds[i], effectiveRetBranchSysId, isFront,
                         retU, retV, targetU, targetV,
                         retEnds[i].UFt, retEnds[i].VFt, retEnds[i].NearPt.Z));
                 }
@@ -382,7 +416,7 @@ public static partial class FloorHeatingCollectorConnector
                     var a = waypoints[s];
                     var b = waypoints[s + 1];
                     if (a.DistanceTo(b) < FloorHeatingRevitPlanBuilder.MmToFeet(15.0)) continue;
-                    var seg = Pipe.Create(d, systemTypeId, pipeTypeId, levelId, a, b);
+                    var seg = Pipe.Create(d, br.BranchSystemTypeId, pipeTypeId, levelId, a, b);
                     TrySetDiameter(seg, diameterFt);
                     FloorHeatingElementMarker.Mark(seg, generationTag, br.FloorEnd.Target.CollectorId, br.FloorEnd.Target.CircuitIndex);
                     segPipes.Add(seg);

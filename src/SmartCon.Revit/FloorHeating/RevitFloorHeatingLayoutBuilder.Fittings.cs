@@ -15,32 +15,111 @@ namespace SmartCon.Revit.FloorHeating;
 /// </summary>
 public sealed partial class RevitFloorHeatingLayoutBuilder
 {
+    private const double MarkerSlotHalfGapMm = 5.0; // Половина длины корпуса AGK_Тёплый пол (10 мм)
+
     private static int CreateStraightPipes(
         Document doc,
         FhCircuitBuildPlan plan,
-        ElementId systemTypeId,
+        ElementId supplyOrDefaultSystemTypeId,
+        ElementId? returnSystemTypeId,
         ElementId pipeTypeId,
         ElementId levelId,
         double pipeZFt,
         double diameterFt,
         FhTagContext tagCtx,
-        Dictionary<int, ElementId> segmentPipeIds,
+        int splitSegmentSequenceIndex,
+        Dictionary<int, ElementId> segmentStartPipeIds,
+        Dictionary<int, ElementId> segmentEndPipeIds,
         List<long> createdIds,
-        List<FhBuildIssue> issues)
+        List<FhBuildIssue> issues,
+        out long? markerSupplyPipeId,
+        out long? markerReturnPipeId)
     {
         var count = 0;
+        markerSupplyPipeId = null;
+        markerReturnPipeId = null;
+        var hasSplit = splitSegmentSequenceIndex >= 0 &&
+                       returnSystemTypeId is not null &&
+                       returnSystemTypeId != supplyOrDefaultSystemTypeId;
+
         for (var i = 0; i < plan.Segments.Count; i++)
         {
             var seg = plan.Segments[i];
+            if (hasSplit && seg.SequenceIndex == splitSegmentSequenceIndex)
+            {
+                // Разрезаем выбранный центральный сегмент на подающую и обратную половины с 10-мм окном под маркер AGK_Тёплый пол.
+                var p0 = ToXyz(seg.StartMm, pipeZFt);
+                var p1 = ToXyz(seg.EndMm, pipeZFt);
+                var vec = p1 - p0;
+                var lenFt = vec.GetLength();
+                var halfGapFt = FloorHeatingRevitPlanBuilder.MmToFeet(MarkerSlotHalfGapMm);
+                var splitSucceeded = false;
+
+                if (lenFt > halfGapFt * 2.0 + FloorHeatingRevitPlanBuilder.MmToFeet(100.0))
+                {
+                    var dir = vec.Normalize();
+                    var mid = (p0 + p1) * 0.5;
+                    var supEnd = mid - dir * halfGapFt;
+                    var retStart = mid + dir * halfGapFt;
+                    Pipe? pipeSup = null;
+                    Pipe? pipeRet = null;
+                    try
+                    {
+                        pipeSup = Pipe.Create(doc, supplyOrDefaultSystemTypeId, pipeTypeId, levelId, p0, supEnd);
+                        var supDia = pipeSup.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM);
+                        if (supDia is not null && !supDia.IsReadOnly) supDia.Set(diameterFt);
+                        MarkGeneratedElement(pipeSup, tagCtx);
+
+                        pipeRet = Pipe.Create(doc, returnSystemTypeId!, pipeTypeId, levelId, retStart, p1);
+                        var retDia = pipeRet.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM);
+                        if (retDia is not null && !retDia.IsReadOnly) retDia.Set(diameterFt);
+                        MarkGeneratedElement(pipeRet, tagCtx);
+
+                        segmentStartPipeIds[seg.SequenceIndex] = pipeSup.Id;
+                        segmentEndPipeIds[seg.SequenceIndex] = pipeRet.Id;
+                        markerSupplyPipeId = pipeSup.Id.GetValue();
+                        markerReturnPipeId = pipeRet.Id.GetValue();
+                        createdIds.Add(pipeSup.Id.GetValue());
+                        createdIds.Add(pipeRet.Id.GetValue());
+                        count += 2;
+                        splitSucceeded = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        // При частичном отказе удаляем осиротевшую половину и строим сегмент целиком в единой системе.
+                        TryDeleteSilent(doc, pipeRet?.Id);
+                        TryDeleteSilent(doc, pipeSup?.Id);
+                        issues.Add(new FhBuildIssue(
+                            FhBuildIssueKind.PipeCreationFailed,
+                            plan.CircuitIndex,
+                            "Не удалось разделить центральный сегмент под маркер — контур строится единой системой: " + ex.Message,
+                            seg.StartMm,
+                            seg.LengthMm));
+                    }
+                }
+
+                if (splitSucceeded)
+                    continue;
+
+                // Сплит не удался или сегмент оказался короче порога — сбрасываем hasSplit,
+                // чтобы не создавать стык SupplyHydronic ↔ ReturnHydronic без маркера между ними.
+                hasSplit = false;
+            }
+
+            var segSystemId = hasSplit && seg.SequenceIndex > splitSegmentSequenceIndex
+                ? returnSystemTypeId!
+                : supplyOrDefaultSystemTypeId;
+
             try
             {
-                var pipe = Pipe.Create(doc, systemTypeId, pipeTypeId, levelId, ToXyz(seg.StartMm, pipeZFt), ToXyz(seg.EndMm, pipeZFt));
+                var pipe = Pipe.Create(doc, segSystemId, pipeTypeId, levelId, ToXyz(seg.StartMm, pipeZFt), ToXyz(seg.EndMm, pipeZFt));
                 var diaParam = pipe.get_Parameter(BuiltInParameter.RBS_PIPE_DIAMETER_PARAM);
                 if (diaParam is not null && !diaParam.IsReadOnly)
                     diaParam.Set(diameterFt);
 
                 MarkGeneratedElement(pipe, tagCtx);
-                segmentPipeIds[seg.SequenceIndex] = pipe.Id;
+                segmentStartPipeIds[seg.SequenceIndex] = pipe.Id;
+                segmentEndPipeIds[seg.SequenceIndex] = pipe.Id;
                 createdIds.Add(pipe.Id.GetValue());
                 count++;
             }
@@ -113,7 +192,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
         double pipeZFt,
         FhBuildOptions opts,
         FhTagContext tagCtx,
-        Dictionary<int, ElementId> segmentPipeIds,
+        Dictionary<int, ElementId> segmentStartPipeIds,
+        Dictionary<int, ElementId> segmentEndPipeIds,
         Dictionary<(int, int), FhElbowHint> hintByPair,
         List<long> createdIds,
         List<FhBuildIssue> issues)
@@ -126,8 +206,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
             var nextSeg = plan.Segments[i + 1];
             if (nextSeg.BreakChainBefore.HasValue) continue;
             if (prevSeg.EndMm.DistanceTo(nextSeg.StartMm) > FloorHeatingRevitPlanBuilder.FeetToMm(ConnectorMatchToleranceFt)) continue;
-            if (!segmentPipeIds.TryGetValue(prevSeg.SequenceIndex, out var prevId) ||
-                !segmentPipeIds.TryGetValue(nextSeg.SequenceIndex, out var nextId)) continue;
+            if (!segmentEndPipeIds.TryGetValue(prevSeg.SequenceIndex, out var prevId) ||
+                !segmentStartPipeIds.TryGetValue(nextSeg.SequenceIndex, out var nextId)) continue;
             if (doc.GetElement(prevId) is not Pipe prevPipe || doc.GetElement(nextId) is not Pipe nextPipe) continue;
 
             var (c1, c2) = FindClosestFreeConnectors(prevPipe, nextPipe);
@@ -185,7 +265,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
         double pipeZFt,
         FhBuildOptions opts,
         FhTagContext tagCtx,
-        Dictionary<int, ElementId> segmentPipeIds,
+        Dictionary<int, ElementId> segmentStartPipeIds,
+        Dictionary<int, ElementId> segmentEndPipeIds,
         List<long> createdIds,
         List<FhBuildIssue> issues)
     {
@@ -223,7 +304,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
                 MarkGeneratedElement(instance, tagCtx);
                 doc.Regenerate();
 
-                AlignAndConnectUTurn(doc, instance, uturn, pipeZFt, segmentPipeIds, plan.CircuitIndex, issues);
+                AlignAndConnectUTurn(doc, instance, uturn, pipeZFt, segmentStartPipeIds, segmentEndPipeIds, plan.CircuitIndex, issues);
 
                 createdIds.Add(instance.Id.GetValue());
                 count++;

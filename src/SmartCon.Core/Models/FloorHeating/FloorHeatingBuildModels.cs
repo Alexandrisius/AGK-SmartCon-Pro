@@ -1,3 +1,5 @@
+using System.Text.Json.Serialization;
+
 namespace SmartCon.Core.Models.FloorHeating;
 
 /// <summary>
@@ -62,8 +64,14 @@ public sealed record FhBuildOptions
     /// <summary>Необязательное имя типа трубы (<c>PipeType.Name</c>).</summary>
     public string? PipeTypeName { get; init; }
 
-    /// <summary>Необязательное имя типа трубопроводной системы (<c>PipingSystemType.Name</c>).</summary>
+    /// <summary>Необязательное имя типа трубопроводной системы подачи (<c>PipingSystemType.Name</c>).</summary>
     public string? PipingSystemTypeName { get; init; }
+
+    /// <summary>
+    /// Необязательное имя типа трубопроводной системы обратки (<c>PipingSystemType.Name</c>).
+    /// При отличии от системы подачи контур разделяется на подачу и обратку в точке установки маркера <c>AGK_Тёплый пол</c>.
+    /// </summary>
+    public string? ReturnPipingSystemTypeName { get; init; }
 
     /// <summary>Необязательное имя уровня (<c>Level.Name</c>).</summary>
     public string? LevelName { get; init; }
@@ -325,6 +333,17 @@ public sealed record FhCircuitBuildResult
     /// <summary>Числовые ID созданных элементов Revit (I-05).</summary>
     public IReadOnlyList<long> CreatedElementIds { get; init; } = Array.Empty<long>();
 
+    /// <summary>
+    /// Числовой ID подающей трубы на границе раздела «подача / обратка» для прямой вставки маркера <c>AGK_Тёплый пол</c> (I-05).
+    /// <c>null</c> — контур построен единой системой (маркер вставляется через <c>BreakCurve</c>).
+    /// </summary>
+    public long? MarkerSupplyPipeId { get; init; }
+
+    /// <summary>
+    /// Числовой ID обратной трубы на границе раздела «подача / обратка» для прямой вставки маркера <c>AGK_Тёплый пол</c> (I-05).
+    /// </summary>
+    public long? MarkerReturnPipeId { get; init; }
+
     /// <summary>Диагностические сообщения по контуру.</summary>
     public IReadOnlyList<FhBuildIssue> Issues { get; init; } = Array.Empty<FhBuildIssue>();
 }
@@ -363,4 +382,44 @@ public sealed record FhLayoutBuildResult
 
     /// <summary>Общее время построения в документе, мс.</summary>
     public double ElapsedMs { get; init; }
+}
+
+/// <summary>
+/// Фактические количества и длины <c>ADSK_Количество</c>, снятые с построенной модели Revit.
+/// </summary>
+public sealed record FhRevitSpecSummary
+{
+    /// <summary>Общая длина прямых труб, м.</summary>
+    public double PipeLengthM { get; init; }
+
+    /// <summary>Количество трубных сегментов.</summary>
+    public int PipeCount { get; init; }
+
+    /// <summary>Суммарный <c>ADSK_Количество</c> отводов, м.</summary>
+    public double ElbowsAdskM { get; init; }
+
+    /// <summary>Количество отводов.</summary>
+    public int ElbowCount { get; init; }
+
+    /// <summary>Суммарный <c>ADSK_Количество</c> калачей, м.</summary>
+    public double UTurnsAdskM { get; init; }
+
+    /// <summary>Количество U-калачей.</summary>
+    public int UTurnCount { get; init; }
+
+    /// <summary>Суммарный <c>ADSK_Количество</c> S-уток, м.</summary>
+    public double SBendsAdskM { get; init; }
+
+    /// <summary>Количество S-уток.</summary>
+    public int SBendCount { get; init; }
+
+    /// <summary>Количество фитингов с отсутствующим параметром <c>ADSK_Количество</c>.</summary>
+    public int MissingAdskQuantityCount { get; init; }
+
+    /// <summary>Признак того, что часть длин фитингов дополнена аналитической оценкой из-за отсутствия <c>ADSK_Количество</c>.</summary>
+    public bool UsedAnalyticalFallback { get; init; }
+
+    /// <summary>Итоговая длина по спецификации Revit, м.</summary>
+    [JsonIgnore]
+    public double TotalM => PipeLengthM + ElbowsAdskM + UTurnsAdskM + SBendsAdskM;
 }

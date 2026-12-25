@@ -261,38 +261,88 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
     private static double GetLevelElevationFt(Document doc, ElementId levelId) =>
         doc.GetElement(levelId) is Level lvl ? lvl.Elevation : 0.0;
 
-    private static ElementId? ResolvePipeTypeId(Document doc, string? name)
+    /// <summary>
+    /// Выбирает сегмент в центре греющей петли (верхний <c>Run</c>) для разделения контура
+    /// на системы подачи и обратки под установку маркера <c>AGK_Тёплый пол</c>.
+    /// Требуемая минимальная длина — <c>320 мм</c> (с запасом под вылеты двух отводов 90° + корпус маркера).
+    /// </summary>
+    private static (int RunIndex, int SegmentSequenceIndex) SelectMarkerSplitTarget(IReadOnlyList<FhCircuitBuildPlan> runPlans)
     {
-        using var collector = new FilteredElementCollector(doc).OfClass(typeof(PipeType));
-        ElementId? fallback = null;
-        foreach (var elem in collector)
+        if (runPlans.Count == 0) return (-1, -1);
+
+        // Находим верхний горизонтальный Run (греющая петля с максимальной отметкой Z).
+        var bestRunIdx = -1;
+        var bestElev = double.NegativeInfinity;
+        var bestSegCount = -1;
+        for (var r = 0; r < runPlans.Count; r++)
         {
-            fallback ??= elem.Id;
-            if (!string.IsNullOrWhiteSpace(name) && string.Equals(elem.Name, name, StringComparison.OrdinalIgnoreCase))
-                return elem.Id;
+            var rp = runPlans[r];
+            if (rp.Segments.Count == 0) continue;
+            if (rp.ElevationMm > bestElev + 1.0 ||
+                (System.Math.Abs(rp.ElevationMm - bestElev) <= 1.0 && rp.Segments.Count > bestSegCount))
+            {
+                bestRunIdx = r;
+                bestElev = rp.ElevationMm;
+                bestSegCount = rp.Segments.Count;
+            }
         }
-        return fallback;
+        if (bestRunIdx < 0) return (-1, -1);
+
+        var segs = runPlans[bestRunIdx].Segments;
+        // Определяем индекс границы перехода от подачи к развороту/обратке.
+        var boundaryIdx = -1;
+        for (var i = 0; i < segs.Count; i++)
+        {
+            var role = segs[i].Role;
+            if (role is FhBranchRole.CenterTurn or FhBranchRole.LoopReturn or FhBranchRole.TransitReturn)
+            {
+                boundaryIdx = i;
+                break;
+            }
+        }
+        if (boundaryIdx < 0)
+            boundaryIdx = segs.Count / 2;
+
+        // Предпочитаем ближайший к центру петли достаточно длинный сегмент (сначала >= 320 мм, затем >= 220 мм).
+        foreach (var minLenMm in new[] { 320.0, 220.0 })
+        {
+            var chosenIdx = -1;
+            var bestDist = int.MaxValue;
+            var bestLen = 0.0;
+            for (var i = 0; i < segs.Count; i++)
+            {
+                var len = segs[i].LengthMm;
+                if (len < minLenMm) continue;
+                var dist = System.Math.Abs(i - boundaryIdx);
+                if (dist < bestDist || (dist == bestDist && len > bestLen))
+                {
+                    bestDist = dist;
+                    bestLen = len;
+                    chosenIdx = i;
+                }
+            }
+            if (chosenIdx >= 0)
+                return (bestRunIdx, segs[chosenIdx].SequenceIndex);
+        }
+
+        // Резерв: самый длинный сегмент верхнего слоя (если хотя бы 140 мм).
+        var longestIdx = -1;
+        var maxLen = 140.0;
+        for (var i = 0; i < segs.Count; i++)
+        {
+            if (segs[i].LengthMm > maxLen)
+            {
+                maxLen = segs[i].LengthMm;
+                longestIdx = i;
+            }
+        }
+        return longestIdx >= 0 ? (bestRunIdx, segs[longestIdx].SequenceIndex) : (-1, -1);
     }
 
     private static ElementId? ResolveFlexPipeTypeId(Document doc)
     {
         using var collector = new FilteredElementCollector(doc).OfClass(typeof(FlexPipeType));
         return collector.FirstElementId() is var id && id != ElementId.InvalidElementId ? id : null;
-    }
-
-    private static ElementId? ResolvePipingSystemTypeId(Document doc, string? name)
-    {
-        using var collector = new FilteredElementCollector(doc).OfClass(typeof(PipingSystemType));
-        ElementId? fallback = null;
-        ElementId? hydronicFallback = null;
-        foreach (var elem in collector)
-        {
-            if (elem is not PipingSystemType pst) continue;
-            fallback ??= pst.Id;
-            if (pst.SystemClassification == MEPSystemClassification.SupplyHydronic) hydronicFallback ??= pst.Id;
-            if (!string.IsNullOrWhiteSpace(name) && string.Equals(pst.Name, name, StringComparison.OrdinalIgnoreCase)) return pst.Id;
-        }
-        return hydronicFallback ?? fallback;
     }
 
     private static ElementId? ResolveLevelId(Document doc, string? name)

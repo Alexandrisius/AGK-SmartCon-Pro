@@ -273,10 +273,10 @@ public sealed record FhProjectSettings
     /// <summary>Минимальный шаг между отверстиями под сверло (вверх до G50), мм.</summary>
     public double WallPenetrationPitchMm { get; init; } = 75.0;
 
-    /// <summary>Наружный диаметр трубы D_н, мм (16 или 20).</summary>
+    /// <summary>Наружный диаметр трубы D_н, мм (16, 17 или 20).</summary>
     public double PipeOuterDiameterMm { get; init; } = 16.0;
 
-    /// <summary>Толщина стенки трубы δ, мм (2.2 для Ø16×2.2 или 2.8 для Ø20×2.8).</summary>
+    /// <summary>Толщина стенки трубы δ, мм (2.2 для Ø16×2.2, 2.0 для Ø17×2.0 или 2.8 для Ø20×2.8).</summary>
     public double PipeWallThicknessMm { get; init; } = 2.2;
 
     /// <summary>Теплопроводность стенки трубы λ_ст, Вт/(м·°C) (PEX ≈ 0.35…0.41).</summary>
@@ -297,11 +297,20 @@ public sealed record FhProjectSettings
     /// <summary>Режим гибки трубы (Manual5d = 5·d, Jig3d = 3·d).</summary>
     public FhBendMode BendMode { get; init; } = FhBendMode.Manual5d;
 
-    /// <summary>Имя типа трубопроводов Revit.</summary>
-    public string PipeTypeName { get; init; } = "ADSK_Полиэтилен сшитый";
+    /// <summary>Имя типа трубопроводов Revit (пустая строка = автосоздание/использование <c>SmartCon_ТП_PEX</c>).</summary>
+    public string PipeTypeName { get; init; } = string.Empty;
 
-    /// <summary>Имя типа трубопроводной системы Revit.</summary>
-    public string PipingSystemTypeName { get; init; } = "ADSK_Отопление_Т11";
+    /// <summary>Имя типа трубопроводной системы подачи Revit (пустая строка = автоподбор или создание <c>SupplyHydronic</c>).</summary>
+    public string PipingSystemTypeName { get; init; } = string.Empty;
+
+    /// <summary>
+    /// Имя типа трубопроводной системы обратки Revit (пустая строка = автоподбор или создание <c>ReturnHydronic</c>;
+    /// специальное значение <c>"__SAME__"</c> = использовать ту же систему, что и для подачи).
+    /// </summary>
+    public string ReturnPipingSystemTypeName { get; init; } = string.Empty;
+
+    /// <summary>Подтвердил ли пользователь настройки типов труб и систем Revit хотя бы один раз для данного проекта.</summary>
+    public bool RevitPipingConfigured { get; init; }
 
     /// <summary>Отметка оси верхнего контура от уровня, мм.</summary>
     public double ElevationOffsetMm { get; init; } = 50.0;
@@ -560,38 +569,4 @@ public sealed record FhDetailedCircuitHydraulics
 
     /// <summary>Признак превышения рекомендуемой скорости воды (&gt; 0.8 м/с).</summary>
     public bool VelocityWarning { get; init; }
-}
-
-/// <summary>
-/// Фактические количества и длины <c>ADSK_Количество</c>, снятые с построенной модели Revit.
-/// </summary>
-public sealed record FhRevitSpecSummary
-{
-    /// <summary>Общая длина прямых труб, м.</summary>
-    public double PipeLengthM { get; init; }
-
-    /// <summary>Количество трубных сегментов.</summary>
-    public int PipeCount { get; init; }
-
-    /// <summary>Суммарный <c>ADSK_Количество</c> отводов, м.</summary>
-    public double ElbowsAdskM { get; init; }
-
-    /// <summary>Количество отводов.</summary>
-    public int ElbowCount { get; init; }
-
-    /// <summary>Суммарный <c>ADSK_Количество</c> калачей, м.</summary>
-    public double UTurnsAdskM { get; init; }
-
-    /// <summary>Количество U-калачей.</summary>
-    public int UTurnCount { get; init; }
-
-    /// <summary>Суммарный <c>ADSK_Количество</c> S-уток, м.</summary>
-    public double SBendsAdskM { get; init; }
-
-    /// <summary>Количество S-уток.</summary>
-    public int SBendCount { get; init; }
-
-    /// <summary>Итоговая длина по спецификации Revit, м.</summary>
-    [JsonIgnore]
-    public double TotalM => PipeLengthM + ElbowsAdskM + UTurnsAdskM + SBendsAdskM;
 }

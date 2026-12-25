@@ -27,7 +27,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
         FamilyInstance instance,
         FhUTurnInstancePlan uturn,
         double pipeZFt,
-        Dictionary<int, ElementId> segmentPipeIds,
+        Dictionary<int, ElementId> segmentStartPipeIds,
+        Dictionary<int, ElementId> segmentEndPipeIds,
         int circuitIndex,
         List<FhBuildIssue> issues)
     {
@@ -44,8 +45,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
 
         var portInPt = ToXyz(uturn.PortInMm, pipeZFt);
         var portOutPt = ToXyz(uturn.PortOutMm, pipeZFt);
-        var inPipe = ResolvePipeByIndex(doc, uturn.InSegmentIndex, segmentPipeIds);
-        var outPipe = ResolvePipeByIndex(doc, uturn.OutSegmentIndex, segmentPipeIds);
+        var inPipe = ResolvePipeByIndex(doc, uturn.InSegmentIndex, segmentEndPipeIds);
+        var outPipe = ResolvePipeByIndex(doc, uturn.OutSegmentIndex, segmentStartPipeIds);
         var inPipeConn = inPipe is not null ? FindClosestFreePipeConnector(inPipe, portInPt) : null;
         var outPipeConn = outPipe is not null ? FindClosestFreePipeConnector(outPipe, portOutPt) : null;
 

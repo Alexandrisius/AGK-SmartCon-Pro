@@ -210,6 +210,80 @@ internal sealed partial class FloorHeatingWindowHost
     }
 
     /// <summary>
+    /// Логирует детальную сводку <c>Horizontal.Issues</c> / <c>Vertical.Issues</c> и счётчики аудитора,
+    /// когда ядро вернуло <c>ok=True</c>, но <c>IsFullyRigidRevitBuild=False</c>.
+    /// </summary>
+    private static void LogNonRigidPlanDetails(
+        FhRevitFloorPlan plan,
+        FhFloorGraph graph,
+        FhProjectSettings settings,
+        IReadOnlyList<FhUiRoomSnapshot> roomsSnap)
+    {
+        static string FormatReport(string tag, FhRevitAssemblyReport? rep)
+        {
+            if (rep is null) return tag + "=null";
+            var issueSummary = rep.Issues.Count == 0
+                ? "none"
+                : string.Join(" | ", rep.Issues.Take(5).Select(i => "[" + i.Severity + "] " + i.Code + " C" + i.CircuitIndex + ": " + i.Message));
+            return tag + "(rigid=" + rep.IsFullyRigidRevitBuild +
+                   ", err=" + (rep.ErrorCount?.ToString(CultureInfo.InvariantCulture) ?? "null") +
+                   ", asymDrop=" + rep.AsymmetricDropCount +
+                   ", nonStdU=" + rep.NonStandardUTurnCount +
+                   ", sNoPipe=" + rep.SBendMissingStraightPipeCount +
+                   ", arcArc=" + rep.DirectArcToArcJointCount +
+                   ", microAng=" + rep.MicroAngleElbowCount +
+                   ", over90=" + rep.Over90ElbowCount +
+                   ", rViol=" + rep.RadiusViolationArcCount +
+                   ", issues=" + rep.Issues.Count + " [" + issueSummary + "])";
+        }
+
+        var dumpPath = TrySaveNonRigidDump(graph, settings, roomsSnap, plan);
+        SmartConLogger.Warn(
+            "FloorHeating non-rigid RevitFloorPlan (ok=True, rigid=False): " +
+            FormatReport("H", plan.Horizontal) + "; " + FormatReport("V", plan.Vertical) +
+            (dumpPath is not null ? " [Dump=" + dumpPath + "]" : string.Empty) +
+            " [Action: проверьте перечисленные issues и JSON-дамп в FloorHeatingDumps]");
+    }
+
+    /// <summary>Сохраняет JSON-дамп графа для случаев <c>ok=True &amp;&amp; rigid=False</c> в <c>FloorHeatingDumps\last_non_rigid.json</c>.</summary>
+    private static string? TrySaveNonRigidDump(
+        FhFloorGraph graph,
+        FhProjectSettings settings,
+        IReadOnlyList<FhUiRoomSnapshot> roomsSnap,
+        FhRevitFloorPlan plan)
+    {
+        if (settings.Collectors.Count == 0) return null;
+        try
+        {
+            lock (FailureDumpLock)
+            {
+                var jsonPath = FloorHeatingJsonSerializer.SaveFloorDump(DumpDirectory, "last_non_rigid", graph);
+                var metaPath = Path.Combine(DumpDirectory, "last_non_rigid_meta.txt");
+                var sb = new StringBuilder();
+                sb.AppendLine("Timestamp: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture));
+                sb.AppendLine("GraphJson: " + jsonPath);
+                sb.AppendLine("Mode: " + settings.RoutingMode + " Rooms=" + roomsSnap.Count + " Circuits=" + plan.Circuits.Count);
+                sb.AppendLine("Horizontal Issues (" + plan.Horizontal.Issues.Count + "):");
+                foreach (var i in plan.Horizontal.Issues)
+                    sb.AppendLine("  - [" + i.Severity + "] " + i.Code + " C" + i.CircuitIndex + ": " + i.Message);
+                if (plan.Vertical is not null)
+                {
+                    sb.AppendLine("Vertical Issues (" + plan.Vertical.Issues.Count + "):");
+                    foreach (var i in plan.Vertical.Issues)
+                        sb.AppendLine("  - [" + i.Severity + "] " + i.Code + " C" + i.CircuitIndex + ": " + i.Message);
+                }
+                File.WriteAllText(metaPath, sb.ToString(), Encoding.UTF8);
+                return jsonPath;
+            }
+        }
+        catch (Exception ex)
+        {
+            SmartConLogger.Debug("FloorHeating non-rigid dump skipped: " + ex.Message);
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Вычисляет связанный теплотехнический баланс всего этажа с учётом теплоотдачи транзитов,
     /// вычета занятой ими площади и остывания теплоносителя до входа в дальние помещения.
     /// </summary>

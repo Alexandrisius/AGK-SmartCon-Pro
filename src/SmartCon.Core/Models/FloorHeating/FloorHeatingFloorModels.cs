@@ -337,7 +337,34 @@ public sealed record FhFloorLayoutResult(
 
     /// <summary>Проходные отверстия (гильзы) в стенах, созданные при <c>AllowWallPenetrationFallback = true</c>.</summary>
     public IReadOnlyList<FhWallPenetration> WallPenetrations { get; init; } = Array.Empty<FhWallPenetration>();
+
+    /// <summary>Признак жёсткой сборки Revit, вычисленный ядром для бесплатного превью без выдачи CAD-плана.</summary>
+    public bool? PreviewIsFullyRigid { get; init; }
+
+    /// <summary>Точные скалярные сводки контуров для расчёта гидравлики и спецификации в бесплатном превью.</summary>
+    public IReadOnlyList<FhCircuitSpecSummary> CircuitSpecSummaries { get; init; } = Array.Empty<FhCircuitSpecSummary>();
 }
+
+/// <summary>
+/// Группа однотипных гибов контура с одинаковым радиусом для точного расчёта <c>Σζ</c> по формуле Идельчика.
+/// </summary>
+public sealed record FhBendHydraulicBucket(
+    double BendRadiusMm,
+    double AngleFactorSum);
+
+/// <summary>
+/// Скалярная инженерная сводка одного контура для точного расчёта гидравлики и спецификации в превью.
+/// </summary>
+public sealed record FhCircuitSpecSummary(
+    string CollectorId,
+    string RoomId,
+    int CircuitIndex,
+    double StraightLengthMm,
+    double ElbowsLengthMm,
+    double UTurnsLengthMm,
+    int ElbowCount,
+    int UTurnCount,
+    IReadOnlyList<FhBendHydraulicBucket> BendTerms);
 
 /// <summary>
 /// Уровень проблемы жёсткой сборки в отчёте <see cref="FhRevitAssemblyReport"/>.

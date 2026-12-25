@@ -89,6 +89,7 @@
       this.collectors = [];
       this.circuits = [];
       this.penetrations = [];
+      this.issueHighlights = { roomIds: [], points: [] };
       this.thermalByRoom = {};
       this.roomSettings = {};
       this.selectedRoomId = null;
@@ -383,6 +384,7 @@
       this.collectors = data.collectors || [];
       this.circuits = data.circuits || [];
       this.penetrations = data.penetrations || [];
+      this.issueHighlights = data.issueHighlights || { roomIds: [], points: [] };
       this.thermalByRoom = data.thermalByRoom || {};
       this.roomSettings = data.roomSettings || {};
       this.selectedRoomId = data.selectedRoomId || null;
@@ -850,7 +852,15 @@
       el('rect', { x: 0, y: 0, width: 120, height: 120, fill: 'rgba(245,158,11,0.12)' }, pat);
       el('line', { x1: 0, y1: 0, x2: 0, y2: 120, stroke: 'rgba(245,158,11,0.34)', 'stroke-width': 22 }, pat);
 
+      const patIssue = el('pattern', {
+        id: 'fhIssueHatch', width: 160, height: 160,
+        patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(-45)'
+      }, defs);
+      el('rect', { x: 0, y: 0, width: 160, height: 160, fill: 'rgba(239,68,68,0.16)' }, patIssue);
+      el('line', { x1: 0, y: 0, x2: 0, y2: 160, stroke: 'rgba(239,68,68,0.45)', 'stroke-width': 26 }, patIssue);
+
       const roomsGroup = el('g', { id: 'layer-rooms' }, this.svg);
+      const issuesGroup = el('g', { id: 'layer-issues', 'pointer-events': 'none' }, this.svg);
       const doorsGroup = el('g', { id: 'layer-doors' }, this.svg);
       const transitGroup = el('g', { id: 'layer-transits' }, this.svg);
       const loopsGroup = el('g', { id: 'layer-loops' }, this.svg);
@@ -891,6 +901,35 @@
             'stroke-width': 25
           }, roomsGroup);
         }
+      }
+
+      // 1б. Подсветка проблемных помещений и точек (например, CORRIDOR_HEAT_DISCONNECTED в 1 слое).
+      const issueRoomSet = new Set((this.issueHighlights && this.issueHighlights.roomIds) || []);
+      if (issueRoomSet.size > 0) {
+        for (const r of this.rooms) {
+          if (!issueRoomSet.has(r.roomId)) continue;
+          el('path', {
+            d: polyToPath(r.boundary),
+            fill: 'url(#fhIssueHatch)',
+            stroke: '#ef4444',
+            'stroke-width': 65,
+            'stroke-dasharray': '150 75'
+          }, issuesGroup);
+        }
+      }
+      const issuePts = (this.issueHighlights && this.issueHighlights.points) || [];
+      for (const ip of issuePts) {
+        if (!ip || !Number.isFinite(ip.x) || !Number.isFinite(ip.y)) continue;
+        const ix = ip.x, iy = -ip.y;
+        el('circle', {
+          cx: ix, cy: iy, r: 170,
+          fill: 'rgba(239,68,68,0.22)', stroke: '#ef4444', 'stroke-width': 32
+        }, issuesGroup);
+        const mark = el('text', {
+          x: ix, y: iy + 62,
+          'text-anchor': 'middle', 'font-size': 185, 'font-weight': 700, fill: '#ef4444'
+        }, issuesGroup);
+        mark.textContent = '!';
       }
 
       // 2. Дверные проёмы и проходные гильзы в стенах.

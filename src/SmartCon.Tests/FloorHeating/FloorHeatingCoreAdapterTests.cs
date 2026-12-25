@@ -19,9 +19,9 @@ public sealed class FloorHeatingCoreAdapterTests
         new([new FhPoint(x0, y0), new FhPoint(x0 + w, y0), new FhPoint(x0 + w, y0 + h), new FhPoint(x0, y0 + h)]);
 
     [Fact]
-    public void GenerateRoom_InMemory_ProducesUTurnSlotsAndRigidPlanSegments()
+    public void GenerateRoom_InMemory_ReturnsPreviewPolylinesAndExactSpecSummaryWithoutCadSlots()
     {
-        // Arrange: компактная ванная 2×2.5 м, шаг 150 мм, 5×d (появляются симметричные омега-калачи).
+        // Arrange: компактная ванная 2×2.5 м, шаг 150 мм, 5×d (бесплатное превью).
         var request = new FhRoomLayoutRequest(
             "bath_adapter",
             Rect(0, 0, 2000, 2500),
@@ -31,18 +31,19 @@ public sealed class FloorHeatingCoreAdapterTests
 
         // Act
         var result = _adapter.GenerateRoom(request);
-        var plan = FloorHeatingRevitPlanBuilder.BuildPlans(
-            result,
-            new FhBuildOptions { SpecialBendMode = FhSpecialBendMode.UTurnFamily })[0];
 
-        // Assert
+        // Assert: точные инженерные сводки сохранены, а CAD-дуги и UTurnSlots намеренно вырезаны из бесплатного превью.
         Assert.True(result.Success);
         Assert.Single(result.Circuits);
-        Assert.NotNull(result.Circuits[0].UTurnSlots);
-        Assert.NotEmpty(plan.UTurns);
-        Assert.All(plan.Segments, s => Assert.True(s.LengthMm >= FloorHeatingRevitPlanBuilder.RevitMinPipeLengthMm));
-        // В режиме UTurnFamily спецэлементы не подменяются хордами и не оставляют дублирующих SpecialBends для слотов.
-        Assert.Contains(plan.UTurns, u => u.IsCoplanarPorts);
+        Assert.Null(result.Circuits[0].UTurnSlots);
+        Assert.Null(result.Circuits[0].SBendSlots);
+        Assert.NotEmpty(result.Circuits[0].Primitives);
+        Assert.All(result.Circuits[0].Primitives, p => Assert.IsType<FhLineSegment>(p));
+        Assert.Single(result.CircuitSpecSummaries);
+        Assert.True(result.CircuitSpecSummaries[0].StraightLengthMm > 1000.0);
+        Assert.True(result.CircuitSpecSummaries[0].UTurnCount > 0);
+        Assert.True(result.CircuitSpecSummaries[0].ElbowCount > 0);
+        Assert.NotEmpty(result.CircuitSpecSummaries[0].BendTerms);
     }
 
     [Fact]
@@ -102,16 +103,56 @@ public sealed class FloorHeatingCoreAdapterTests
         // Act: без активной лицензии платный этап Prepare возвращает LICENSE_*, а бесплатная маршрутизация этажа успешна.
         var output = _adapter.RouteFloor(graph, prepareRevitPlan: true);
 
-        // Assert: бесплатная маршрутизация этажа успешна; при активной лицензии проверяем жёсткую сборку и вертикальные переходы.
+        // Assert: бесплатная маршрутизация этажа успешна, отдаёт точные сводки и не раскрывает CAD-слоты.
         Assert.True(output.Layout.Success, string.Join("; ", output.Layout.Diagnostics.Select(d => d.Code + ":" + d.Message)));
         Assert.NotNull(output.Layout.CollectorForwardDirs);
         Assert.Contains("C1", output.Layout.CollectorForwardDirs!.Keys);
         Assert.Contains("C2", output.Layout.CollectorForwardDirs!.Keys);
+        Assert.Equal(true, output.Layout.PreviewIsFullyRigid);
+        Assert.True(output.Layout.CircuitSpecSummaries.Count >= 2);
+        Assert.All(output.Layout.Transits, t =>
+        {
+            Assert.Null(t.SupplyRise);
+            Assert.Null(t.ReturnRise);
+        });
+
+        // Проверяем 100% точную бесплатную гидравлику по CircuitSpecSummaries без RevitFloorPlan.
+        var previewSettings = new FhProjectSettings
+        {
+            Collectors =
+            [
+                new FhCollectorSettings { CollectorId = "C1", RoomId = "Corridor", CenterPoint = c1.CenterPoint },
+                new FhCollectorSettings { CollectorId = "C2", RoomId = "Corridor", CenterPoint = c2.CenterPoint }
+            ]
+        };
+        var previewHyd = FloorHeatingHydraulicsEngine.EvaluateFloorPreview(
+            output.Layout,
+            previewSettings,
+            new Dictionary<string, FhRoomThermalResult>());
+        Assert.Equal(output.Layout.CircuitSpecSummaries.Count, previewHyd.Count);
+        Assert.All(previewHyd, h =>
+        {
+            Assert.True(h.TotalLengthM > 10.0);
+            Assert.True(h.ElbowCount > 0);
+            Assert.True(h.TotalPressureDropKpa > 0.0);
+        });
 
         if (output.RevitPlan is null)
         {
             Assert.True(FhLicenseErrorCodes.IsLicenseError(output.RevitPrepareError), output.RevitPrepareError);
             return;
+        }
+
+        // Если лицензия активна, сверяем совпадение бесплатной и платной гидравлики.
+        var revitHyd = FloorHeatingHydraulicsEngine.EvaluateFloor(
+            output.RevitPlan,
+            previewSettings,
+            new Dictionary<string, FhRoomThermalResult>());
+        Assert.Equal(revitHyd.Count, previewHyd.Count);
+        for (var i = 0; i < revitHyd.Count; i++)
+        {
+            Assert.InRange(Math.Abs(revitHyd[i].TotalLengthM - previewHyd[i].TotalLengthM), 0.0, 0.25);
+            Assert.InRange(Math.Abs(revitHyd[i].TotalPressureDropKpa - previewHyd[i].TotalPressureDropKpa), 0.0, 0.25);
         }
 
         Assert.True(output.RevitPlan.IsFullyRigidRevitBuild);

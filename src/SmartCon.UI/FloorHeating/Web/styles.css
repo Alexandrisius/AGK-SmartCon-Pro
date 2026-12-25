@@ -599,6 +599,55 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus { outline: no
   color: #f59e0b;
   font-weight: 600;
 }
+
+/* Вкладка «Трубы и системы» и окно подтверждения перед построением */
+.tab { position: relative; display: inline-flex; align-items: center; gap: 5px; }
+.tab-dot {
+  width: 7px; height: 7px; border-radius: 50%; background: var(--warn);
+  box-shadow: 0 0 0 2px rgba(245, 158, 11, 0.22); flex-shrink: 0;
+}
+.piping-layout {
+  flex: 1; overflow: auto; padding: 14px 16px 22px;
+  display: grid; grid-template-columns: minmax(340px, 1fr) minmax(320px, 1fr); gap: 16px; align-items: start;
+}
+@media (max-width: 920px) {
+  .piping-layout { grid-template-columns: 1fr; }
+}
+.piping-col { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.piping-hint {
+  border-radius: 8px; padding: 9px 11px; font-size: 11.5px; line-height: 1.45;
+  border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
+}
+.piping-hint.ok {
+  border-color: rgba(16, 185, 129, 0.42); background: rgba(16, 185, 129, 0.10);
+}
+.piping-hint.warn {
+  border-color: rgba(245, 158, 11, 0.50); background: rgba(245, 158, 11, 0.12);
+}
+.piping-hint.info {
+  border-color: rgba(59, 130, 246, 0.35); background: rgba(59, 130, 246, 0.08);
+}
+.piping-hint-actions { margin-top: 7px; display: flex; gap: 6px; }
+.sys-swatch {
+  display: inline-block; width: 8px; height: 8px; border-radius: 50%;
+  margin-right: 5px; vertical-align: middle;
+}
+.sys-swatch.sup { background: #ef4444; }
+.sys-swatch.ret { background: #3b82f6; }
+.piping-readonly-val {
+  height: 28px; line-height: 26px; padding: 0 8px; border-radius: 5px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums;
+}
+.piping-family-list { display: flex; flex-direction: column; gap: 7px; }
+.piping-family-row {
+  display: flex; flex-direction: column; gap: 2px; padding: 7px 9px;
+  border-radius: 7px; background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 11.5px;
+}
+.piping-family-row b { font-size: 12px; color: var(--text); }
+.piping-modal-card { width: min(540px, 94vw); }
+.piping-modal-fields { display: flex; flex-direction: column; gap: 10px; }
 #floorSvg.exclusion-mode { cursor: crosshair; }
 .excl-card {
   background: rgba(245, 158, 11, 0.08);

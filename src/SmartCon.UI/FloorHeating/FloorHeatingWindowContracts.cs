@@ -93,6 +93,23 @@ public sealed record FhUiCircuitDrawData(
     IReadOnlyList<FhUiSvgSegment> Segments);
 
 /// <summary>
+/// Состояние совместимости одного типа трубы (<c>PipeType</c>) проекта Revit для вкладки «Трубы и системы».
+/// </summary>
+public sealed record FhUiPipeTypeInfo(
+    string Name,
+    bool IsSmartConManaged,
+    bool HasCompatibleElbow,
+    IReadOnlyList<int> AvailableDiametersMm,
+    string? Warning);
+
+/// <summary>
+/// Информация об одном типе трубопроводной системы (<c>PipingSystemType</c>) проекта Revit.
+/// </summary>
+public sealed record FhUiSystemTypeInfo(
+    string Name,
+    string Classification);
+
+/// <summary>
 /// Начальная инициализация WebView2-приложения при открытии окна.
 /// </summary>
 public sealed record FhUiInitPayload
@@ -118,8 +135,20 @@ public sealed record FhUiInitPayload
     /// <summary>Доступные типы труб в проекте Revit.</summary>
     public IReadOnlyList<string> PipeTypes { get; init; } = Array.Empty<string>();
 
+    /// <summary>Детальная диагностика совместимости каждого типа трубы проекта.</summary>
+    public IReadOnlyList<FhUiPipeTypeInfo> PipeTypeInfos { get; init; } = Array.Empty<FhUiPipeTypeInfo>();
+
     /// <summary>Доступные типы систем в проекте Revit.</summary>
     public IReadOnlyList<string> SystemTypes { get; init; } = Array.Empty<string>();
+
+    /// <summary>Список типов систем проекта с их классификацией (<c>SupplyHydronic</c> / <c>ReturnHydronic</c> / <c>Other</c>).</summary>
+    public IReadOnlyList<FhUiSystemTypeInfo> SystemTypeInfos { get; init; } = Array.Empty<FhUiSystemTypeInfo>();
+
+    /// <summary>Автоматически подобранное имя системы подачи проекта (если найдено).</summary>
+    public string? SuggestedSupplySystemName { get; init; }
+
+    /// <summary>Автоматически подобранное имя системы обратки проекта (если найдено).</summary>
+    public string? SuggestedReturnSystemName { get; init; }
 
     /// <summary>Фактическая спецификация последней генерации в Revit (если есть).</summary>
     public FhRevitSpecSummary? LastRevitSpec { get; init; }
@@ -180,6 +209,18 @@ public sealed record FhUiComputeResponse
 
     /// <summary>Краткое сообщение об операции (для статуса).</summary>
     public string? StatusMessage { get; init; }
+
+    /// <summary>Обновлённый список типов труб проекта (заполняется после <c>BuildInRevitAsync</c>).</summary>
+    public IReadOnlyList<FhUiPipeTypeInfo>? PipeTypeInfos { get; init; }
+
+    /// <summary>Обновлённый список типов систем проекта (заполняется после <c>BuildInRevitAsync</c>).</summary>
+    public IReadOnlyList<FhUiSystemTypeInfo>? SystemTypeInfos { get; init; }
+
+    /// <summary>Обновлённое имя рекомендованной системы подачи после <c>BuildInRevitAsync</c>.</summary>
+    public string? SuggestedSupplySystemName { get; init; }
+
+    /// <summary>Обновлённое имя рекомендованной системы обратки после <c>BuildInRevitAsync</c>.</summary>
+    public string? SuggestedReturnSystemName { get; init; }
 }
 
 /// <summary>

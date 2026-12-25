@@ -20,6 +20,7 @@ public sealed class FloorHeatingLicenseTests
     [InlineData("LICENSE_INVALID_PRODUCT: другой продукт", true)]
     [InlineData("LICENSE_EXPIRED: срок истёк", true)]
     [InlineData("LICENSE_CLOCK_ROLLBACK: откат часов", true)]
+    [InlineData("LICENSE_INTEGRITY_ERROR", true)]
     [InlineData("INVALID_JSON: синтаксис", false)]
     [InlineData("NATIVE_UNAVAILABLE", false)]
     [InlineData("", false)]
@@ -86,11 +87,24 @@ public sealed class FloorHeatingLicenseTests
             Assert.False(File.Exists(tempKeyPath));
             Assert.NotNull(badStatus);
             Assert.False(badStatus!.Active);
+            Assert.False(string.IsNullOrWhiteSpace(badStatus.Detail));
         }
         finally
         {
             if (File.Exists(tempKeyPath))
                 File.Delete(tempKeyPath);
         }
+    }
+
+    [Fact]
+    public void DiagnosticLocalizer_RestoresRussianTextForEmptyStealthMessages()
+    {
+        var diag = new FhDiagnostic(FhDiagnosticSeverity.Warning, "PORTAL_SPAN_TOO_NARROW", string.Empty, MeasuredValue: 600, LimitValue: 750);
+        var localized = FloorHeatingDiagnosticLocalizer.LocalizeDiagnostic(diag);
+        Assert.Contains("дверного проёма", localized);
+        Assert.Contains("600", localized);
+
+        var integrity = FloorHeatingDiagnosticLocalizer.LocalizeErrorCode(FhLicenseErrorCodes.IntegrityError);
+        Assert.Contains("agk_fh_core.dll", integrity);
     }
 }

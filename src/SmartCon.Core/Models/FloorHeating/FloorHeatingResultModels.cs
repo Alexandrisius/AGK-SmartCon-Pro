@@ -201,4 +201,7 @@ public sealed record FhRoomLayoutResult
 
     /// <summary>Сводные метрики верификатора.</summary>
     public FhLayoutMetrics Metrics { get; init; } = new();
+
+    /// <summary>Точные скалярные сводки контуров для расчёта гидравлики и спецификации в превью комнаты.</summary>
+    public IReadOnlyList<FhCircuitSpecSummary> CircuitSpecSummaries { get; init; } = Array.Empty<FhCircuitSpecSummary>();
 }

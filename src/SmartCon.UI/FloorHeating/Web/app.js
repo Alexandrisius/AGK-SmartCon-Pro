@@ -10,6 +10,10 @@
     rooms: [],
     doors: [],
     coveringPresets: [],
+    pipeTypeInfos: [],
+    systemTypeInfos: [],
+    suggestedSupplySystemName: null,
+    suggestedReturnSystemName: null,
     lastCompute: null,
     lastRevitSpec: null,
     license: null,
@@ -23,6 +27,13 @@
     suppressNextAutoAnim: false,
     silentCompute: false
   };
+
+  /** Возвращает стандартную толщину стенки PEX-трубы для диаметров 16, 17 и 20 мм. */
+  function wallThicknessForDia(diaMm) {
+    if (diaMm >= 20) return 2.8;
+    if (diaMm >= 17) return 2.0;
+    return 2.2;
+  }
 
   /** Безопасно парсит число, сохраняя 0 и отрицательные значения (без ловушки JS `0 || def`). */
   function parseNumOr(v, fallback) {
@@ -84,6 +95,8 @@
         return 'Срок действия лицензии истёк. Запросите продление в Telegram, отправив код запроса.';
       case 'LICENSE_CLOCK_ROLLBACK':
         return 'Обнаружен откат системных часов более чем на 24 ч или повреждён файл штампа времени. Проверьте дату/время Windows.';
+      case 'LICENSE_INTEGRITY_ERROR':
+        return 'Повреждён файл модуля расчёта agk_fh_core.dll. Переустановите официальную сборку SmartCon.';
       default:
         return fallbackDetail || 'Не удалось проверить лицензию.';
     }
@@ -454,8 +467,23 @@
     state.rooms = payload.rooms || [];
     state.doors = payload.doors || [];
     state.coveringPresets = payload.coveringPresets || [];
+    state.pipeTypeInfos = payload.pipeTypeInfos || [];
+    state.systemTypeInfos = payload.systemTypeInfos || [];
+    state.suggestedSupplySystemName = payload.suggestedSupplySystemName || null;
+    state.suggestedReturnSystemName = payload.suggestedReturnSystemName || null;
     state.lastRevitSpec = payload.lastRevitSpec || null;
     state.license = payload.licenseStatus || null;
+    // Если проект ранее сохранялся со старым дефолтным именем "ADSK_Полиэтилен сшитый", которого нет в проекте — переводим на Авто (SmartCon_ТП_PEX).
+    if (state.settings && state.settings.pipeTypeName && !state.pipeTypeInfos.some(p => p.name.toLowerCase() === state.settings.pipeTypeName.toLowerCase())) {
+      if (state.settings.pipeTypeName === 'ADSK_Полиэтилен сшитый') {
+        state.settings.pipeTypeName = '';
+      }
+    }
+    if (state.settings && state.settings.pipingSystemTypeName && !state.systemTypeInfos.some(s => s.name.toLowerCase() === state.settings.pipingSystemTypeName.toLowerCase())) {
+      if (state.settings.pipingSystemTypeName === 'ADSK_Отопление_Т11') {
+        state.settings.pipingSystemTypeName = '';
+      }
+    }
     // Пересчитываем ширину створа каждого коллектора строго от числа контуров (убираем легаси-значения вроде 700 мм).
     if (state.settings && Array.isArray(state.settings.collectors)) {
       state.settings.collectors.forEach(c => {
@@ -470,6 +498,7 @@
     document.documentElement.setAttribute('data-theme', payload.isDarkTheme ? 'dark' : 'light');
 
     syncGlobalInputs();
+    renderPipingSettings();
     renderCollectors();
     renderPieEditor();
     renderInspector();
@@ -505,6 +534,178 @@
       s.thermalMethod === 'ValtecCoefficients'
         ? 'Valtec 6.2 / EN 1264-2 Type A (метод поправочных коэффициентов).'
         : 'Valtec 6.3 (аналитический послойный метод с учётом потерь вниз и температуры поверхности пола).';
+    updatePipingTransitElevCaption();
+  }
+
+  function populatePipeTypeSelect(selEl, selectedName) {
+    if (!selEl) return;
+    const infos = state.pipeTypeInfos || [];
+    const dia = Math.round(state.settings?.pipeOuterDiameterMm || 16);
+    const autoLabel = 'Авто — SmartCon_ТП_PEX (рекомендуется)';
+    let html = `<option value="">${escapeHtml(autoLabel)}</option>`;
+    for (const info of infos) {
+      if (info.isSmartConManaged) continue;
+      const avail = info.availableDiametersMm || [];
+      const badge = info.hasCompatibleElbow && avail.includes(dia)
+        ? '✓'
+        : '⚠';
+      html += `<option value="${escapeHtml(info.name)}">${badge} ${escapeHtml(info.name)}</option>`;
+    }
+    if (selectedName && !infos.some(i => i.name.toLowerCase() === selectedName.toLowerCase()) &&
+        selectedName.toLowerCase() !== 'smartcon_тп_pex') {
+      html += `<option value="${escapeHtml(selectedName)}">⚠ ${escapeHtml(selectedName)} (нет в проекте)</option>`;
+    }
+    selEl.innerHTML = html;
+    selEl.value = (selectedName && selectedName.toLowerCase() !== 'smartcon_тп_pex') ? selectedName : '';
+  }
+
+  function populateSystemTypeSelect(selEl, selectedName, kind) {
+    if (!selEl) return;
+    const infos = state.systemTypeInfos || [];
+    const targetCls = kind === 'return' ? 'ReturnHydronic' : 'SupplyHydronic';
+    const suggested = kind === 'return' ? state.suggestedReturnSystemName : state.suggestedSupplySystemName;
+    const autoLabel = suggested
+      ? `Авто (${suggested})`
+      : (kind === 'return' ? 'Авто (создать SmartCon_ТП_Обратка)' : 'Авто (создать SmartCon_ТП_Подача)');
+
+    let html = `<option value="">${escapeHtml(autoLabel)}</option>`;
+    if (kind === 'return') {
+      html += `<option value="__SAME__">Единая система с подачей</option>`;
+    }
+
+    const matching = infos.filter(s => s.classification === targetCls);
+    const others = infos.filter(s => s.classification !== targetCls);
+
+    if (matching.length > 0) {
+      html += `<optgroup label="${kind === 'return' ? 'Обратка (ReturnHydronic)' : 'Подача (SupplyHydronic)'}">` +
+        matching.map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`).join('') +
+        `</optgroup>`;
+    }
+    if (others.length > 0) {
+      html += `<optgroup label="Прочие системы проекта">` +
+        others.map(s => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`).join('') +
+        `</optgroup>`;
+    }
+    if (selectedName && selectedName !== '__SAME__' && !infos.some(s => s.name.toLowerCase() === selectedName.toLowerCase())) {
+      html += `<option value="${escapeHtml(selectedName)}">⚠ ${escapeHtml(selectedName)} (нет в проекте)</option>`;
+    }
+    selEl.innerHTML = html;
+    selEl.value = selectedName || '';
+  }
+
+  function renderPipeTypeHint(hintEl, selectedName, onSwitchAuto) {
+    if (!hintEl) return;
+    const dia = Math.round(state.settings?.pipeOuterDiameterMm || 16);
+    if (!selectedName || selectedName.toLowerCase() === 'smartcon_тп_pex') {
+      hintEl.className = 'piping-hint ok';
+      hintEl.innerHTML =
+        `<b>✓ Выделенный тип SmartCon_ТП_PEX</b> — плагин автоматически создаст (или обновит) собственный тип трубы с сегментом <b>Ø16×2.2 / Ø17×2.0 / Ø20×2.8</b> и встроенным отводом ADSK, не затрагивая настройки остальных типов проекта.`;
+      return;
+    }
+
+    const info = (state.pipeTypeInfos || []).find(p => p.name.toLowerCase() === selectedName.toLowerCase());
+    if (!info) {
+      hintEl.className = 'piping-hint warn';
+      hintEl.innerHTML =
+        `<b>⚠ Тип «${escapeHtml(selectedName)}» не найден в проекте</b> — при построении будет использован выделенный <b>SmartCon_ТП_PEX</b>.`;
+      return;
+    }
+
+    const issues = [];
+    if (!info.hasCompatibleElbow) {
+      issues.push('на позиции 0 в правилах трассировки нет встроенного отвода «ADSK_Пресс-фитинг ПЭ_Поворот без фиксатора» (возможны сбои отводов или нулевое ADSK_Количество)');
+    }
+    const avail = info.availableDiametersMm || [];
+    if (!avail.includes(dia)) {
+      issues.push(`в сегментах отсутствует выбранный диаметр Ø${dia} мм`);
+    }
+
+    if (issues.length === 0) {
+      hintEl.className = 'piping-hint ok';
+      hintEl.innerHTML = `<b>✓ Тип «${escapeHtml(info.name)}» совместим</b> — встроенный отвод и диаметр Ø${dia} мм найдены.`;
+      return;
+    }
+
+    hintEl.className = 'piping-hint warn';
+    hintEl.innerHTML =
+      `<b>⚠ Внимание к типу «${escapeHtml(info.name)}»:</b> ${escapeHtml(issues.join('; '))}. Правила пользовательского типа не перезаписываются.` +
+      `<div class="piping-hint-actions"><button type="button" class="btn sm primary" data-switch-auto="1">Переключить на SmartCon_ТП_PEX</button></div>`;
+    const swBtn = hintEl.querySelector('[data-switch-auto]');
+    if (swBtn && onSwitchAuto) swBtn.onclick = onSwitchAuto;
+  }
+
+  function updatePipingTransitElevCaption() {
+    const elVal = document.getElementById('pipingTransitElevVal');
+    if (!elVal || !state.settings) return;
+    const topMm = parseNumOr(state.settings.elevationOffsetMm, 50);
+    const shiftMm = parseNumOr(state.settings.elevationShiftMm, 100);
+    if (state.settings.routingMode === 'SingleLayerCutout') {
+      elVal.textContent = `${topMm} мм (1 слой, на отметке контура)`;
+    } else {
+      const trMm = Math.round(topMm - shiftMm);
+      elVal.textContent = `${trMm >= 0 ? '+' : '−'}${Math.abs(trMm)} мм от уровня (ΔZ = ${Math.round(shiftMm)} мм)`;
+    }
+  }
+
+  function renderPipingSettings() {
+    const s = state.settings;
+    if (!s) return;
+    const selPipe = document.getElementById('selRevitPipeType');
+    const selSup = document.getElementById('selRevitSupplySystem');
+    const selRet = document.getElementById('selRevitReturnSystem');
+    const inpElev = document.getElementById('inpRevitElevOffset');
+    const hintEl = document.getElementById('pipingPipeTypeHint');
+    const dot = document.getElementById('pipingTabDot');
+    const pill = document.getElementById('pipingStatusPill');
+
+    populatePipeTypeSelect(selPipe, s.pipeTypeName || '');
+    populateSystemTypeSelect(selSup, s.pipingSystemTypeName || '', 'supply');
+    populateSystemTypeSelect(selRet, s.returnPipingSystemTypeName || '', 'return');
+    if (inpElev) inpElev.value = String(parseNumOr(s.elevationOffsetMm, 50));
+
+    renderPipeTypeHint(hintEl, s.pipeTypeName || '', () => {
+      s.pipeTypeName = '';
+      s.revitPipingConfigured = true;
+      renderPipingSettings();
+    });
+    updatePipingTransitElevCaption();
+
+    if (dot) dot.style.display = s.revitPipingConfigured ? 'none' : '';
+    if (pill) {
+      if (s.revitPipingConfigured) {
+        pill.textContent = 'Настроено';
+        pill.className = 'pill ok';
+      } else {
+        pill.textContent = 'Проверьте перед построением';
+        pill.className = 'pill warn';
+      }
+    }
+  }
+
+  function openPipingConfirmModal() {
+    const s = state.settings;
+    if (!s) return;
+    const selPipe = document.getElementById('modalPipeType');
+    const selSup = document.getElementById('modalSupplySystem');
+    const selRet = document.getElementById('modalReturnSystem');
+    const inpElev = document.getElementById('modalElevOffset');
+    const warnEl = document.getElementById('modalPipeTypeWarn');
+
+    populatePipeTypeSelect(selPipe, s.pipeTypeName || '');
+    populateSystemTypeSelect(selSup, s.pipingSystemTypeName || '', 'supply');
+    populateSystemTypeSelect(selRet, s.returnPipingSystemTypeName || '', 'return');
+    if (inpElev) inpElev.value = String(parseNumOr(s.elevationOffsetMm, 50));
+
+    const syncModalHint = () => {
+      renderPipeTypeHint(warnEl, selPipe ? selPipe.value : '', () => {
+        if (selPipe) selPipe.value = '';
+        syncModalHint();
+      });
+    };
+    if (selPipe) selPipe.onchange = syncModalHint;
+    syncModalHint();
+
+    document.getElementById('pipingConfirmModal').style.display = 'flex';
   }
 
   function scheduleCompute(delayMs, opts) {
@@ -522,6 +723,14 @@
   function applyComputeResult(c, opts) {
     state.lastCompute = c;
     if (c.revitSpec) state.lastRevitSpec = c.revitSpec;
+    if (Array.isArray(c.pipeTypeInfos)) state.pipeTypeInfos = c.pipeTypeInfos;
+    if (Array.isArray(c.systemTypeInfos)) state.systemTypeInfos = c.systemTypeInfos;
+    if (c.suggestedSupplySystemName !== undefined && c.suggestedSupplySystemName !== null) {
+      state.suggestedSupplySystemName = c.suggestedSupplySystemName;
+    }
+    if (c.suggestedReturnSystemName !== undefined && c.suggestedReturnSystemName !== null) {
+      state.suggestedReturnSystemName = c.suggestedReturnSystemName;
+    }
     if (c.licenseStatus) {
       state.license = c.licenseStatus;
       syncLicenseUi();
@@ -601,6 +810,25 @@
     }
   }
 
+  function buildIssueHighlights() {
+    const roomIds = new Set();
+    const points = [];
+    const diags = state.lastCompute?.diagnostics || [];
+    for (const d of diags) {
+      if (!d || d.severity !== 'Error') continue;
+      const code = String(d.code || '');
+      const raw = String(d.message || '');
+      if (code === 'CORRIDOR_HEAT_DISCONNECTED' || code === 'FLOOR_BEND_NO_ROOM' || code === 'CORRIDOR_HEAT_INSUFFICIENT') {
+        const matches = raw.match(/R_\d+_\d+/g) || [];
+        for (const rid of matches) roomIds.add(rid);
+      }
+      if (d.location && Number.isFinite(d.location.x) && Number.isFinite(d.location.y)) {
+        points.push({ x: d.location.x, y: d.location.y, code });
+      }
+    }
+    return { roomIds: Array.from(roomIds), points };
+  }
+
   function syncViewer() {
     const thMap = {};
     if (state.lastCompute && state.lastCompute.thermalResults) {
@@ -612,6 +840,7 @@
       collectors: state.settings ? state.settings.collectors : [],
       circuits: state.lastCompute ? state.lastCompute.circuits : [],
       penetrations: state.lastCompute ? state.lastCompute.wallPenetrations : [],
+      issueHighlights: buildIssueHighlights(),
       thermalByRoom: thMap,
       roomSettings: state.settings ? state.settings.rooms : {},
       selectedRoomId: state.selectedRoomId,
@@ -1161,13 +1390,23 @@
           desc: msg,
           tip: 'Перетащите коллектор на ровный свободный участок стены.'
         };
-      case 'CORRIDOR_HEAT_DISCONNECTED':
+      case 'CORRIDOR_HEAT_DISCONNECTED': {
+        const roomMatches = rawMsg.match(/R_\d+_\d+/g) || [];
+        const roomNames = roomMatches
+          .map(rid => (state.rooms || []).find(r => r.roomId === rid)?.name)
+          .filter(Boolean);
+        const roomPrefix = roomNames.length > 0
+          ? `В помещении ${roomNames.map(n => `«${n}»`).join(', ')}`
+          : 'В проходном помещении';
         return {
           severity: 'Error',
-          title: 'Транзитные трубы разделили помещение на части',
-          desc: 'В режиме «1 слой» транзиты к соседней комнате не смогли пройти вплотную к стене и разрезали пол проходного помещения на 2 отдельные зоны — единый контур в нём не проложить.',
+          title: roomNames.length > 0
+            ? `Транзиты разделили «${roomNames[0]}» на части`
+            : 'Транзитные трубы разделили помещение на части',
+          desc: `${roomPrefix} в режиме «1 слой» транзиты к соседней комнате не смогли пройти вплотную к стене и разрезали пол на несвязанные зоны — единый контур в нём не проложить.`,
           tip: 'Переключите раскладку на «2 слоя» (транзиты пойдут ниже), переместите коллектор или объедините/отключите дальнее помещение.'
         };
+      }
       case 'CORRIDOR_HEAT_INSUFFICIENT':
         return {
           severity: 'Error',
@@ -1641,7 +1880,7 @@
     const cutTotalM = items.reduce((s, x) => s + x.cutLengthM, 0);
     const reserveTotalM = reserveM * items.length;
     const dia = state.settings?.pipeOuterDiameterMm || 16;
-    const wall = state.settings?.pipeWallThicknessMm || (dia >= 20 ? 2.8 : 2.2);
+    const wall = state.settings?.pipeWallThicknessMm || wallThicknessForDia(dia);
     const pipeLabel = `Ø${dia}×${wall}`;
 
     // Подсказка, если комбинированный раскрой 100/200/400 м заметно дешевле текущего выбора.
@@ -1830,6 +2069,7 @@
       document.getElementById('pane-' + btn.dataset.tab).classList.add('active');
       if (btn.dataset.tab === 'plan') viewer.fitView();
       if (btn.dataset.tab === 'pie') renderPieEditor();
+      if (btn.dataset.tab === 'piping') renderPipingSettings();
     });
   });
 
@@ -1895,17 +2135,56 @@
   document.getElementById('selPipeDia').onchange = (e) => {
     const d = parseFloat(e.target.value);
     state.settings.pipeOuterDiameterMm = d;
-    state.settings.pipeWallThicknessMm = d >= 20 ? 2.8 : 2.2;
+    state.settings.pipeWallThicknessMm = wallThicknessForDia(d);
     (state.settings.collectors || []).forEach(c => {
       c.spanMm = calcSpanFromCircuits(c.maxCircuits || 12, c.portPitchMm || 50, d);
     });
+    renderPipingSettings();
     renderPiePreview();
     syncViewer();
     scheduleCompute();
   };
+  document.getElementById('selRevitPipeType').onchange = (e) => {
+    state.settings.pipeTypeName = e.target.value || '';
+    state.settings.revitPipingConfigured = true;
+    renderPipingSettings();
+  };
+  document.getElementById('selRevitSupplySystem').onchange = (e) => {
+    state.settings.pipingSystemTypeName = e.target.value || '';
+    state.settings.revitPipingConfigured = true;
+    renderPipingSettings();
+  };
+  document.getElementById('selRevitReturnSystem').onchange = (e) => {
+    state.settings.returnPipingSystemTypeName = e.target.value || '';
+    state.settings.revitPipingConfigured = true;
+    renderPipingSettings();
+  };
+  document.getElementById('inpRevitElevOffset').onchange = (e) => {
+    state.settings.elevationOffsetMm = Math.max(-500, Math.min(1000, parseNumOr(e.target.value, 50)));
+    state.settings.revitPipingConfigured = true;
+    renderPipingSettings();
+  };
+  document.getElementById('btnPipingCancel').onclick = () => {
+    document.getElementById('pipingConfirmModal').style.display = 'none';
+  };
+  document.getElementById('pipingConfirmModal').addEventListener('click', (e) => {
+    if (e.target.id === 'pipingConfirmModal') e.currentTarget.style.display = 'none';
+  });
+  document.getElementById('btnPipingConfirmBuild').onclick = (e) => runButtonAction(e.currentTarget, async () => {
+    const s = state.settings;
+    if (!s) return;
+    s.pipeTypeName = document.getElementById('modalPipeType').value || '';
+    s.pipingSystemTypeName = document.getElementById('modalSupplySystem').value || '';
+    s.returnPipingSystemTypeName = document.getElementById('modalReturnSystem').value || '';
+    s.elevationOffsetMm = Math.max(-500, Math.min(1000, parseNumOr(document.getElementById('modalElevOffset').value, 50)));
+    s.revitPipingConfigured = true;
+    document.getElementById('pipingConfirmModal').style.display = 'none';
+    renderPipingSettings();
+    await executeBuildInRevit();
+  });
   document.getElementById('inpMaxLoop').onchange = (e) => { state.settings.maxLoopLengthMm = (parseFloat(e.target.value) || 100) * 1000; scheduleCompute(); };
   document.getElementById('selThermalMethod').onchange = (e) => { state.settings.thermalMethod = e.target.value; syncGlobalInputs(); scheduleCompute(); };
-  document.getElementById('inpElevShift').onchange = (e) => { state.settings.elevationShiftMm = Math.max(35, parseFloat(e.target.value) || 100); scheduleCompute(); };
+  document.getElementById('inpElevShift').onchange = (e) => { state.settings.elevationShiftMm = Math.max(35, parseFloat(e.target.value) || 100); updatePipingTransitElevCaption(); scheduleCompute(); };
   document.getElementById('chkLimitDp').onchange = (e) => {
     state.settings.limitLoopByPressureDrop = e.target.checked;
     document.getElementById('inpMaxDp').disabled = !e.target.checked;
@@ -2068,11 +2347,13 @@
       });
     } catch (err) { setStatus(err.message, 'err'); }
   });
-  document.getElementById('btnBuildRevit').onclick = (e) => runButtonAction(e.currentTarget, async () => {
-    if (state.license && state.license.supportsLicensing && !state.license.active) {
-      openLicenseModal(state.license.error, state.license.detail);
-      return;
-    }
+  let buildInFlight = false;
+
+  async function executeBuildInRevit() {
+    if (buildInFlight) return;
+    buildInFlight = true;
+    const buildBtn = document.getElementById('btnBuildRevit');
+    if (buildBtn) buildBtn.disabled = true;
     if (state.computeTimer) { clearTimeout(state.computeTimer); state.computeTimer = null; }
     computeSeq++;
     setStatus('Построение в Revit…', '');
@@ -2081,11 +2362,16 @@
       const r = await bridge('build', state.settings);
       setBusyIndicator(false);
       const c = r.computePayload;
+      state.settings.revitPipingConfigured = true;
       state.suppressNextAutoAnim = true;
       applyComputeResult(c);
+      renderPipingSettings();
       const rv = c?.revitSpec;
       const sp = c?.specTotals;
       const totalFact = rv ? (rv.pipeLengthM + rv.elbowsAdskM + rv.uTurnsAdskM + (rv.sBendsAdskM || 0)) : 0;
+      const missingQtyWarn = rv && rv.missingAdskQuantityCount > 0
+        ? `<div class="piping-hint warn" style="margin-top:8px;">⚠ У ${rv.missingAdskQuantityCount} фитингов отсутствует параметр <b>ADSK_Количество</b>${rv.usedAnalyticalFallback ? ' — применена аналитическая оценка длин' : ''}. Для точного учёта выберите «Авто — SmartCon_ТП_PEX» на вкладке «Трубы и системы».</div>`
+        : '';
       showResultModal({
         title: rv && rv.pipeCount > 0 ? 'Построение в Revit завершено' : 'Модель не построена',
         badge: rv && rv.pipeCount > 0 ? 'Готово' : 'Замечания',
@@ -2100,6 +2386,7 @@
             </div>
             <div class="kv-line"><span>Итого по Revit (ADSK_Количество):</span><b>${totalFact.toFixed(2)} м</b></div>
             ${sp ? `<div class="kv-line"><span>Итого по предрасчёту:</span><b>${sp.totalM.toFixed(2)} м</b></div>` : ''}
+            ${missingQtyWarn}
           ` : ''}`,
         showSpec: Boolean(rv && rv.pipeCount > 0)
       });
@@ -2111,7 +2398,22 @@
         return;
       }
       setStatus('Ошибка: ' + err.message, 'err');
+    } finally {
+      buildInFlight = false;
+      if (buildBtn) buildBtn.disabled = false;
     }
+  }
+
+  document.getElementById('btnBuildRevit').onclick = (e) => runButtonAction(e.currentTarget, async () => {
+    if (state.license && state.license.supportsLicensing && !state.license.active) {
+      openLicenseModal(state.license.error, state.license.detail);
+      return;
+    }
+    if (state.settings && !state.settings.revitPipingConfigured) {
+      openPipingConfirmModal();
+      return;
+    }
+    await executeBuildInRevit();
   });
 
   enableResizableColumns(document.getElementById('roomsTable'));

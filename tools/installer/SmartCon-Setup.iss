@@ -55,7 +55,8 @@ Source: "..\..\artifacts\publish\SmartCon-R25\*"; DestDir: "{app}\2025"; Check: 
 Source: "..\..\artifacts\publish\SmartCon-R26\*"; DestDir: "{app}\2026"; Check: NeedR26; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
 
 ; --- DLL set 5: Revit 2027 (net10.0-windows — Revit 2027 runs on .NET 10) ---
-Source: "..\..\artifacts\publish\SmartCon-R27\*"; DestDir: "{app}\2027"; Check: NeedR27; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
+; skipifsourcedoesntexist: Revit 2027 временно выключен флагом SmartConEnableRevit2027=false
+Source: "..\..\artifacts\publish\SmartCon-R27\*"; DestDir: "{app}\2027"; Check: NeedR27; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
 
 ; --- Updater (shared, net8.0) — always installed ---
 Source: "..\..\artifacts\publish\SmartCon-R25\SmartCon.Updater.exe"; DestDir: "{app}"; Flags: ignoreversion

@@ -1,5 +1,4 @@
 using System.IO;
-using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Text.Json;
@@ -9,8 +8,9 @@ using SmartCon.Core.Models.FloorHeating;
 namespace SmartCon.Core.Services.FloorHeating;
 
 /// <summary>
-/// Потокобезопасная P/Invoke-обёртка над нативным Rust-ядром расчёта тёплого пола (<c>agk_fh_core.dll</c>).
+/// Потокобезопасная P/Invoke-обёртка над нативным Rust-ядром расчёта тёплого пола (<c>agk_fh_core.dll</c>, C-ABI v2).
 /// Совместима с <c>net48</c> (Revit 2019–2024) и <c>net8.0-windows</c> (Revit 2025–2026).
+/// Использует единый минимальный диспетчер экспортов <c>agk_fh_exec(op, arg1, arg2)</c> и <c>agk_fh_free(ptr)</c>.
 /// Библиотека загружается строго рядом со сборкой <c>SmartCon.Core.dll</c>, независимо от рабочей директории <c>Revit.exe</c>.
 /// </summary>
 public static partial class NativeFloorHeatingBridge
@@ -18,25 +18,24 @@ public static partial class NativeFloorHeatingBridge
     /// <summary>Имя нативной библиотеки Rust-ядра тёплого пола.</summary>
     public const string LibraryFileName = "agk_fh_core.dll";
 
-    /// <summary>Делегат <c>agk_fh_version</c>: возвращает статическую UTF-8 строку версии (не освобождать).</summary>
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate IntPtr VersionDelegate();
+    // Коды операций единого C-ABI v2 диспетчера `agk_fh_exec(op, arg1, arg2)`.
+    private const uint OpVersion = 0x1001;
+    private const uint OpPreviewRoom = 0x2011;
+    private const uint OpPreviewFloor = 0x2021;
+    private const uint OpPrepareRevitFloor = 0x3031;
+    private const uint OpLicRequest = 0x4011;
+    private const uint OpLicActivate = 0x4021;
+    private const uint OpLicStatus = 0x4031;
+    private const uint OpLicClear = 0x4041;
+    private const uint OpLicSetPath = 0x4051;
 
-    /// <summary>Делегат <c>agk_fh_free_buffer</c>: освобождает UTF-8 буфер, выделенный аллокатором Rust.</summary>
+    /// <summary>Делегат единой точки входа <c>agk_fh_exec(op, arg1, arg2)</c>.</summary>
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    private delegate IntPtr ExecDelegate(uint op, IntPtr arg1, IntPtr arg2);
+
+    /// <summary>Делегат освобождения UTF-8 буфера <c>agk_fh_free(ptr)</c>, выделенного аллокатором Rust.</summary>
     [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
     private delegate void FreeBufferDelegate(IntPtr ptr);
-
-    /// <summary>Делегат JSON-вызова FFI (UTF-8 нуль-терминированный вход и выход).</summary>
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate IntPtr JsonCallDelegate(IntPtr utf8Json);
-
-    /// <summary>Делегат FFI-вызова без аргументов, возвращающий UTF-8 JSON-буфер (освобождать через <c>agk_fh_free_buffer</c>).</summary>
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate IntPtr NoArgCallDelegate();
-
-    /// <summary>Делегат FFI-вызова с двумя нуль-терминированными UTF-8 строками.</summary>
-    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-    private delegate IntPtr TwoArgCallDelegate(IntPtr arg1, IntPtr arg2);
 
     /// <summary>Кэшированные указатели на функции загруженной нативной библиотеки.</summary>
     private sealed class NativeBinding
@@ -44,43 +43,24 @@ public static partial class NativeFloorHeatingBridge
         /// <summary>Полный путь, с которого реально загружена DLL.</summary>
         public string LibraryPath { get; }
 
-        /// <summary>Строка версии из <c>agk_fh_version()</c>.</summary>
+        /// <summary>Строка версии, полученная через <c>OpVersion</c>.</summary>
         public string Version { get; }
 
-        /// <summary>Освободитель буферов <c>agk_fh_free_buffer</c>.</summary>
+        /// <summary>Единый диспетчер операций <c>agk_fh_exec</c>.</summary>
+        public ExecDelegate Exec { get; }
+
+        /// <summary>Освободитель буферов <c>agk_fh_free</c>.</summary>
         public FreeBufferDelegate FreeBuffer { get; }
 
-        /// <summary>Функция генерации раскладки одного помещения <c>agk_fh_generate_room</c>.</summary>
-        public JsonCallDelegate GenerateRoom { get; }
+        /// <summary>В C-ABI v2 встроенное лицензирование Ed25519 присутствует всегда.</summary>
+        public bool HasLicenseExports => true;
 
-        /// <summary>Функция маршрутизации этажа <c>agk_fh_route_floor</c>.</summary>
-        public JsonCallDelegate RouteFloor { get; }
-
-        /// <summary>Функция сборки жёсткого плана Revit <c>agk_fh_prepare_revit_floor</c>.</summary>
-        public JsonCallDelegate PrepareRevitFloor { get; }
-
-        /// <summary>Опциональные экспорты встроенного оффлайн-лицензирования Ed25519.</summary>
-        public LicenseExports? License { get; }
-
-        /// <summary>Поддерживает ли загруженная DLL проверку лицензии.</summary>
-        public bool HasLicenseExports => License is not null;
-
-        public NativeBinding(
-            string libraryPath,
-            string version,
-            FreeBufferDelegate freeBuffer,
-            JsonCallDelegate generateRoom,
-            JsonCallDelegate routeFloor,
-            JsonCallDelegate prepareRevitFloor,
-            LicenseExports? license)
+        public NativeBinding(string libraryPath, string version, ExecDelegate exec, FreeBufferDelegate freeBuffer)
         {
             LibraryPath = libraryPath;
             Version = version;
+            Exec = exec;
             FreeBuffer = freeBuffer;
-            GenerateRoom = generateRoom;
-            RouteFloor = routeFloor;
-            PrepareRevitFloor = prepareRevitFloor;
-            License = license;
         }
     }
 
@@ -125,49 +105,31 @@ public static partial class NativeFloorHeatingBridge
         return null;
     }
 
-    /// <summary>Вызывает <c>agk_fh_generate_room</c> с готовой JSON-строкой запроса или конверта.</summary>
+    /// <summary>Вызывает бесплатное превью комнаты (<c>OpPreviewRoom</c>) с JSON-запросом.</summary>
     public static bool TryGenerateRoomJson(
         string requestJson,
         out string? resultJson,
         out double elapsedMs,
         out string? error) =>
-        TryInvokeJson(
-            "agk_fh_generate_room",
-            static b => b.GenerateRoom,
-            requestJson,
-            out resultJson,
-            out elapsedMs,
-            out error);
+        TryExecJson(OpPreviewRoom, requestJson, null, out resultJson, out elapsedMs, out error);
 
-    /// <summary>Вызывает <c>agk_fh_route_floor</c> с JSON-графом этажа <c>FloorGraph</c>.</summary>
+    /// <summary>Вызывает бесплатное превью этажа (<c>OpPreviewFloor</c>) с JSON-графом этажа <c>FloorGraph</c>.</summary>
     public static bool TryRouteFloorJson(
         string graphJson,
         out string? resultJson,
         out double elapsedMs,
         out string? error) =>
-        TryInvokeJson(
-            "agk_fh_route_floor",
-            static b => b.RouteFloor,
-            graphJson,
-            out resultJson,
-            out elapsedMs,
-            out error);
+        TryExecJson(OpPreviewFloor, graphJson, null, out resultJson, out elapsedMs, out error);
 
-    /// <summary>Вызывает <c>agk_fh_prepare_revit_floor</c> с JSON (<c>FloorGraph</c> или <c>{ graph, layout }</c>).</summary>
+    /// <summary>Вызывает платную подготовку жёсткого плана Revit (<c>OpPrepareRevitFloor</c>) с JSON <c>FloorGraph</c>.</summary>
     public static bool TryPrepareRevitFloorJson(
         string payloadJson,
         out string? resultJson,
         out double elapsedMs,
         out string? error) =>
-        TryInvokeJson(
-            "agk_fh_prepare_revit_floor",
-            static b => b.PrepareRevitFloor,
-            payloadJson,
-            out resultJson,
-            out elapsedMs,
-            out error);
+        TryExecJson(OpPrepareRevitFloor, payloadJson, null, out resultJson, out elapsedMs, out error);
 
-    /// <summary>Рассчитывает раскладку одного помещения через Rust-движок.</summary>
+    /// <summary>Рассчитывает бесплатное превью раскладки одного помещения через Rust-движок.</summary>
     public static bool TryGenerateRoom(
         FhRoomLayoutRequest request,
         bool runFullVerification,
@@ -198,7 +160,8 @@ public static partial class NativeFloorHeatingBridge
 
         try
         {
-            result = FloorHeatingJsonSerializer.DeserializeResult(resultJson);
+            var parsed = FloorHeatingJsonSerializer.DeserializeResult(resultJson);
+            result = FloorHeatingDiagnosticLocalizer.LocalizeRoomResult(parsed);
             return true;
         }
         catch (Exception ex)
@@ -208,7 +171,7 @@ public static partial class NativeFloorHeatingBridge
         }
     }
 
-    /// <summary>Выполняет маршрутизацию этажа через Rust-движок.</summary>
+    /// <summary>Выполняет бесплатное превью маршрутизации этажа через Rust-движок (с точными сводками гидравлики).</summary>
     public static bool TryRouteFloor(
         FhFloorGraph graph,
         out FhFloorLayoutResult? result,
@@ -237,7 +200,8 @@ public static partial class NativeFloorHeatingBridge
 
         try
         {
-            result = FloorHeatingJsonSerializer.DeserializeFloorResult(resultJson);
+            var parsed = FloorHeatingJsonSerializer.DeserializeFloorResult(resultJson);
+            result = FloorHeatingDiagnosticLocalizer.LocalizeFloorResult(parsed);
             return true;
         }
         catch (Exception ex)
@@ -248,7 +212,7 @@ public static partial class NativeFloorHeatingBridge
     }
 
     /// <summary>
-    /// Выполняет маршрутизацию и сборку жёсткого плана Revit из одного <see cref="FhFloorGraph"/> через Rust-движок.
+    /// Выполняет платную маршрутизацию и сборку жёсткого плана Revit из <see cref="FhFloorGraph"/> через Rust-движок.
     /// </summary>
     public static bool TryPrepareRevitFloor(
         FhFloorGraph graph,
@@ -277,7 +241,7 @@ public static partial class NativeFloorHeatingBridge
     }
 
     /// <summary>
-    /// Готовит жёсткий план Revit из пары <paramref name="graph"/> + <paramref name="layout"/> через Rust-движок.
+    /// Готовит жёсткий план Revit по исходному <paramref name="graph"/> (игнорируя санитизированный превью-<paramref name="layout"/>).
     /// </summary>
     public static bool TryPrepareRevitFloor(
         FhFloorGraph graph,
@@ -291,23 +255,8 @@ public static partial class NativeFloorHeatingBridge
         if (layout is null)
             throw new ArgumentNullException(nameof(layout));
 
-        plan = null;
-        elapsedMs = 0.0;
-
-        string payloadJson;
-        try
-        {
-            var graphJson = FloorHeatingJsonSerializer.SerializeFloorGraph(graph);
-            var layoutJson = FloorHeatingJsonSerializer.SerializeFloorResult(layout);
-            payloadJson = "{\"graph\":" + graphJson + ",\"layout\":" + layoutJson + "}";
-        }
-        catch (Exception ex)
-        {
-            error = "SERIALIZE_ERROR: " + ex.Message;
-            return false;
-        }
-
-        return TryPrepareRevitFloorFromJson(payloadJson, out plan, out elapsedMs, out error);
+        // Передаём чистый FloorGraph: ядро внутри лицензированного вызова пересчитывает точные CAD-примитивы с нуля.
+        return TryPrepareRevitFloor(graph, out plan, out elapsedMs, out error);
     }
 
     private static bool TryPrepareRevitFloorFromJson(
@@ -322,7 +271,8 @@ public static partial class NativeFloorHeatingBridge
 
         try
         {
-            plan = FloorHeatingJsonSerializer.DeserializeRevitFloorPlan(resultJson);
+            var parsed = FloorHeatingJsonSerializer.DeserializeRevitFloorPlan(resultJson);
+            plan = FloorHeatingDiagnosticLocalizer.LocalizeRevitFloorPlan(parsed);
             return true;
         }
         catch (Exception ex)
@@ -332,10 +282,10 @@ public static partial class NativeFloorHeatingBridge
         }
     }
 
-    private static bool TryInvokeJson(
-        string exportName,
-        Func<NativeBinding, JsonCallDelegate> selector,
-        string inputJson,
+    private static bool TryExecJson(
+        uint op,
+        string? arg1,
+        string? arg2,
         out string? resultJson,
         out double elapsedMs,
         out string? error)
@@ -344,12 +294,6 @@ public static partial class NativeFloorHeatingBridge
         elapsedMs = 0.0;
         error = null;
 
-        if (inputJson is null)
-        {
-            error = "NULL_INPUT";
-            return false;
-        }
-
         var binding = BindingLazy.Value;
         if (binding is null)
         {
@@ -357,38 +301,10 @@ public static partial class NativeFloorHeatingBridge
             return false;
         }
 
-        var inputPtr = IntPtr.Zero;
-        var resultPtr = IntPtr.Zero;
-        var startTicks = DateTime.UtcNow.Ticks;
-        try
-        {
-            inputPtr = AllocateUtf8NullTerminated(inputJson);
-            var fn = selector(binding);
-            resultPtr = fn(inputPtr);
-            if (resultPtr == IntPtr.Zero)
-            {
-                error = exportName + " вернула нулевой указатель";
-                return false;
-            }
-
-            resultJson = ReadUtf8NullTerminated(resultPtr);
-        }
-        catch (Exception ex)
-        {
-            error = exportName + " исключение: " + ex.GetType().Name + ": " + ex.Message;
-            resultJson = null;
+        if (!TryExecRaw(binding, op, arg1, arg2, out var rawJson, out elapsedMs, out error) || rawJson is null)
             return false;
-        }
-        finally
-        {
-            if (resultPtr != IntPtr.Zero)
-                binding.FreeBuffer(resultPtr);
-            if (inputPtr != IntPtr.Zero)
-                Marshal.FreeHGlobal(inputPtr);
-            elapsedMs = (DateTime.UtcNow.Ticks - startTicks) / (double)TimeSpan.TicksPerMillisecond;
-        }
 
-        var nativeError = TryExtractNativeError(resultJson);
+        var nativeError = TryExtractNativeError(rawJson);
         if (nativeError is not null)
         {
             error = nativeError;
@@ -396,7 +312,60 @@ public static partial class NativeFloorHeatingBridge
             return false;
         }
 
+        resultJson = rawJson;
         return true;
+    }
+
+    private static bool TryExecRaw(
+        NativeBinding binding,
+        uint op,
+        string? arg1,
+        string? arg2,
+        out string? resultJson,
+        out double elapsedMs,
+        out string? error)
+    {
+        resultJson = null;
+        elapsedMs = 0.0;
+        error = null;
+
+        var ptr1 = IntPtr.Zero;
+        var ptr2 = IntPtr.Zero;
+        var resultPtr = IntPtr.Zero;
+        var startTicks = DateTime.UtcNow.Ticks;
+        try
+        {
+            if (arg1 is not null)
+                ptr1 = AllocateUtf8NullTerminated(arg1);
+            if (arg2 is not null)
+                ptr2 = AllocateUtf8NullTerminated(arg2);
+
+            resultPtr = binding.Exec(op, ptr1, ptr2);
+            if (resultPtr == IntPtr.Zero)
+            {
+                error = "agk_fh_exec вернула нулевой указатель";
+                return false;
+            }
+
+            resultJson = ReadUtf8NullTerminated(resultPtr);
+            return true;
+        }
+        catch (Exception ex)
+        {
+            error = "agk_fh_exec исключение: " + ex.GetType().Name + ": " + ex.Message;
+            resultJson = null;
+            return false;
+        }
+        finally
+        {
+            if (resultPtr != IntPtr.Zero)
+                binding.FreeBuffer(resultPtr);
+            if (ptr2 != IntPtr.Zero)
+                Marshal.FreeHGlobal(ptr2);
+            if (ptr1 != IntPtr.Zero)
+                Marshal.FreeHGlobal(ptr1);
+            elapsedMs = (DateTime.UtcNow.Ticks - startTicks) / (double)TimeSpan.TicksPerMillisecond;
+        }
     }
 
     /// <summary>Проверяет, не вернул ли FFI-фасад конверт ошибки вида <c>{"success":false,"error":"...","detail":"..."}</c>.</summary>
@@ -421,10 +390,18 @@ public static partial class NativeFloorHeatingBridge
                 return null;
 
             var code = errorProp.GetString() ?? "NATIVE_ERROR";
-            var detail = root.TryGetProperty("detail", out var detailProp) && detailProp.ValueKind == JsonValueKind.String
+            var rawDetail = root.TryGetProperty("detail", out var detailProp) && detailProp.ValueKind == JsonValueKind.String
                 ? detailProp.GetString()
                 : null;
-            return string.IsNullOrWhiteSpace(detail) ? code : code + ": " + detail;
+
+            // В релизной stealth-DLL `detail` может быть пустым либо содержать код `PREPARE_*` — восстанавливаем русский текст.
+            var detail = string.Equals(code, "PREPARE_ERROR", StringComparison.Ordinal) && !string.IsNullOrWhiteSpace(rawDetail)
+                ? FloorHeatingDiagnosticLocalizer.LocalizeErrorCode(rawDetail)
+                : FloorHeatingDiagnosticLocalizer.LocalizeErrorCode(code, rawDetail);
+
+            return string.IsNullOrWhiteSpace(detail) || string.Equals(detail, code, StringComparison.Ordinal)
+                ? code
+                : code + ": " + detail;
         }
         catch (JsonException)
         {
@@ -454,27 +431,32 @@ public static partial class NativeFloorHeatingBridge
                 return null;
             }
 
-            var versionFn = BindExport<VersionDelegate>(handle, "agk_fh_version");
-            var freeFn = BindExport<FreeBufferDelegate>(handle, "agk_fh_free_buffer");
-            var generateFn = BindExport<JsonCallDelegate>(handle, "agk_fh_generate_room");
-            var routeFn = BindExport<JsonCallDelegate>(handle, "agk_fh_route_floor");
-            var prepareFn = BindExport<JsonCallDelegate>(handle, "agk_fh_prepare_revit_floor");
-            var licenseExports = TryBindLicenseExports(handle);
+            var execFn = BindExport<ExecDelegate>(handle, "agk_fh_exec");
+            var freeFn = BindExport<FreeBufferDelegate>(handle, "agk_fh_free");
 
-            var versionPtr = versionFn();
-            var version = versionPtr != IntPtr.Zero ? ReadUtf8NullTerminated(versionPtr) : "unknown";
+            var tempBinding = new NativeBinding(libraryPath, "unknown", execFn, freeFn);
+            var version = "unknown";
+            if (TryExecRaw(tempBinding, OpVersion, null, null, out var verJson, out _, out _) && !string.IsNullOrWhiteSpace(verJson))
+            {
+                try
+                {
+                    using var doc = JsonDocument.Parse(verJson!);
+                    if (doc.RootElement.TryGetProperty("version", out var vProp) && vProp.ValueKind == JsonValueKind.String)
+                        version = vProp.GetString() ?? "unknown";
+                }
+                catch (JsonException) { /* оставляем unknown */ }
+            }
 
             SmartConLogger.Info(
-                "FloorHeating native engine loaded: " + version + " (" + Path.GetFileName(libraryPath) +
-                ", licensing=" + (licenseExports is not null ? "yes" : "legacy") + ")");
-            return new NativeBinding(libraryPath, version, freeFn, generateFn, routeFn, prepareFn, licenseExports);
+                "FloorHeating native engine loaded: " + version + " (" + Path.GetFileName(libraryPath) + ", abi=v2)");
+            return new NativeBinding(libraryPath, version, execFn, freeFn);
         }
         catch (Exception ex)
         {
             SmartConLogger.Warn(
                 "FloorHeating native engine: ошибка инициализации " + Path.GetFileName(libraryPath) + ": " +
                 ex.GetType().Name + ": " + ex.Message +
-                " [Action: пересоберите или обновите agk_fh_core.dll]");
+                " [Action: пересоберите или обновите agk_fh_core.dll до ABI v2]");
             return null;
         }
     }
@@ -485,12 +467,6 @@ public static partial class NativeFloorHeatingBridge
         if (proc == IntPtr.Zero)
             throw new EntryPointNotFoundException("Экспорт '" + exportName + "' не найден в " + LibraryFileName + ".");
         return Marshal.GetDelegateForFunctionPointer<TDelegate>(proc);
-    }
-
-    private static TDelegate? TryBindExport<TDelegate>(IntPtr handle, string exportName) where TDelegate : Delegate
-    {
-        var proc = GetExportAddress(handle, exportName);
-        return proc == IntPtr.Zero ? null : Marshal.GetDelegateForFunctionPointer<TDelegate>(proc);
     }
 
     /// <summary>Выделяет неуправляемый буфер с нуль-терминированной UTF-8 строкой (освобождать через <see cref="Marshal.FreeHGlobal"/>).</summary>

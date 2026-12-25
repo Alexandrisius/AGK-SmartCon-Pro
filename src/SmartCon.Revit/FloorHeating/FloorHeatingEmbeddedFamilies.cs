@@ -77,7 +77,10 @@ public static class FloorHeatingEmbeddedFamilies
         string? preferredPipeTypeName)
     {
         if (string.IsNullOrWhiteSpace(preferredPipeTypeName))
+        {
+            SmartConLogger.Debug("TryEnsureElbowRule skipped: preferredPipeTypeName не задан (будет использован SmartCon_ТП_PEX).");
             return false;
+        }
 
         PipeType? targetPipeType = null;
         using (var col = new FilteredElementCollector(doc).OfClass(typeof(PipeType)))
@@ -93,12 +96,35 @@ public static class FloorHeatingEmbeddedFamilies
         }
 
         if (targetPipeType is null)
+        {
+            SmartConLogger.Info(
+                "TryEnsureElbowRule: PipeType '" + preferredPipeTypeName +
+                "' не найден в документе — настройка отвода будет выполнена через '" +
+                FloorHeatingPipeTypeManager.DefaultPipeTypeName + "'.");
             return false;
+        }
 
         var rpm = targetPipeType.RoutingPreferenceManager;
-        // Если у типа трубы уже настроен какой-то отвод — не перезаписываем настройки пользователя.
-        if (rpm.GetNumberOfRules(RoutingPreferenceRuleGroupType.Elbows) > 0)
+        var existingRuleCount = rpm.GetNumberOfRules(RoutingPreferenceRuleGroupType.Elbows);
+        var isManaged = string.Equals(targetPipeType.Name, FloorHeatingPipeTypeManager.DefaultPipeTypeName, StringComparison.OrdinalIgnoreCase);
+
+        // Для пользовательских типов труб не перезаписываем существующие правила отводов, но явно логируем диагностику.
+        if (!isManaged && existingRuleCount > 0)
+        {
+            var topElem = doc.GetElement(rpm.GetRule(RoutingPreferenceRuleGroupType.Elbows, 0).MEPPartId);
+            var topName = topElem is FamilySymbol fs ? fs.FamilyName : (topElem?.Name ?? "null");
+            if (!string.Equals(topName, ElbowFamilyName, StringComparison.OrdinalIgnoreCase))
+            {
+                SmartConLogger.Warn(
+                    "PipeType '" + targetPipeType.Name + "' уже содержит другой отвод ('" + topName +
+                    "') — пользовательское правило не перезаписано [Action: выберите «Авто (SmartCon_ТП_PEX)» на вкладке «Трубы и системы»]");
+            }
+            else
+            {
+                SmartConLogger.Debug("TryEnsureElbowRule: у PipeType '" + targetPipeType.Name + "' уже настроен встроенный отвод.");
+            }
             return false;
+        }
 
         var elbowSymbolId = provider.FindFittingSymbolId(doc, ElbowFamilyName);
         if (elbowSymbolId is null)

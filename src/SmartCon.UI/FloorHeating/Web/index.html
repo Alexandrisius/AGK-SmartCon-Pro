@@ -22,6 +22,7 @@
         <button class="tab" data-tab="pie">Пирог пола</button>
         <button class="tab" data-tab="hydraulics">Гидравлика</button>
         <button class="tab" data-tab="spec">Спецификация</button>
+        <button class="tab" data-tab="piping" title="Настройка типа трубы, систем подачи/обратки и отметки в Revit">Трубы и системы<span class="tab-dot" id="pipingTabDot" style="display:none;"></span></button>
       </nav>
 
       <div class="spacer"></div>
@@ -79,6 +80,7 @@
                 <label class="field"><span>Труба Ø, мм</span>
                   <select id="selPipeDia">
                     <option value="16">Ø16×2.2</option>
+                    <option value="17">Ø17×2.0</option>
                     <option value="20">Ø20×2.8</option>
                   </select>
                 </label>
@@ -364,6 +366,96 @@
         </div>
         <div class="spec-scroll" id="specCards"></div>
       </section>
+
+      <!-- ВКЛАДКА 6: ТРУБЫ И СИСТЕМЫ REVIT -->
+      <section class="tab-pane" id="pane-piping">
+        <div class="pane-header">
+          <div>
+            <h2>Трубопроводы и системы в Revit</h2>
+            <p class="muted">Выбор типа трубы, систем подачи и обратки и отметки построения 3D-модели. Настройки сохраняются внутри проекта Revit.</p>
+          </div>
+          <div class="row-gap">
+            <span class="pill" id="pipingStatusPill">Автонастройка</span>
+          </div>
+        </div>
+        <div class="piping-layout">
+          <div class="piping-col">
+            <div class="card">
+              <div class="pie-card-head">
+                <h3>1. Тип трубопровода (PipeType)</h3>
+                <span class="badge">Ø16 / Ø17 / Ø20</span>
+              </div>
+              <label class="field">
+                <span>Тип трубы для построения в Revit</span>
+                <select id="selRevitPipeType"></select>
+              </label>
+              <div id="pipingPipeTypeHint" class="piping-hint ok" style="margin-top:10px;"></div>
+            </div>
+
+            <div class="card">
+              <div class="pie-card-head">
+                <h3>2. Типы трубопроводных систем (Подача и Обратка)</h3>
+                <span class="badge">Разделение в центре петли</span>
+              </div>
+              <div class="grid2">
+                <label class="field">
+                  <span><span class="sys-swatch sup"></span>Тип системы подачи</span>
+                  <select id="selRevitSupplySystem"></select>
+                </label>
+                <label class="field">
+                  <span><span class="sys-swatch ret"></span>Тип системы обратки</span>
+                  <select id="selRevitReturnSystem"></select>
+                </label>
+              </div>
+              <div id="pipingSystemsHint" class="piping-hint info" style="margin-top:10px;">
+                Контур автоматически разделяется на подачу и обратку в центре петли через встроенный маркер <b>AGK_Тёплый пол</b>: подающая ветвь идёт от коллектора до маркера, обратная — от маркера обратно к коллектору.
+              </div>
+            </div>
+          </div>
+
+          <div class="piping-col">
+            <div class="card">
+              <div class="pie-card-head">
+                <h3>3. Высотная привязка в модели</h3>
+              </div>
+              <div class="grid2">
+                <label class="field">
+                  <span>Отметка оси верхних труб от уровня, мм</span>
+                  <input id="inpRevitElevOffset" type="number" min="-500" max="1000" step="5" value="50" />
+                </label>
+                <div class="field">
+                  <span>Транзиты (при режиме «2 слоя»)</span>
+                  <div class="piping-readonly-val" id="pipingTransitElevVal">−50 мм от уровня</div>
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="pie-card-head">
+                <h3>4. Встроенные семейства SmartCon (фиксированы)</h3>
+                <span class="badge">Автозагрузка</span>
+              </div>
+              <p class="muted" style="margin:0 0 8px 0; font-size:11.5px; line-height:1.45;">
+                Геометрия радиусов гиба, вылеты у коллектора, учёт <code>ADSK_Количество</code> и передача расхода завязаны на параметры этих семейств, поэтому они загружаются автоматически и не подменяются сторонними.
+              </p>
+              <div class="piping-family-list">
+                <div class="piping-family-row">
+                  <b>ADSK_Пресс-фитинг ПЭ_Поворот без фиксатора</b>
+                  <span class="muted">Отводы в плане, 3D-подъёмы и у коллектора (Коэффициент гиба, Z, ADSK_Количество)</span>
+                </div>
+                <div class="piping-family-row">
+                  <b>ADSK_Пресс-фитинг ПЭ_Калач</b>
+                  <span class="muted">Центральный разворот 180° (параметр межосевого расстояния B, ADSK_Количество)</span>
+                </div>
+                <div class="piping-family-row">
+                  <b>AGK_Тёплый пол</b>
+                  <span class="muted">Маркер контура: разделяет подачу/обратку, задаёт ADSK_Расход жидкости и параметры SC_*</span>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
     </main>
 
     <footer class="statusbar">
@@ -371,6 +463,46 @@
       <div class="spacer"></div>
       <span id="footerDoc"></span>
     </footer>
+  </div>
+
+  <!-- Одноразовое модальное окно подтверждения настроек труб и систем перед первым построением в Revit -->
+  <div id="pipingConfirmModal" class="modal-backdrop" style="display:none;">
+    <div class="modal-card piping-modal-card">
+      <div class="modal-head">
+        <span class="modal-badge ok">Перед построением</span>
+        <h3>Настройки трубопроводов и систем Revit</h3>
+      </div>
+      <div class="modal-body">
+        <p class="muted" style="margin:0 0 12px 0; font-size:12px;">
+          Проверьте тип трубы и системы подачи/обратки перед генерацией 3D-модели. Настройки сохранятся в проекте Revit — изменить их позже можно на вкладке <b>«Трубы и системы»</b>.
+        </p>
+        <div class="piping-modal-fields">
+          <label class="field">
+            <span>Тип трубопровода (PipeType)</span>
+            <select id="modalPipeType"></select>
+          </label>
+          <div id="modalPipeTypeWarn" class="piping-hint ok"></div>
+          <div class="grid2">
+            <label class="field">
+              <span><span class="sys-swatch sup"></span>Система подачи</span>
+              <select id="modalSupplySystem"></select>
+            </label>
+            <label class="field">
+              <span><span class="sys-swatch ret"></span>Система обратки</span>
+              <select id="modalReturnSystem"></select>
+            </label>
+          </div>
+          <label class="field">
+            <span>Отметка оси верхних труб от уровня, мм</span>
+            <input id="modalElevOffset" type="number" min="-500" max="1000" step="5" value="50" />
+          </label>
+        </div>
+      </div>
+      <div class="modal-actions">
+        <button class="btn" id="btnPipingCancel">Отмена</button>
+        <button class="btn primary" id="btnPipingConfirmBuild">Применить и построить в Revit</button>
+      </div>
+    </div>
   </div>
 
   <!-- Модальное окно результата построения/очистки модели Revit -->
