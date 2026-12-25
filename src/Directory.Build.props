@@ -140,6 +140,8 @@
     <Optimize>true</Optimize>
     <DebugSymbols>false</DebugSymbols>
     <DebugType>none</DebugType>
+    <!-- Запрещаем копирование любых .pdb/.xml от ProjectReference и NuGet в Release-вывод. -->
+    <AllowedReferenceRelatedFileExtensions>.none</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
 
   <!-- C# polyfill: позволяет record, init, required на net48 -->

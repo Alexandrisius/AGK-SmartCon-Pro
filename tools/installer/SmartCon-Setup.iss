@@ -37,26 +37,26 @@ english.NoRevitFound=No supported Revit versions (2019-2027) were found on this 
 
 [Files]
 ; --- DLL set 0: Revit 2019-2020 (net48, RevitAPI 2020) ---
-Source: "..\..\artifacts\publish\SmartCon-R19\*"; DestDir: "{app}\2019-2020"; Check: NeedR19; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
+Source: "..\..\artifacts\publish\SmartCon-R19\*"; DestDir: "{app}\2019-2020"; Check: NeedR19; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll,*.pdb"
 
 ; --- DLL set 1: Revit 2021-2022 (net48, RevitAPI 2021; shared legacy binary without AI agent) ---
-Source: "..\..\artifacts\publish\SmartCon-R21\*"; DestDir: "{app}\2021-2023"; Check: NeedR21; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
+Source: "..\..\artifacts\publish\SmartCon-R21\*"; DestDir: "{app}\2021-2023"; Check: NeedR21; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll,*.pdb"
 
 ; --- DLL set 1b: Revit 2023 (net48, RevitAPI 2023; own binary — first version with AI agent) ---
-Source: "..\..\artifacts\publish\SmartCon-R23\*"; DestDir: "{app}\2023"; Check: NeedR23; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
+Source: "..\..\artifacts\publish\SmartCon-R23\*"; DestDir: "{app}\2023"; Check: NeedR23; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll,*.pdb"
 
 ; --- DLL set 2: Revit 2024 (net48, RevitAPI 2024) ---
-Source: "..\..\artifacts\publish\SmartCon-R24\*"; DestDir: "{app}\2024"; Check: NeedR24; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
+Source: "..\..\artifacts\publish\SmartCon-R24\*"; DestDir: "{app}\2024"; Check: NeedR24; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll,*.pdb"
 
 ; --- DLL set 3: Revit 2025 (net8.0-windows, RevitAPI 2025) ---
-Source: "..\..\artifacts\publish\SmartCon-R25\*"; DestDir: "{app}\2025"; Check: NeedR25; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
+Source: "..\..\artifacts\publish\SmartCon-R25\*"; DestDir: "{app}\2025"; Check: NeedR25; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll,*.pdb"
 
 ; --- DLL set 4: Revit 2026 (net8.0-windows, RevitAPI 2026 — Conductor* wire model, #233) ---
-Source: "..\..\artifacts\publish\SmartCon-R26\*"; DestDir: "{app}\2026"; Check: NeedR26; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
+Source: "..\..\artifacts\publish\SmartCon-R26\*"; DestDir: "{app}\2026"; Check: NeedR26; Flags: ignoreversion recursesubdirs; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll,*.pdb"
 
 ; --- DLL set 5: Revit 2027 (net10.0-windows — Revit 2027 runs on .NET 10) ---
 ; skipifsourcedoesntexist: Revit 2027 временно выключен флагом SmartConEnableRevit2027=false
-Source: "..\..\artifacts\publish\SmartCon-R27\*"; DestDir: "{app}\2027"; Check: NeedR27; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll"
+Source: "..\..\artifacts\publish\SmartCon-R27\*"; DestDir: "{app}\2027"; Check: NeedR27; Flags: ignoreversion recursesubdirs skipifsourcedoesntexist; Excludes: "RevitAPI*.dll,AdWindows*.dll,UIAutomation*.dll,*.pdb"
 
 ; --- Updater (shared, net8.0) — always installed ---
 Source: "..\..\artifacts\publish\SmartCon-R25\SmartCon.Updater.exe"; DestDir: "{app}"; Flags: ignoreversion

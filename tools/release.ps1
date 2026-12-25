@@ -112,10 +112,11 @@ Write-Host "New version: $newVersion" -ForegroundColor Yellow
 $dotnetVersionArgs = @()
 if ($DryRun) {
     Write-Warn "DRY RUN - Version.txt, git tag/push and GitHub release will be skipped"
+    $dryRunBaseVersion = $newVersion -replace '-.*$',''
     $dotnetVersionArgs = @(
         "-p:Version=$newVersion",
-        "-p:AssemblyVersion=$newVersion.0",
-        "-p:FileVersion=$newVersion.0",
+        "-p:AssemblyVersion=$dryRunBaseVersion.0",
+        "-p:FileVersion=$dryRunBaseVersion.0",
         "-p:InformationalVersion=$newVersion"
     )
 }
@@ -253,6 +254,7 @@ if (Test-Path $updaterPublishDir) { Remove-Item $updaterPublishDir -Recurse -For
 
 dotnet publish $updaterProject -c Release -f net8.0 @dotnetVersionArgs --nologo -v q -o $updaterPublishDir
 if ($LASTEXITCODE -ne 0) { throw "Publish SmartCon.Updater failed!" }
+Get-ChildItem -Path $updaterPublishDir -Recurse -Filter "*.pdb" -ErrorAction SilentlyContinue | Remove-Item -Force -ErrorAction SilentlyContinue
 Write-Ok "SmartCon.Updater published"
 
 # --- 6. Publish All SmartCon Versions (parallel per configuration) ---
@@ -295,19 +297,19 @@ $publishScript = {
     # ТОЛЬКО net48-архивы: на net8 те же имена нужны как loose-файлы и удалять их нельзя.
     if ($isNet48) { Copy-Item $mergedListPath (Join-Path $publishDir "obsolete-files.txt") -Force }
 
-    # Remove RevitAPI/AdWindows and native core PDBs from output (ExcludeAssets=runtime should handle this, but verify).
+    # Remove RevitAPI/AdWindows and ALL PDB files from output (ExcludeAssets=runtime should handle this, but verify).
     # Приватное нативное ядро agk_fh_core*.dll по умолчанию исключается из публичных артефактов;
     # при явном флаге -IncludeNativeCore лицензированная DLL сохраняется и в ZIP (для автообновления),
-    # и в setup.exe. Файлы символов agk_fh_core*.pdb запрещены в любых релизных артефактах.
-    $excludePatterns = @("RevitAPI*.dll", "AdWindows*.dll", "UIAutomation*.dll", "agk_fh_core*.pdb")
+    # и в setup.exe. Любые файлы символов *.pdb запрещены в релизных артефактах и деплое.
+    $excludePatterns = @("RevitAPI*.dll", "AdWindows*.dll", "UIAutomation*.dll", "*.pdb")
     if (-not $includeNativeCore) { $excludePatterns += "agk_fh_core*.dll" }
     foreach ($pattern in $excludePatterns) {
-        Get-ChildItem -Path $publishDir -Filter $pattern -ErrorAction SilentlyContinue |
+        Get-ChildItem -Path $publishDir -Recurse -Filter $pattern -ErrorAction SilentlyContinue |
             Remove-Item -Force -ErrorAction SilentlyContinue
     }
 
-    # Жёсткий fail-гейт: гарантируем отсутствие .pdb нативного ядра в публикуемом каталоге (V10).
-    $leakedPdbs = @(Get-ChildItem -Path $publishDir -Recurse -Filter "agk_fh_core*.pdb" -ErrorAction SilentlyContinue)
+    # Жёсткий fail-гейт: гарантируем отсутствие ЛЮБЫХ .pdb (нативного ядра, SmartCon.*, зависимостей) в публикуемом каталоге.
+    $leakedPdbs = @(Get-ChildItem -Path $publishDir -Recurse -Filter "*.pdb" -ErrorAction SilentlyContinue)
     if ($leakedPdbs.Count -gt 0) {
         $watch.Stop()
         "PDB_LEAK_BLOCKED: $($leakedPdbs.FullName -join ', ')" | Out-File -FilePath $log -Append -Encoding utf8
