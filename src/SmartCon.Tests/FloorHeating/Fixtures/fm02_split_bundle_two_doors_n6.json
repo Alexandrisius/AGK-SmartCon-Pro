@@ -1,0 +1,190 @@
+{
+  "collector": {
+    "roomId": "Hall",
+    "centerPoint": {
+      "x": 5000.0,
+      "y": 0.0
+    },
+    "spanMm": 1600.0,
+    "portPitchMm": 50.0,
+    "outerLeadDepthMm": 0.0,
+    "forwardDir": {
+      "x": 0.0,
+      "y": 1.0
+    },
+    "collectorId": "C1",
+    "maxCircuits": 12
+  },
+  "rooms": [
+    {
+      "roomId": "Hall",
+      "boundary": {
+        "points": [
+          {
+            "x": 0.0,
+            "y": 0.0
+          },
+          {
+            "x": 10000.0,
+            "y": 0.0
+          },
+          {
+            "x": 10000.0,
+            "y": 2400.0
+          },
+          {
+            "x": 0.0,
+            "y": 2400.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16.0,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50.0,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 100000.0,
+        "forcedCircuitCount": 1,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0.0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": true,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true,
+        "sBendProfile": "DualElbow",
+        "elbow45EqLengthMm": null,
+        "elbow90EqLengthMm": null,
+        "uTurn180EqLengthMm": null,
+        "balanceMode": null
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": null,
+      "continueFromParentCircuit": false,
+      "continueFromRoomId": null
+    },
+    {
+      "roomId": "BigHall",
+      "boundary": {
+        "points": [
+          {
+            "x": 0.0,
+            "y": 2400.0
+          },
+          {
+            "x": 10000.0,
+            "y": 2400.0
+          },
+          {
+            "x": 10000.0,
+            "y": 8800.0
+          },
+          {
+            "x": 0.0,
+            "y": 8800.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16.0,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50.0,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 100000.0,
+        "forcedCircuitCount": 6,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0.0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": true,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true,
+        "sBendProfile": "DualElbow",
+        "elbow45EqLengthMm": null,
+        "elbow90EqLengthMm": null,
+        "uTurn180EqLengthMm": null,
+        "balanceMode": null
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": null,
+      "continueFromParentCircuit": false,
+      "continueFromRoomId": null
+    }
+  ],
+  "doors": [
+    {
+      "id": "D_Left",
+      "roomA": "Hall",
+      "roomB": "BigHall",
+      "origin": {
+        "x": 1100.0,
+        "y": 2400.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 0.0,
+      "spanEndMm": 850.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_Right",
+      "roomA": "Hall",
+      "roomB": "BigHall",
+      "origin": {
+        "x": 8050.0,
+        "y": 2400.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 0.0,
+      "spanEndMm": 850.0,
+      "wallThicknessMm": 0.0
+    }
+  ],
+  "mode": "SingleLayerCutout",
+  "gridOrigin": {
+    "x": 0.0,
+    "y": 0.0
+  },
+  "elevationShiftMm": 100.0,
+  "maxIterations": 24,
+  "collectors": null,
+  "sBendProfile": "DualElbow",
+  "allowAdjacentRoomContinuation": false,
+  "allowWallPenetrationFallback": false,
+  "minWallEdgeClearanceMm": 150.0,
+  "wallPenetrationPitchMm": 75.0,
+  "wallPenetrationSleeveDiameterMm": null
+}

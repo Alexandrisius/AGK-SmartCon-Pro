@@ -1,0 +1,1414 @@
+{
+  "collector": {
+    "collectorId": "TP1",
+    "roomId": "R1_WestCorridor",
+    "centerPoint": {
+      "x": 11400.0,
+      "y": 5500.0
+    },
+    "spanMm": 1200.0,
+    "forwardDir": {
+      "x": -1.0,
+      "y": 0.0
+    },
+    "outerLeadDepthMm": 150.0,
+    "maxCircuits": 8,
+    "portPitchMm": 50.0
+  },
+  "collectors": [
+    {
+      "collectorId": "TP1",
+      "roomId": "R1_WestCorridor",
+      "centerPoint": {
+        "x": 11400.0,
+        "y": 5500.0
+      },
+      "spanMm": 1200.0,
+      "forwardDir": {
+        "x": -1.0,
+        "y": 0.0
+      },
+      "outerLeadDepthMm": 150.0,
+      "maxCircuits": 8,
+      "portPitchMm": 50.0
+    },
+    {
+      "collectorId": "TP2",
+      "roomId": "R10_CenterHall",
+      "centerPoint": {
+        "x": 14800.0,
+        "y": 6900.0
+      },
+      "spanMm": 1100.0,
+      "forwardDir": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "outerLeadDepthMm": 150.0,
+      "maxCircuits": 8,
+      "portPitchMm": 50.0
+    },
+    {
+      "collectorId": "TP3",
+      "roomId": "R1_WestCorridor",
+      "centerPoint": {
+        "x": 11400.0,
+        "y": 7000.0
+      },
+      "spanMm": 800.0,
+      "forwardDir": {
+        "x": -1.0,
+        "y": 0.0
+      },
+      "outerLeadDepthMm": 150.0,
+      "maxCircuits": 6,
+      "portPitchMm": 50.0
+    },
+    {
+      "collectorId": "TP4",
+      "roomId": "R10_CenterHall",
+      "centerPoint": {
+        "x": 12300.0,
+        "y": 6900.0
+      },
+      "spanMm": 900.0,
+      "forwardDir": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "outerLeadDepthMm": 150.0,
+      "maxCircuits": 6,
+      "portPitchMm": 50.0
+    },
+    {
+      "collectorId": "TP5",
+      "roomId": "R14_EastCorridor",
+      "centerPoint": {
+        "x": 23100.0,
+        "y": 4650.0
+      },
+      "spanMm": 1650.0,
+      "forwardDir": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "outerLeadDepthMm": 150.0,
+      "maxCircuits": 10,
+      "portPitchMm": 50.0
+    }
+  ],
+  "rooms": [
+    {
+      "roomId": "R1_WestCorridor",
+      "boundary": {
+        "points": [
+          {
+            "x": 9400.0,
+            "y": 4600.0
+          },
+          {
+            "x": 11400.0,
+            "y": 4600.0
+          },
+          {
+            "x": 11400.0,
+            "y": 9000.0
+          },
+          {
+            "x": 9400.0,
+            "y": 9000.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 150.0,
+        "pipeOuterDiameterMm": 17.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 1,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP1"
+    },
+    {
+      "roomId": "R5_LeftMid",
+      "boundary": {
+        "points": [
+          {
+            "x": 4000.0,
+            "y": 4600.0
+          },
+          {
+            "x": 9400.0,
+            "y": 4600.0
+          },
+          {
+            "x": 9400.0,
+            "y": 8600.0
+          },
+          {
+            "x": 4000.0,
+            "y": 8600.0
+          }
+        ]
+      },
+      "holes": [
+        {
+          "id": "r5_bed",
+          "contour": {
+            "points": [
+              {
+                "x": 4800.0,
+                "y": 5600.0
+              },
+              {
+                "x": 4800.0,
+                "y": 7600.0
+              },
+              {
+                "x": 6900.0,
+                "y": 7600.0
+              },
+              {
+                "x": 6900.0,
+                "y": 5600.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        }
+      ],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 2,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP1"
+    },
+    {
+      "roomId": "R6_LeftBot",
+      "boundary": {
+        "points": [
+          {
+            "x": 4000.0,
+            "y": 0.0
+          },
+          {
+            "x": 8650.0,
+            "y": 0.0
+          },
+          {
+            "x": 8650.0,
+            "y": 4600.0
+          },
+          {
+            "x": 4000.0,
+            "y": 4600.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 2,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP1"
+    },
+    {
+      "roomId": "R11_LeftBath",
+      "boundary": {
+        "points": [
+          {
+            "x": 8650.0,
+            "y": 0.0
+          },
+          {
+            "x": 11400.0,
+            "y": 0.0
+          },
+          {
+            "x": 11400.0,
+            "y": 4600.0
+          },
+          {
+            "x": 8650.0,
+            "y": 4600.0
+          }
+        ]
+      },
+      "holes": [
+        {
+          "id": "r11_shower",
+          "contour": {
+            "points": [
+              {
+                "x": 10200.0,
+                "y": 0.0
+              },
+              {
+                "x": 10200.0,
+                "y": 1400.0
+              },
+              {
+                "x": 11400.0,
+                "y": 1400.0
+              },
+              {
+                "x": 11400.0,
+                "y": 0.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        }
+      ],
+      "params": {
+        "pitchMm": 150.0,
+        "pipeOuterDiameterMm": 17.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 1,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP1"
+    },
+    {
+      "roomId": "R3S_LivingSouth",
+      "boundary": {
+        "points": [
+          {
+            "x": 3900.0,
+            "y": 9000.0
+          },
+          {
+            "x": 11400.0,
+            "y": 9000.0
+          },
+          {
+            "x": 11400.0,
+            "y": 14150.0
+          },
+          {
+            "x": 3900.0,
+            "y": 14150.0
+          }
+        ]
+      },
+      "holes": [
+        {
+          "id": "kitchen_island",
+          "contour": {
+            "points": [
+              {
+                "x": 5200.0,
+                "y": 10800.0
+              },
+              {
+                "x": 5200.0,
+                "y": 12000.0
+              },
+              {
+                "x": 7200.0,
+                "y": 12000.0
+              },
+              {
+                "x": 7200.0,
+                "y": 10800.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        }
+      ],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 2,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP3"
+    },
+    {
+      "roomId": "R4_WestWing",
+      "boundary": {
+        "points": [
+          {
+            "x": 0.0,
+            "y": 9000.0
+          },
+          {
+            "x": 3900.0,
+            "y": 9000.0
+          },
+          {
+            "x": 3900.0,
+            "y": 14150.0
+          },
+          {
+            "x": 0.0,
+            "y": 14150.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 2,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP3"
+    },
+    {
+      "roomId": "R3N_LivingNorth",
+      "boundary": {
+        "points": [
+          {
+            "x": 3900.0,
+            "y": 14150.0
+          },
+          {
+            "x": 11400.0,
+            "y": 14150.0
+          },
+          {
+            "x": 11400.0,
+            "y": 19150.0
+          },
+          {
+            "x": 3900.0,
+            "y": 19150.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 4,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "boundaryEdges": [
+        {
+          "sourceEdgeId": 0,
+          "isExteriorWall": false,
+          "overrideOffsetMm": null,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 1,
+          "isExteriorWall": false,
+          "overrideOffsetMm": null,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 2,
+          "isExteriorWall": true,
+          "overrideOffsetMm": 450.0,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 3,
+          "isExteriorWall": true,
+          "overrideOffsetMm": 200.0,
+          "isVirtualCut": false
+        }
+      ],
+      "collectorId": "TP4"
+    },
+    {
+      "roomId": "R10_CenterHall",
+      "boundary": {
+        "points": [
+          {
+            "x": 11400.0,
+            "y": 6900.0
+          },
+          {
+            "x": 18640.0,
+            "y": 6900.0
+          },
+          {
+            "x": 18640.0,
+            "y": 9000.0
+          },
+          {
+            "x": 11400.0,
+            "y": 9000.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 150.0,
+        "pipeOuterDiameterMm": 17.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 1,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP2"
+    },
+    {
+      "roomId": "R7_CenterBedroom",
+      "boundary": {
+        "points": [
+          {
+            "x": 11400.0,
+            "y": 9000.0
+          },
+          {
+            "x": 15500.0,
+            "y": 9000.0
+          },
+          {
+            "x": 15500.0,
+            "y": 14150.0
+          },
+          {
+            "x": 11400.0,
+            "y": 14150.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 2,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "boundaryEdges": [
+        {
+          "sourceEdgeId": 0,
+          "isExteriorWall": false,
+          "overrideOffsetMm": null,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 1,
+          "isExteriorWall": false,
+          "overrideOffsetMm": null,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 2,
+          "isExteriorWall": true,
+          "overrideOffsetMm": 450.0,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 3,
+          "isExteriorWall": false,
+          "overrideOffsetMm": null,
+          "isVirtualCut": false
+        }
+      ],
+      "collectorId": "TP2"
+    },
+    {
+      "roomId": "R9_CenterBathMid",
+      "boundary": {
+        "points": [
+          {
+            "x": 15500.0,
+            "y": 9000.0
+          },
+          {
+            "x": 18640.0,
+            "y": 9000.0
+          },
+          {
+            "x": 18640.0,
+            "y": 11700.0
+          },
+          {
+            "x": 15500.0,
+            "y": 11700.0
+          }
+        ]
+      },
+      "holes": [
+        {
+          "id": "r9_bath",
+          "contour": {
+            "points": [
+              {
+                "x": 17300.0,
+                "y": 9000.0
+              },
+              {
+                "x": 17300.0,
+                "y": 10100.0
+              },
+              {
+                "x": 18640.0,
+                "y": 10100.0
+              },
+              {
+                "x": 18640.0,
+                "y": 9000.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        }
+      ],
+      "params": {
+        "pitchMm": 150.0,
+        "pipeOuterDiameterMm": 17.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 1,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP2"
+    },
+    {
+      "roomId": "R8_CenterBathTop",
+      "boundary": {
+        "points": [
+          {
+            "x": 15500.0,
+            "y": 11700.0
+          },
+          {
+            "x": 18640.0,
+            "y": 11700.0
+          },
+          {
+            "x": 18640.0,
+            "y": 14150.0
+          },
+          {
+            "x": 15500.0,
+            "y": 14150.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 150.0,
+        "pipeOuterDiameterMm": 17.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 1,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP2"
+    },
+    {
+      "roomId": "R15_EastHall",
+      "boundary": {
+        "points": [
+          {
+            "x": 18640.0,
+            "y": 4650.0
+          },
+          {
+            "x": 21020.0,
+            "y": 4650.0
+          },
+          {
+            "x": 21020.0,
+            "y": 9000.0
+          },
+          {
+            "x": 18640.0,
+            "y": 9000.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 2,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP5"
+    },
+    {
+      "roomId": "R14_EastCorridor",
+      "boundary": {
+        "points": [
+          {
+            "x": 21020.0,
+            "y": 4650.0
+          },
+          {
+            "x": 25180.0,
+            "y": 4650.0
+          },
+          {
+            "x": 25180.0,
+            "y": 7300.0
+          },
+          {
+            "x": 21020.0,
+            "y": 7300.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 150.0,
+        "pipeOuterDiameterMm": 17.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 2,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP5"
+    },
+    {
+      "roomId": "R16_EastEntry",
+      "boundary": {
+        "points": [
+          {
+            "x": 25180.0,
+            "y": 4650.0
+          },
+          {
+            "x": 29370.0,
+            "y": 4650.0
+          },
+          {
+            "x": 29370.0,
+            "y": 7300.0
+          },
+          {
+            "x": 25180.0,
+            "y": 7300.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 150.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 1,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP5"
+    },
+    {
+      "roomId": "R12_Bedroom",
+      "boundary": {
+        "points": [
+          {
+            "x": 21020.0,
+            "y": 7300.0
+          },
+          {
+            "x": 25180.0,
+            "y": 7300.0
+          },
+          {
+            "x": 25180.0,
+            "y": 14150.0
+          },
+          {
+            "x": 21020.0,
+            "y": 14150.0
+          }
+        ]
+      },
+      "holes": [
+        {
+          "id": "bedroom12_bed",
+          "contour": {
+            "points": [
+              {
+                "x": 21440.0,
+                "y": 9750.0
+              },
+              {
+                "x": 21440.0,
+                "y": 11800.0
+              },
+              {
+                "x": 23440.0,
+                "y": 11800.0
+              },
+              {
+                "x": 23440.0,
+                "y": 9750.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        },
+        {
+          "id": "bedroom12_right_console",
+          "contour": {
+            "points": [
+              {
+                "x": 24730.0,
+                "y": 10300.0
+              },
+              {
+                "x": 24730.0,
+                "y": 11400.0
+              },
+              {
+                "x": 25180.0,
+                "y": 11400.0
+              },
+              {
+                "x": 25180.0,
+                "y": 10300.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        }
+      ],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 2,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "boundaryEdges": [
+        {
+          "sourceEdgeId": 0,
+          "isExteriorWall": false,
+          "overrideOffsetMm": null,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 1,
+          "isExteriorWall": true,
+          "overrideOffsetMm": 200.0,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 2,
+          "isExteriorWall": true,
+          "overrideOffsetMm": 450.0,
+          "isVirtualCut": false
+        },
+        {
+          "sourceEdgeId": 3,
+          "isExteriorWall": false,
+          "overrideOffsetMm": null,
+          "isVirtualCut": false
+        }
+      ],
+      "collectorId": "TP5"
+    },
+    {
+      "roomId": "R13_Wardrobe",
+      "boundary": {
+        "points": [
+          {
+            "x": 18640.0,
+            "y": 9000.0
+          },
+          {
+            "x": 21020.0,
+            "y": 9000.0
+          },
+          {
+            "x": 21020.0,
+            "y": 14150.0
+          },
+          {
+            "x": 18640.0,
+            "y": 14150.0
+          }
+        ]
+      },
+      "holes": [
+        {
+          "id": "w_left",
+          "contour": {
+            "points": [
+              {
+                "x": 18640.0,
+                "y": 9000.0
+              },
+              {
+                "x": 18640.0,
+                "y": 14150.0
+              },
+              {
+                "x": 19240.0,
+                "y": 14150.0
+              },
+              {
+                "x": 19240.0,
+                "y": 9000.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        },
+        {
+          "id": "w_bot",
+          "contour": {
+            "points": [
+              {
+                "x": 19240.0,
+                "y": 9000.0
+              },
+              {
+                "x": 19240.0,
+                "y": 9500.0
+              },
+              {
+                "x": 21020.0,
+                "y": 9500.0
+              },
+              {
+                "x": 21020.0,
+                "y": 9000.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        },
+        {
+          "id": "w_right_lo",
+          "contour": {
+            "points": [
+              {
+                "x": 20420.0,
+                "y": 9500.0
+              },
+              {
+                "x": 20420.0,
+                "y": 11300.0
+              },
+              {
+                "x": 21020.0,
+                "y": 11300.0
+              },
+              {
+                "x": 21020.0,
+                "y": 9500.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        },
+        {
+          "id": "w_right_mid",
+          "contour": {
+            "points": [
+              {
+                "x": 20670.0,
+                "y": 11300.0
+              },
+              {
+                "x": 20670.0,
+                "y": 12500.0
+              },
+              {
+                "x": 21020.0,
+                "y": 12500.0
+              },
+              {
+                "x": 21020.0,
+                "y": 11300.0
+              }
+            ]
+          },
+          "kind": "UserExclusion"
+        }
+      ],
+      "params": {
+        "pitchMm": 150.0,
+        "pipeOuterDiameterMm": 17.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": 1,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": true,
+      "collectorId": "TP5"
+    },
+    {
+      "roomId": "R17_Garage",
+      "boundary": {
+        "points": [
+          {
+            "x": 18640.0,
+            "y": 0.0
+          },
+          {
+            "x": 29370.0,
+            "y": 0.0
+          },
+          {
+            "x": 29370.0,
+            "y": 4650.0
+          },
+          {
+            "x": 18640.0,
+            "y": 4650.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": null,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": false
+    },
+    {
+      "roomId": "R18_Terrace",
+      "boundary": {
+        "points": [
+          {
+            "x": 11400.0,
+            "y": 14150.0
+          },
+          {
+            "x": 25180.0,
+            "y": 14150.0
+          },
+          {
+            "x": 25180.0,
+            "y": 18700.0
+          },
+          {
+            "x": 11400.0,
+            "y": 18700.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "pipeOuterDiameterMm": 20.0,
+        "bendMode": "Manual5d",
+        "sBendProfile": "AdskEqualLength90",
+        "direction": "CounterClockwise",
+        "snapGridMm": 50.0,
+        "maxLoopLengthMm": 100000.0,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "forcedCircuitCount": null,
+        "enableAdaptiveInfill": true,
+        "optimizePortalPosition": true
+      },
+      "isHeated": false
+    }
+  ],
+  "doors": [
+    {
+      "id": "D_R1_R5",
+      "roomA": "R1_WestCorridor",
+      "roomB": "R5_LeftMid",
+      "origin": {
+        "x": 9400.0,
+        "y": 4600.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 1000.0,
+      "spanEndMm": 1800.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R1_R11",
+      "roomA": "R1_WestCorridor",
+      "roomB": "R11_LeftBath",
+      "origin": {
+        "x": 9400.0,
+        "y": 4600.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 100.0,
+      "spanEndMm": 1500.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R11_R6",
+      "roomA": "R11_LeftBath",
+      "roomB": "R6_LeftBot",
+      "origin": {
+        "x": 8650.0,
+        "y": 0.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 2800.0,
+      "spanEndMm": 3800.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R1_R3S",
+      "roomA": "R1_WestCorridor",
+      "roomB": "R3S_LivingSouth",
+      "origin": {
+        "x": 9400.0,
+        "y": 9000.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 100.0,
+      "spanEndMm": 1900.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R3S_R4",
+      "roomA": "R3S_LivingSouth",
+      "roomB": "R4_WestWing",
+      "origin": {
+        "x": 3900.0,
+        "y": 9000.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 1500.0,
+      "spanEndMm": 2700.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R3S_R3N",
+      "roomA": "R3S_LivingSouth",
+      "roomB": "R3N_LivingNorth",
+      "origin": {
+        "x": 3900.0,
+        "y": 14150.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 300.0,
+      "spanEndMm": 7300.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R1_R10",
+      "roomA": "R1_WestCorridor",
+      "roomB": "R10_CenterHall",
+      "origin": {
+        "x": 11400.0,
+        "y": 6900.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 650.0,
+      "spanEndMm": 2050.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R10_R7",
+      "roomA": "R10_CenterHall",
+      "roomB": "R7_CenterBedroom",
+      "origin": {
+        "x": 11400.0,
+        "y": 9000.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 1400.0,
+      "spanEndMm": 2400.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R10_R9",
+      "roomA": "R10_CenterHall",
+      "roomB": "R9_CenterBathMid",
+      "origin": {
+        "x": 15500.0,
+        "y": 9000.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 400.0,
+      "spanEndMm": 1400.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R9_R8",
+      "roomA": "R9_CenterBathMid",
+      "roomB": "R8_CenterBathTop",
+      "origin": {
+        "x": 15500.0,
+        "y": 11700.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 600.0,
+      "spanEndMm": 1500.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R10_R15",
+      "roomA": "R10_CenterHall",
+      "roomB": "R15_EastHall",
+      "origin": {
+        "x": 18640.0,
+        "y": 6900.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 200.0,
+      "spanEndMm": 1900.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R15_R14",
+      "roomA": "R15_EastHall",
+      "roomB": "R14_EastCorridor",
+      "origin": {
+        "x": 21020.0,
+        "y": 4650.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 600.0,
+      "spanEndMm": 1800.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R14_R16",
+      "roomA": "R14_EastCorridor",
+      "roomB": "R16_EastEntry",
+      "origin": {
+        "x": 25180.0,
+        "y": 4650.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 800.0,
+      "spanEndMm": 1800.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R14_R12",
+      "roomA": "R14_EastCorridor",
+      "roomB": "R12_Bedroom",
+      "origin": {
+        "x": 21020.0,
+        "y": 7300.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 400.0,
+      "spanEndMm": 1400.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_R12_R13",
+      "roomA": "R12_Bedroom",
+      "roomB": "R13_Wardrobe",
+      "origin": {
+        "x": 21020.0,
+        "y": 9000.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 3850.0,
+      "spanEndMm": 4700.0,
+      "wallThicknessMm": 0.0
+    }
+  ],
+  "mode": "SingleLayerCutout",
+  "gridOrigin": {
+    "x": 0.0,
+    "y": 0.0
+  },
+  "elevationShiftMm": 100.0,
+  "maxIterations": 24,
+  "sBendProfile": "AdskEqualLength90",
+  "allowAdjacentRoomContinuation": false,
+  "allowWallPenetrationFallback": true
+}

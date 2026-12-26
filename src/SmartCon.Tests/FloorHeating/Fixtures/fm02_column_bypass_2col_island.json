@@ -1,0 +1,484 @@
+{
+  "collector": {
+    "roomId": "H",
+    "centerPoint": {
+      "x": 3800.0,
+      "y": 0.0
+    },
+    "spanMm": 1600.0,
+    "portPitchMm": 50.0,
+    "outerLeadDepthMm": 0.0,
+    "forwardDir": {
+      "x": 0.0,
+      "y": 1.0
+    },
+    "collectorId": "C1",
+    "maxCircuits": 20
+  },
+  "rooms": [
+    {
+      "roomId": "H",
+      "boundary": {
+        "points": [
+          {
+            "x": 0.0,
+            "y": 0.0
+          },
+          {
+            "x": 7600.0,
+            "y": 0.0
+          },
+          {
+            "x": 7600.0,
+            "y": 5200.0
+          },
+          {
+            "x": 0.0,
+            "y": 5200.0
+          }
+        ]
+      },
+      "holes": [
+        {
+          "id": "Col1",
+          "contour": {
+            "points": [
+              {
+                "x": 1800.0,
+                "y": 2100.0
+              },
+              {
+                "x": 1800.0,
+                "y": 2600.0
+              },
+              {
+                "x": 2300.0,
+                "y": 2600.0
+              },
+              {
+                "x": 2300.0,
+                "y": 2100.0
+              }
+            ]
+          },
+          "kind": "StructuralColumn",
+          "edges": null,
+          "warmPerimeterBand": null
+        },
+        {
+          "id": "Col2",
+          "contour": {
+            "points": [
+              {
+                "x": 5300.0,
+                "y": 2100.0
+              },
+              {
+                "x": 5300.0,
+                "y": 2600.0
+              },
+              {
+                "x": 5800.0,
+                "y": 2600.0
+              },
+              {
+                "x": 5800.0,
+                "y": 2100.0
+              }
+            ]
+          },
+          "kind": "StructuralColumn",
+          "edges": null,
+          "warmPerimeterBand": null
+        },
+        {
+          "id": "Island",
+          "contour": {
+            "points": [
+              {
+                "x": 3000.0,
+                "y": 2100.0
+              },
+              {
+                "x": 3000.0,
+                "y": 3000.0
+              },
+              {
+                "x": 4600.0,
+                "y": 3000.0
+              },
+              {
+                "x": 4600.0,
+                "y": 2100.0
+              }
+            ]
+          },
+          "kind": "UserExclusion",
+          "edges": null,
+          "warmPerimeterBand": null
+        }
+      ],
+      "params": {
+        "pitchMm": 200.0,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16.0,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50.0,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 100000.0,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0.0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": true,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true,
+        "sBendProfile": "DualElbow",
+        "elbow45EqLengthMm": null,
+        "elbow90EqLengthMm": null,
+        "uTurn180EqLengthMm": null,
+        "balanceMode": null
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": null,
+      "continueFromParentCircuit": false,
+      "continueFromRoomId": null
+    },
+    {
+      "roomId": "R_Top_0",
+      "boundary": {
+        "points": [
+          {
+            "x": 0.0,
+            "y": 5200.0
+          },
+          {
+            "x": 2533.3333333333335,
+            "y": 5200.0
+          },
+          {
+            "x": 2533.3333333333335,
+            "y": 8800.0
+          },
+          {
+            "x": 0.0,
+            "y": 8800.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16.0,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50.0,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 100000.0,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0.0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": true,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true,
+        "sBendProfile": "DualElbow",
+        "elbow45EqLengthMm": null,
+        "elbow90EqLengthMm": null,
+        "uTurn180EqLengthMm": null,
+        "balanceMode": null
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": null,
+      "continueFromParentCircuit": false,
+      "continueFromRoomId": null
+    },
+    {
+      "roomId": "R_Top_1",
+      "boundary": {
+        "points": [
+          {
+            "x": 2533.3333333333335,
+            "y": 5200.0
+          },
+          {
+            "x": 5066.666666666667,
+            "y": 5200.0
+          },
+          {
+            "x": 5066.666666666667,
+            "y": 8800.0
+          },
+          {
+            "x": 2533.3333333333335,
+            "y": 8800.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16.0,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50.0,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 100000.0,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0.0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": true,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true,
+        "sBendProfile": "DualElbow",
+        "elbow45EqLengthMm": null,
+        "elbow90EqLengthMm": null,
+        "uTurn180EqLengthMm": null,
+        "balanceMode": null
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": null,
+      "continueFromParentCircuit": false,
+      "continueFromRoomId": null
+    },
+    {
+      "roomId": "R_Top_2",
+      "boundary": {
+        "points": [
+          {
+            "x": 5066.666666666667,
+            "y": 5200.0
+          },
+          {
+            "x": 7600.0,
+            "y": 5200.0
+          },
+          {
+            "x": 7600.0,
+            "y": 8800.0
+          },
+          {
+            "x": 5066.666666666667,
+            "y": 8800.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16.0,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50.0,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 100000.0,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0.0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": true,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true,
+        "sBendProfile": "DualElbow",
+        "elbow45EqLengthMm": null,
+        "elbow90EqLengthMm": null,
+        "uTurn180EqLengthMm": null,
+        "balanceMode": null
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": null,
+      "continueFromParentCircuit": false,
+      "continueFromRoomId": null
+    },
+    {
+      "roomId": "R_Left",
+      "boundary": {
+        "points": [
+          {
+            "x": -3600.0,
+            "y": 500.0
+          },
+          {
+            "x": 0.0,
+            "y": 500.0
+          },
+          {
+            "x": 0.0,
+            "y": 4700.0
+          },
+          {
+            "x": -3600.0,
+            "y": 4700.0
+          }
+        ]
+      },
+      "holes": [],
+      "params": {
+        "pitchMm": 200.0,
+        "direction": "CounterClockwise",
+        "pipeOuterDiameterMm": 16.0,
+        "bendMode": "Manual5d",
+        "customMinBendRadiusMm": null,
+        "snapGridMm": 50.0,
+        "gridOrigin": null,
+        "defaultExteriorWallOffsetMm": null,
+        "defaultInteriorWallOffsetMm": null,
+        "defaultHoleOffsetMm": null,
+        "minTransitPitchMm": null,
+        "maxLoopLengthMm": 100000.0,
+        "forcedCircuitCount": null,
+        "targetLengthSpreadPct": 2.0,
+        "maxAllowedSpreadPct": 5.0,
+        "maxCenterGapMm": 350.0,
+        "enableAdaptiveInfill": true,
+        "externalTransitLengthMm": 0.0,
+        "pattern": "Snail",
+        "maxZoneAspectRatio": 2.5,
+        "enableComfortLoopFallback": true,
+        "allowInternalParallelism": true,
+        "preferSymmetricUTurns": true,
+        "balanceCenterUTurns": true,
+        "sBendProfile": "DualElbow",
+        "elbow45EqLengthMm": null,
+        "elbow90EqLengthMm": null,
+        "uTurn180EqLengthMm": null,
+        "balanceMode": null
+      },
+      "isHeated": true,
+      "boundaryEdges": null,
+      "heatByTransitsInSingleLayer": false,
+      "collectorId": null,
+      "continueFromParentCircuit": false,
+      "continueFromRoomId": null
+    }
+  ],
+  "doors": [
+    {
+      "id": "D_Top_0",
+      "roomA": "H",
+      "roomB": "R_Top_0",
+      "origin": {
+        "x": 766.6666666666667,
+        "y": 5200.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 0.0,
+      "spanEndMm": 1000.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_Top_1",
+      "roomA": "H",
+      "roomB": "R_Top_1",
+      "origin": {
+        "x": 3300.0,
+        "y": 5200.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 0.0,
+      "spanEndMm": 1000.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_Top_2",
+      "roomA": "H",
+      "roomB": "R_Top_2",
+      "origin": {
+        "x": 5833.333333333334,
+        "y": 5200.0
+      },
+      "axis": {
+        "x": 1.0,
+        "y": 0.0
+      },
+      "spanStartMm": 0.0,
+      "spanEndMm": 1000.0,
+      "wallThicknessMm": 0.0
+    },
+    {
+      "id": "D_Left",
+      "roomA": "H",
+      "roomB": "R_Left",
+      "origin": {
+        "x": 0.0,
+        "y": 2150.0
+      },
+      "axis": {
+        "x": 0.0,
+        "y": 1.0
+      },
+      "spanStartMm": 0.0,
+      "spanEndMm": 950.0,
+      "wallThicknessMm": 0.0
+    }
+  ],
+  "mode": "SingleLayerCutout",
+  "gridOrigin": {
+    "x": 0.0,
+    "y": 0.0
+  },
+  "elevationShiftMm": 100.0,
+  "maxIterations": 24,
+  "collectors": null,
+  "sBendProfile": "DualElbow",
+  "allowAdjacentRoomContinuation": false,
+  "allowWallPenetrationFallback": false,
+  "minWallEdgeClearanceMm": 150.0,
+  "wallPenetrationPitchMm": 75.0,
+  "wallPenetrationSleeveDiameterMm": null
+}

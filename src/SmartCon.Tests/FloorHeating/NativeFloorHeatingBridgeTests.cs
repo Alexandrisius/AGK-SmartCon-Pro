@@ -76,4 +76,63 @@ public sealed class NativeFloorHeatingBridgeTests
         Assert.True(res.Success);
         Assert.NotEmpty(res.Circuits);
     }
+
+    [Theory]
+    [InlineData("commercial_0523_23_full_floor_single_layer.json", 27)]
+    [InlineData("fm02_column_bypass_2col_island.json", 1)]
+    [InlineData("fm02_multi_collector_3k_cross.json", 1)]
+    [InlineData("fm02_split_bundle_two_doors_n6.json", 1)]
+    [InlineData("fm02_split_bundle_wide_portal.json", 1)]
+    public void Fm02Fixtures_PreviewAndPrepare_RespectLicenseContractAndSucceed(string fixtureName, int minCircuits)
+    {
+        var fixturePath = Path.Combine(AppContext.BaseDirectory, "FloorHeating", "Fixtures", fixtureName);
+        Assert.True(File.Exists(fixturePath), "Не найдена фикстура: " + fixturePath);
+        var graphJson = File.ReadAllText(fixturePath);
+
+        // 1. Бесплатное превью этажа (OP_PREVIEW_FLOOR) обязано отрабатывать без лицензии.
+        var okPreview = NativeFloorHeatingBridge.TryRouteFloorJson(graphJson, out var previewJson, out _, out var previewError);
+        Assert.True(okPreview, fixtureName + ": " + previewError);
+        Assert.NotNull(previewJson);
+
+        var preview = FloorHeatingDiagnosticLocalizer.LocalizeFloorResult(
+            FloorHeatingJsonSerializer.DeserializeFloorResult(previewJson!));
+        Assert.True(preview.Success, fixtureName + ": " + string.Join("; ", preview.Diagnostics.Select(d => d.Code + ":" + d.Message)));
+        Assert.NotNull(preview.CircuitSpecSummaries);
+        Assert.True(preview.CircuitSpecSummaries!.Count >= minCircuits,
+            $"{fixtureName}: ожидалось >= {minCircuits} контуров, получено {preview.CircuitSpecSummaries.Count}");
+        Assert.Equal(true, preview.PreviewIsFullyRigid);
+
+        // 2. Платная подготовка плана Revit (OP_PREPARE_REVIT_FLOOR):
+        //    при активной лицензии обязана вернуть жёсткий RevitFloorPlan,
+        //    без лицензии — жёстко вернуть LICENSE_REQUIRED (без обхода через превью).
+        var statusOk = NativeFloorHeatingBridge.TryGetLicenseStatus(out var licStatus, out _);
+        Assert.True(statusOk);
+        var okPrepare = NativeFloorHeatingBridge.TryPrepareRevitFloorJson(graphJson, out var planJson, out _, out var prepareError);
+        if (licStatus is { Active: true })
+        {
+            Assert.True(okPrepare, fixtureName + ": " + prepareError);
+            var plan = FloorHeatingJsonSerializer.DeserializeRevitFloorPlan(planJson!);
+            Assert.True(plan.IsFullyRigidRevitBuild, fixtureName);
+            Assert.True(plan.Circuits.Count >= minCircuits, fixtureName);
+        }
+        else
+        {
+            Assert.False(okPrepare, fixtureName + ": OP_PREPARE_REVIT_FLOOR не должна проходить без лицензии");
+            Assert.Null(planJson);
+            Assert.True(FhLicenseErrorCodes.IsLicenseError(prepareError), fixtureName + ": " + prepareError);
+        }
+    }
+
+    [Theory]
+    [InlineData("SPLIT_BUNDLE_MULTI_PORTAL", "двухпоточной")]
+    [InlineData("F_SPLIT_FEED", "двухпоточной")]
+    [InlineData("RING_ALT_SPANNING_TREE", "альтернативный кольцевой")]
+    [InlineData("F_ALT_TREE", "альтернативный кольцевой")]
+    [InlineData("HOMOTOPY_SPAN_TOO_NARROW", "физически не вмещает")]
+    public void DiagnosticLocalizer_TranslatesFm02CodesAndStealthAliases(string code, string expectedSubstring)
+    {
+        var diag = new FhDiagnostic(FhDiagnosticSeverity.Info, code, string.Empty);
+        var localized = FloorHeatingDiagnosticLocalizer.LocalizeDiagnostic(diag);
+        Assert.Contains(expectedSubstring, localized, StringComparison.OrdinalIgnoreCase);
+    }
 }
