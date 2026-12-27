@@ -146,14 +146,18 @@ public sealed class FloorHeatingHydraulicsEngine : IFloorHeatingPhysicsCalculato
     /// <summary>
     /// Выполняет полный гидравлический расчёт и балансировку всех контуров этажа
     /// (по данным геометрии <paramref name="plan"/> и теплотехники <paramref name="thermalByRoom"/>).
+    /// При передаче <paramref name="layout"/> прокидывает телеметрию рантовых зон (<c>FM-04</c>).
     /// </summary>
     public static List<FhDetailedCircuitHydraulics> EvaluateFloor(
         FhRevitFloorPlan plan,
         FhProjectSettings settings,
-        IReadOnlyDictionary<string, FhRoomThermalResult> thermalByRoom)
+        IReadOnlyDictionary<string, FhRoomThermalResult> thermalByRoom,
+        FhFloorLayoutResult? layout = null)
     {
         var results = new List<FhDetailedCircuitHydraulics>(plan.Circuits.Count);
         if (plan.Circuits.Count == 0) return results;
+
+        var perimByCircuit = BuildPerimeterIndex(layout);
 
         var dOuterMm = settings.PipeOuterDiameterMm;
         var dInnerMm = System.Math.Max(4.0, dOuterMm - 2.0 * settings.PipeWallThicknessMm);
@@ -206,7 +210,7 @@ public sealed class FloorHeatingHydraulicsEngine : IFloorHeatingPhysicsCalculato
                 heatWatts = System.Math.Max(200.0, totalLenM * 10.0);
             }
 
-            results.Add(ComputeSingle(
+            var hyd = ComputeSingle(
                 circuit.CollectorId,
                 circuit.RoomId,
                 circuit.CircuitIndex,
@@ -226,7 +230,9 @@ public sealed class FloorHeatingHydraulicsEngine : IFloorHeatingPhysicsCalculato
                 dInnerMm,
                 settings.PipeRoughnessMm,
                 valveKv,
-                heatCarrier));
+                heatCarrier);
+
+            results.Add(AttachPerimeterTelemetry(hyd, perimByCircuit));
         }
 
         // Балансировка по каждому коллектору отдельно: находим диктующий контур (max ΔP) и Kv преднастройки.
@@ -292,6 +298,9 @@ public sealed class FloorHeatingHydraulicsEngine : IFloorHeatingPhysicsCalculato
             .GroupBy(c => c.RoomId, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.Count(), StringComparer.Ordinal);
 
+        // Индексируем телеметрию рантовых зон (EN 1264-3) из layout.Rooms[r].Circuits[c].
+        var perimByCircuit = BuildPerimeterIndex(layout);
+
         for (var i = 0; i < summaries.Count; i++)
         {
             var s = summaries[i];
@@ -339,7 +348,7 @@ public sealed class FloorHeatingHydraulicsEngine : IFloorHeatingPhysicsCalculato
                 heatWatts = System.Math.Max(200.0, totalLenM * 10.0);
             }
 
-            results.Add(ComputeSingle(
+            var hyd = ComputeSingle(
                 s.CollectorId,
                 s.RoomId,
                 s.CircuitIndex,
@@ -359,7 +368,9 @@ public sealed class FloorHeatingHydraulicsEngine : IFloorHeatingPhysicsCalculato
                 dInnerMm,
                 settings.PipeRoughnessMm,
                 valveKv,
-                heatCarrier));
+                heatCarrier);
+
+            results.Add(AttachPerimeterTelemetry(hyd, perimByCircuit));
         }
 
         // Балансировка по каждому коллектору отдельно: находим диктующий контур (max ΔP) и Kv преднастройки.
@@ -535,6 +546,47 @@ public sealed class FloorHeatingHydraulicsEngine : IFloorHeatingPhysicsCalculato
                 hiM = midM;
         }
         return System.Math.Round(loM * 1000.0, 0);
+    }
+
+    private static Dictionary<(string RoomId, int CircuitIndex), FhCircuitLayout> BuildPerimeterIndex(FhFloorLayoutResult? layout)
+    {
+        var map = new Dictionary<(string RoomId, int CircuitIndex), FhCircuitLayout>();
+        if (layout?.Rooms is null) return map;
+        for (var r = 0; r < layout.Rooms.Count; r++)
+        {
+            var rm = layout.Rooms[r];
+            for (var c = 0; c < rm.Circuits.Count; c++)
+            {
+                var cir = rm.Circuits[c];
+                map[(rm.RoomId, cir.CircuitIndex)] = cir;
+            }
+        }
+        return map;
+    }
+
+    private static FhDetailedCircuitHydraulics AttachPerimeterTelemetry(
+        FhDetailedCircuitHydraulics hyd,
+        Dictionary<(string RoomId, int CircuitIndex), FhCircuitLayout> perimByCircuit)
+    {
+        if (!perimByCircuit.TryGetValue((hyd.RoomId, hyd.CircuitIndex), out var cirLayout) ||
+            (!cirLayout.PerimeterZoneLengthMm.HasValue && !cirLayout.PerimeterZoneAreaM2.HasValue))
+            return hyd;
+
+        return hyd with
+        {
+            PerimeterZoneLengthM = cirLayout.PerimeterZoneLengthMm.HasValue
+                ? System.Math.Round(cirLayout.PerimeterZoneLengthMm.Value / 1000.0, 2)
+                : null,
+            PerimeterZoneAreaM2 = cirLayout.PerimeterZoneAreaM2.HasValue
+                ? System.Math.Round(cirLayout.PerimeterZoneAreaM2.Value, 2)
+                : null,
+            CoreZoneLengthM = cirLayout.CoreZoneLengthMm.HasValue
+                ? System.Math.Round(cirLayout.CoreZoneLengthMm.Value / 1000.0, 2)
+                : null,
+            CoreZoneAreaM2 = cirLayout.CoreZoneAreaM2.HasValue
+                ? System.Math.Round(cirLayout.CoreZoneAreaM2.Value, 2)
+                : null
+        };
     }
 
     private static FhDetailedCircuitHydraulics ComputeSingle(

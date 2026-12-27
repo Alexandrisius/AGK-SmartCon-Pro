@@ -236,7 +236,26 @@ public sealed record FhRoomDesignSettings
 
     /// <summary>Явная привязка помещения к коллектору (null — автораспределение).</summary>
     public string? CollectorId { get; init; }
+
+    /// <summary>Режим укладки рантовых (краевых) зон помещения (<c>FM-04</c>).</summary>
+    public FhPerimeterZoneMode PerimeterZoneMode { get; init; } = FhPerimeterZoneMode.AnisotropicSpiral;
+
+    /// <summary>Подавать ли горячий теплоноситель сначала в рантовую зону у окна (EN 1264-3).</summary>
+    public bool PerimeterSupplyFirst { get; init; } = true;
+
+    /// <summary>Настроенные пользователем рантовые (краевые) зоны по индексам рёбер контура помещения.</summary>
+    public List<FhEdgePerimeterZoneSetting> EdgePerimeterZones { get; init; } = new();
 }
+
+/// <summary>
+/// Сохраняемая настройка рантовой (краевой) зоны для одного ребра контура помещения (<c>ExtensibleStorage</c>).
+/// </summary>
+public sealed record FhEdgePerimeterZoneSetting(
+    int EdgeIndex,
+    double WidthMm,
+    double PitchMm = 100.0,
+    FhPerimeterZoneMode? Mode = null,
+    double? OuterOffsetMm = null);
 
 /// <summary>
 /// Полный сохраняемый профиль настроек тёплого пола конкретного проекта Revit (<c>ExtensibleStorage</c>).
@@ -470,6 +489,21 @@ public sealed record FhRoomThermalResult
 
     /// <summary>Признак локального перегрева над пучком транзитов или перетопа помещения транзитами.</summary>
     public bool TransitOverheatWarning { get; init; }
+
+    /// <summary>Площадь рантовой (краевой) зоны помещения A_R, м² (EN 1264-3).</summary>
+    public double? PerimeterZoneAreaM2 { get; init; }
+
+    /// <summary>Площадь основной зоны помещения A_A, м² (EN 1264-3).</summary>
+    public double? CoreZoneAreaM2 { get; init; }
+
+    /// <summary>Фактический шаг укладки трубы в рантовой зоне, мм.</summary>
+    public double? PerimeterZonePitchMm { get; init; }
+
+    /// <summary>Средняя температура поверхности пола в рантовой зоне, °C (допуск EN 1264-3 ≤ 35 °C).</summary>
+    public double? PerimeterZoneFloorAvgTempC { get; init; }
+
+    /// <summary>Удельная теплоотдача вверх в рантовой зоне q_R⁺, Вт/м².</summary>
+    public double? PerimeterZoneUpwardWPerM2 { get; init; }
 }
 
 /// <summary>
@@ -569,4 +603,16 @@ public sealed record FhDetailedCircuitHydraulics
 
     /// <summary>Признак превышения рекомендуемой скорости воды (&gt; 0.8 м/с).</summary>
     public bool VelocityWarning { get; init; }
+
+    /// <summary>Длина участка контура в рантовой (краевой) зоне, м (EN 1264-3).</summary>
+    public double? PerimeterZoneLengthM { get; init; }
+
+    /// <summary>Площадь рантовой (краевой) зоны, обслуживаемая контуром, м² (EN 1264-3).</summary>
+    public double? PerimeterZoneAreaM2 { get; init; }
+
+    /// <summary>Длина участка контура в основной зоне, м (EN 1264-3).</summary>
+    public double? CoreZoneLengthM { get; init; }
+
+    /// <summary>Площадь основной зоны, обслуживаемая контуром, м² (EN 1264-3).</summary>
+    public double? CoreZoneAreaM2 { get; init; }
 }

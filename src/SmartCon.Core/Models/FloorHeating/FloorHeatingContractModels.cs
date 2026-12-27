@@ -22,14 +22,52 @@ public readonly record struct FhPoint(double X, double Y)
 public sealed record FhContour(IReadOnlyList<FhPoint> Points);
 
 /// <summary>
-/// Метаданные ребра контура (признак наружной стены, индивидуальный отступ, виртуальный разрез).
+/// Режим укладки трубы в рантовой (краевой) зоне у наружной стены или окна (<c>FM-04</c>).
+/// Числовые значения строго соответствуют <c>PerimeterZoneMode</c> нативного ядра.
+/// </summary>
+public enum FhPerimeterZoneMode
+{
+    /// <summary>Анизотропная улитка — единый контур с плавным сгущением шага у окна.</summary>
+    AnisotropicSpiral = 0,
+
+    /// <summary>Змейка + улитка (EN 1264) — горячая подача сначала змейкой у окна, затем улитка в центре.</summary>
+    IntegratedMeander = 1,
+
+    /// <summary>Отдельный контур — выделенный рантовый контур и основные контуры центра.</summary>
+    SeparateCircuit = 2
+}
+
+/// <summary>
+/// Спецификация рантовой (краевой) зоны для конкретного ребра границы помещения (<c>FM-04</c>).
+/// </summary>
+public sealed record FhEdgePerimeterZoneSpec(
+    double WidthMm,
+    double PitchMm,
+    FhPerimeterZoneMode? Mode = null,
+    double? OuterOffsetMm = null);
+
+/// <summary>
+/// Геометрия вычисленной ядром рантовой (краевой) зоны с 45°-стыками на смежных углах (<c>FM-04</c>).
+/// </summary>
+public sealed record FhPerimeterZoneGeometry(
+    IReadOnlyList<int> EdgeIds,
+    FhContour Polygon,
+    IReadOnlyList<FhContour>? Holes,
+    double WidthMm,
+    double PitchMm,
+    double AreaM2,
+    FhPerimeterZoneMode Mode);
+
+/// <summary>
+/// Метаданные ребра контура (признак наружной стены, индивидуальный отступ, виртуальный разрез, рантовая зона).
 /// </summary>
 public sealed record FhEdgeMeta(
     int SourceEdgeId,
     bool IsExteriorWall = false,
     double? OverrideOffsetMm = null,
     bool IsVirtualCut = false,
-    string? ThermalZoneTag = null);
+    string? ThermalZoneTag = null,
+    FhEdgePerimeterZoneSpec? PerimeterZone = null);
 
 /// <summary>
 /// Тип внутреннего выреза (препятствия) в помещении.
@@ -251,6 +289,12 @@ public sealed record FhLayoutParams
     /// ядро автоматически выбирает <see cref="FhCircuitBalanceMode.PressureDropProxy"/>).
     /// </summary>
     public FhCircuitBalanceMode? BalanceMode { get; init; }
+
+    /// <summary>Режим укладки рантовых (краевых) зон помещения (<c>null</c> = по умолчанию <see cref="FhPerimeterZoneMode.AnisotropicSpiral"/>).</summary>
+    public FhPerimeterZoneMode? PerimeterZoneMode { get; init; }
+
+    /// <summary>Подавать горячий теплоноситель сначала в рантовую зону у окна (EN 1264-3; по умолчанию <c>true</c>).</summary>
+    public bool? PerimeterSupplyFirst { get; init; }
 }
 
 /// <summary>
@@ -532,7 +576,11 @@ public sealed record FhCircuitLayout(
     double EquivalentHydraulicLengthMm = 0.0,
     int ElbowCount = 0,
     int UTurnCount = 0,
-    double TotalTurnAngleDeg = 0.0)
+    double TotalTurnAngleDeg = 0.0,
+    double? PerimeterZoneLengthMm = null,
+    double? PerimeterZoneAreaM2 = null,
+    double? CoreZoneLengthMm = null,
+    double? CoreZoneAreaM2 = null)
 {
     /// <summary>Греющая длина контура внутри данного помещения, мм.</summary>
     [JsonIgnore]

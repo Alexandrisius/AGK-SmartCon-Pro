@@ -194,7 +194,7 @@ internal sealed partial class FloorHeatingWindowHost
         }
 
         var hydraulics = output.RevitPlan is not null
-            ? FloorHeatingHydraulicsEngine.EvaluateFloor(output.RevitPlan, settings, thermalByRoom)
+            ? FloorHeatingHydraulicsEngine.EvaluateFloor(output.RevitPlan, settings, thermalByRoom, output.Layout)
             : FloorHeatingHydraulicsEngine.EvaluateFloorPreview(output.Layout, settings, thermalByRoom);
 
         // Точный пакетный подбор числа контуров по фактическому ΔP из EvaluateFloor (погрешность 0 кПа):
@@ -322,7 +322,7 @@ internal sealed partial class FloorHeatingWindowHost
                 forcedOverrides = trialOverrides;
                 var (candThermalList, candThermalByRoom) = ComputeThermalMap(settings, roomsSnap, candOutput, resolvedPitches);
                 var candHydraulics = candOutput.RevitPlan is not null
-                    ? FloorHeatingHydraulicsEngine.EvaluateFloor(candOutput.RevitPlan, settings, candThermalByRoom)
+                    ? FloorHeatingHydraulicsEngine.EvaluateFloor(candOutput.RevitPlan, settings, candThermalByRoom, candOutput.Layout)
                     : FloorHeatingHydraulicsEngine.EvaluateFloorPreview(candOutput.Layout, settings, candThermalByRoom);
                 output = candOutput;
                 graph = candGraph;
@@ -392,11 +392,14 @@ internal sealed partial class FloorHeatingWindowHost
         };
 
         var continued = new Dictionary<string, string>(StringComparer.Ordinal);
+        var perimZonesByRoom = new Dictionary<string, IReadOnlyList<FhPerimeterZoneGeometry>>(StringComparer.Ordinal);
         for (var i = 0; i < output.Layout.Rooms.Count; i++)
         {
             var rm = output.Layout.Rooms[i];
             if (!string.IsNullOrEmpty(rm.ContinuedFromRoomId))
                 continued[rm.RoomId] = rm.ContinuedFromRoomId!;
+            if (rm.PerimeterZones is { Count: > 0 })
+                perimZonesByRoom[rm.RoomId] = rm.PerimeterZones;
         }
 
         var fwdDirs = output.Layout.CollectorForwardDirs is not null
@@ -425,6 +428,7 @@ internal sealed partial class FloorHeatingWindowHost
             ContinuedRooms = continued,
             CollectorForwardDirs = fwdDirs,
             WallPenetrations = output.Layout.WallPenetrations,
+            PerimeterZonesByRoom = perimZonesByRoom,
             Circuits = svgCircuits,
             ThermalResults = thermalList,
             Hydraulics = hydraulics,

@@ -217,14 +217,49 @@ public static partial class FloorHeatingTransitThermalEngine
 
                 // Передаём в базовый Valtec-движок именно остаточную нагрузку ownReqW на площади ownArea,
                 // чтобы t₀ треб. и проверка краевой зоны (Valtec 6.4) не завышались из-за вычета зоны транзитов.
+                // При наличии рантовых зон (EN 1264-3) считаем раздельно: Q = q(p_edge)·A_R + q(p_main)·A_A.
                 var roomForOwn = rs with
                 {
                     HeatLossMode = FhHeatLossMode.TotalWatts,
                     HeatLossValue = ownReqW
                 };
 
-                var calc = FloorHeatingThermalEngine.CalculateRoom(
-                    id, ownArea, roomForOwn, settings.Pie, settings, t1Eff, t2Eff);
+                var perimAreaM2 = 0.0;
+                var perimPitchMm = 0.0;
+                if (layoutRoomMap.TryGetValue(id, out var lrmForPerim) && lrmForPerim.PerimeterZones is { Count: > 0 } pZones)
+                {
+                    var weightedPitch = 0.0;
+                    for (var pzIdx = 0; pzIdx < pZones.Count; pzIdx++)
+                    {
+                        var pz = pZones[pzIdx];
+                        if (pz.AreaM2 <= 0.0 || pz.PitchMm < 50.0) continue;
+                        perimAreaM2 += pz.AreaM2;
+                        weightedPitch += pz.PitchMm * pz.AreaM2;
+                    }
+                    if (perimAreaM2 > 1e-4)
+                        perimPitchMm = weightedPitch / perimAreaM2;
+                }
+                else if (lrmForPerim is not null && lrmForPerim.Circuits.Count > 0 && rs.EdgePerimeterZones is { Count: > 0 })
+                {
+                    var circuitPerimArea = lrmForPerim.Circuits.Sum(c => c.PerimeterZoneAreaM2 ?? 0.0);
+                    if (circuitPerimArea > 1e-4)
+                    {
+                        perimAreaM2 = circuitPerimArea;
+                        var rawPitch = rs.EdgePerimeterZones.Where(e => e.WidthMm > 150.0 && e.PitchMm >= 50.0)
+                            .Select(e => e.PitchMm)
+                            .DefaultIfEmpty(100.0)
+                            .Min();
+                        perimPitchMm = rs.PitchMm > 50.0
+                            ? System.Math.Max(50.0, System.Math.Min(rawPitch, rs.PitchMm - 50.0))
+                            : 50.0;
+                    }
+                }
+
+                var calc = perimAreaM2 > 1e-4 && perimPitchMm >= 50.0
+                    ? FloorHeatingThermalEngine.CalculateRoomWithPerimeterZone(
+                        id, ownArea, roomForOwn, settings.Pie, settings, t1Eff, t2Eff, perimAreaM2, perimPitchMm)
+                    : FloorHeatingThermalEngine.CalculateRoom(
+                        id, ownArea, roomForOwn, settings.Pie, settings, t1Eff, t2Eff);
                 baseThermal[id] = calc;
 
                 var ownCapUpW = calc.ActualUpwardWPerM2 * ownArea;

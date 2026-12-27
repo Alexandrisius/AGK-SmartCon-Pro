@@ -190,6 +190,101 @@ public static class FloorHeatingThermalEngine
     }
 
     /// <summary>
+    /// Выполняет раздельный теплотехнический расчёт помещения по EN 1264-3 при наличии рантовой (краевой) зоны:
+    /// <c>Q = q(p_edge) · A_R + q(p_main) · A_A</c>, с допуском средней температуры поверхности до <c>35 °C</c>
+    /// в рантовой зоне и <c>room.MaxSurfaceTempC</c> в зоне пребывания людей.
+    /// При отсутствии рантовой зоны (<paramref name="perimeterAreaM2"/> &lt;= 1e-4) побитово совпадает с <see cref="CalculateRoom"/>.
+    /// </summary>
+    public static FhRoomThermalResult CalculateRoomWithPerimeterZone(
+        string roomId,
+        double areaM2,
+        FhRoomDesignSettings room,
+        FhFloorPieSettings pie,
+        FhProjectSettings project,
+        double supplyTempC,
+        double returnTempC,
+        double perimeterAreaM2,
+        double perimeterPitchMm)
+    {
+        var safeArea = System.Math.Max(0.01, areaM2);
+        var perimArea = Clamp(perimeterAreaM2, 0.0, safeArea);
+        if (perimArea <= 1e-4 || perimeterPitchMm < 50.0)
+            return CalculateRoom(roomId, areaM2, room, pie, project, supplyTempC, returnTempC);
+
+        var coreArea = System.Math.Max(0.0, safeArea - perimArea);
+        var reqTotalW = room.HeatLossMode == FhHeatLossMode.TotalWatts
+            ? System.Math.Max(0.0, room.HeatLossValue)
+            : System.Math.Max(0.0, room.HeatLossValue) * safeArea;
+        var qReq = reqTotalW / safeArea;
+
+        // Основная зона (предел температуры — заданный для помещения, обычно 29 °C).
+        var coreRes = CalculateRoom(
+            roomId,
+            System.Math.Max(0.01, coreArea > 1e-4 ? coreArea : safeArea),
+            room with { HeatLossMode = FhHeatLossMode.SpecificWPerM2, HeatLossValue = qReq },
+            pie, project, supplyTempC, returnTempC);
+
+        // Рантовая зона (EN 1264-3: допустимая средняя температура поверхности до 35 °C).
+        var perimRoom = room with
+        {
+            PitchMm = perimeterPitchMm,
+            MaxSurfaceTempC = System.Math.Max(room.MaxSurfaceTempC, 35.0),
+            HeatLossMode = FhHeatLossMode.SpecificWPerM2,
+            HeatLossValue = qReq
+        };
+        var perimRes = CalculateRoom(roomId, perimArea, perimRoom, pie, project, supplyTempC, returnTempC);
+
+        var totalUpW = perimRes.ActualUpwardWPerM2 * perimArea + coreRes.ActualUpwardWPerM2 * coreArea;
+        var totalDownW = perimRes.DownwardLossWPerM2 * perimArea + coreRes.DownwardLossWPerM2 * coreArea;
+        var avgUpWPerM2 = totalUpW / safeArea;
+        var avgDownWPerM2 = totalDownW / safeArea;
+        var weightedAvgTemp = (perimRes.FloorAvgTempC * perimArea + coreRes.FloorAvgTempC * coreArea) / safeArea;
+        var weightedReqFluidTemp = (perimRes.RequiredFluidAvgTempC * perimArea + coreRes.RequiredFluidAvgTempC * coreArea) / safeArea;
+        var combinedMaxTemp = coreArea > 1e-4 ? System.Math.Max(perimRes.FloorMaxTempC, coreRes.FloorMaxTempC) : perimRes.FloorMaxTempC;
+        var combinedMinTemp = coreArea > 1e-4 ? coreRes.FloorMinTempC : perimRes.FloorMinTempC;
+
+        const double maxEdgeTempC = 35.0;
+        var coversHeat = totalUpW + 0.5 >= reqTotalW;
+        var coreExceedsAvg = coreArea > 1e-4 && coreRes.FloorAvgTempC > room.MaxSurfaceTempC + 0.05;
+        var perimExceedsAvg = perimRes.FloorAvgTempC > maxEdgeTempC + 0.05;
+        var exceedsAxis = combinedMaxTemp > 35.0 + 0.05;
+        var exceedsTemp = coreExceedsAvg || perimExceedsAvg || exceedsAxis;
+
+        var notes = new List<string>(2);
+        if (coreExceedsAvg)
+            notes.Add("В основной зоне средняя температура пола превышает предел " + room.MaxSurfaceTempC.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " °C.");
+        if (perimExceedsAvg)
+            notes.Add("В рантовой зоне средняя температура пола (" + perimRes.FloorAvgTempC.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " °C) превышает предел 35.0 °C (EN 1264-3).");
+        if (exceedsAxis)
+            notes.Add("Температура поверхности по оси трубы (" + combinedMaxTemp.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " °C) превышает предел 35.0 °C.");
+
+        var baseResult = coreArea > 1e-4 ? coreRes : perimRes;
+        return baseResult with
+        {
+            AreaM2 = System.Math.Round(safeArea, 2),
+            RequiredHeatWatts = System.Math.Round(reqTotalW, 1),
+            RequiredSpecificWPerM2 = System.Math.Round(qReq, 1),
+            ActualUpwardWPerM2 = System.Math.Round(avgUpWPerM2, 1),
+            DownwardLossWPerM2 = System.Math.Round(avgDownWPerM2, 1),
+            ActualUpwardWatts = System.Math.Round(totalUpW, 1),
+            DownwardLossWatts = System.Math.Round(totalDownW, 1),
+            RequiredFluidAvgTempC = System.Math.Round(weightedReqFluidTemp, 1),
+            FloorAvgTempC = System.Math.Round(weightedAvgTemp, 1),
+            FloorMaxTempC = System.Math.Round(combinedMaxTemp, 1),
+            FloorMinTempC = System.Math.Round(combinedMinTemp, 1),
+            CoversHeatLoss = coversHeat,
+            ExceedsMaxSurfaceTemp = exceedsTemp,
+            ExceedsPipeAxisTemp = exceedsAxis,
+            PerimeterZoneAreaM2 = System.Math.Round(perimArea, 2),
+            CoreZoneAreaM2 = System.Math.Round(coreArea, 2),
+            PerimeterZonePitchMm = perimeterPitchMm,
+            PerimeterZoneFloorAvgTempC = System.Math.Round(perimRes.FloorAvgTempC, 1),
+            PerimeterZoneUpwardWPerM2 = System.Math.Round(perimRes.ActualUpwardWPerM2, 1),
+            Note = notes.Count > 0 ? string.Join(" ", notes) : null
+        };
+    }
+
+    /// <summary>
     /// Логарифмическая разность температур теплоносителя и воздуха (Valtec 6.2.2) с защитой от малых ΔT.
     /// </summary>
     public static double ComputeLogMeanTempDiff(double tSupply, double tReturn, double tIndoor)

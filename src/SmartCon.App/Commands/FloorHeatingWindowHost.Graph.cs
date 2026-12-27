@@ -369,6 +369,50 @@ internal sealed partial class FloorHeatingWindowHost
                 heatCarrier: carrier,
                 avgTempC: avgTempC);
 
+            // Рантовые (краевые) зоны FM-04: передаём только для отапливаемых помещений и когда существует шаг строго меньше основного.
+            IReadOnlyList<FhEdgeMeta>? boundaryEdges = null;
+            FhPerimeterZoneMode? perimMode = null;
+            bool? perimSupplyFirst = null;
+            if (rs.IsHeated && effectivePitch > 50.0 && rs.EdgePerimeterZones is { Count: > 0 } && snap.Boundary.Count >= 3)
+            {
+                var perimByEdge = new Dictionary<int, FhEdgePerimeterZoneSetting>();
+                for (var ei = 0; ei < rs.EdgePerimeterZones.Count; ei++)
+                {
+                    var epz = rs.EdgePerimeterZones[ei];
+                    if (epz is null || epz.EdgeIndex < 0 || epz.EdgeIndex >= snap.Boundary.Count) continue;
+                    if (epz.WidthMm <= 150.0 || epz.PitchMm < 50.0) continue;
+                    perimByEdge[epz.EdgeIndex] = epz;
+                }
+
+                if (perimByEdge.Count > 0)
+                {
+                    var edgeList = new List<FhEdgeMeta>(snap.Boundary.Count);
+                    for (var ei = 0; ei < snap.Boundary.Count; ei++)
+                    {
+                        if (perimByEdge.TryGetValue(ei, out var epz))
+                        {
+                            var safePitch = System.Math.Max(50.0, System.Math.Min(epz.PitchMm, effectivePitch - 50.0));
+                            edgeList.Add(new FhEdgeMeta(
+                                SourceEdgeId: ei,
+                                IsExteriorWall: true,
+                                ThermalZoneTag: "perimeter",
+                                PerimeterZone: new FhEdgePerimeterZoneSpec(
+                                    WidthMm: epz.WidthMm,
+                                    PitchMm: safePitch,
+                                    Mode: epz.Mode,
+                                    OuterOffsetMm: epz.OuterOffsetMm)));
+                        }
+                        else
+                        {
+                            edgeList.Add(new FhEdgeMeta(SourceEdgeId: ei));
+                        }
+                    }
+                    boundaryEdges = edgeList;
+                    perimMode = rs.PerimeterZoneMode;
+                    perimSupplyFirst = rs.PerimeterSupplyFirst;
+                }
+            }
+
             var p = new FhLayoutParams
             {
                 PitchMm = effectivePitch,
@@ -385,7 +429,9 @@ internal sealed partial class FloorHeatingWindowHost
                 Elbow45EqLengthMm = eq45Mm,
                 Elbow90EqLengthMm = eq90Mm,
                 UTurn180EqLengthMm = eq180Mm,
-                BalanceMode = FhCircuitBalanceMode.PressureDropProxy
+                BalanceMode = FhCircuitBalanceMode.PressureDropProxy,
+                PerimeterZoneMode = perimMode,
+                PerimeterSupplyFirst = perimSupplyFirst
             };
 
             var holes = snap.Holes
@@ -418,7 +464,7 @@ internal sealed partial class FloorHeatingWindowHost
                 }
             }
 
-            floorRooms.Add(new FhFloorRoom(snap.RoomId, new FhContour(snap.Boundary), holes, p, rs.IsHeated)
+            floorRooms.Add(new FhFloorRoom(snap.RoomId, new FhContour(snap.Boundary), holes, p, rs.IsHeated, boundaryEdges)
             {
                 HeatByTransitsInSingleLayer = rs.HeatByTransitsInSingleLayer,
                 CollectorId = string.IsNullOrWhiteSpace(rs.CollectorId) ? null : rs.CollectorId,

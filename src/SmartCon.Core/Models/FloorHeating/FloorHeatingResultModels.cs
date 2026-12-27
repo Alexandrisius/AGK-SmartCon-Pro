@@ -171,6 +171,18 @@ public sealed record FhLayoutMetrics
 
     /// <summary>Время генерации раскладки ядром, мс.</summary>
     public double CalcTimeMs { get; init; }
+
+    /// <summary>95-й перцентиль отклонения локального шага в рантовой зоне, мм (<c>FM-04</c>).</summary>
+    public double? PerimeterLocalGapP95DevMm { get; init; }
+
+    /// <summary>Максимальный диаметр пустого окна в рантовой зоне, мм (<c>FM-04</c>).</summary>
+    public double? PerimeterMaxCenterGapMm { get; init; }
+
+    /// <summary>Подтверждено ли прохождение горячей подачи первой через рантовую зону (<c>FM-04</c>).</summary>
+    public bool? PerimeterSupplyFirstOk { get; init; }
+
+    /// <summary>Процент покрытия площади рантовой зоны, % (<c>FM-04</c>).</summary>
+    public double? PerimeterCoveragePct { get; init; }
 }
 
 /// <summary>
@@ -204,4 +216,7 @@ public sealed record FhRoomLayoutResult
 
     /// <summary>Точные скалярные сводки контуров для расчёта гидравлики и спецификации в превью комнаты.</summary>
     public IReadOnlyList<FhCircuitSpecSummary> CircuitSpecSummaries { get; init; } = Array.Empty<FhCircuitSpecSummary>();
+
+    /// <summary>Вычисленная геометрия рантовых (краевых) зон с 45°-стыками (<c>FM-04</c>).</summary>
+    public IReadOnlyList<FhPerimeterZoneGeometry>? PerimeterZones { get; init; }
 }

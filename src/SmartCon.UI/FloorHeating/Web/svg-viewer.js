@@ -92,15 +92,21 @@
       this.issueHighlights = { roomIds: [], points: [] };
       this.thermalByRoom = {};
       this.roomSettings = {};
+      this.perimeterZonesByRoom = {};
       this.selectedRoomId = null;
       this.selectedCollectorId = null;
       this.selectedExclusion = null;
+      this.selectedPerimEdge = null;
       this.placingMode = false;
       this.exclusionMode = false;
       this.placingSpanMm = 1400;
       this._hoverSnap = null;
       this._drawingExclusion = null;
       this._draggingExclusion = null;
+      this._draggingPerim = null;
+      this._perimRafId = null;
+      this._perimLayerEl = null;
+      this._perimHandlesLayerEl = null;
       this.animating = false;
       this._animRafId = null;
       this._animMaskGroup = null;
@@ -159,6 +165,44 @@
       });
 
       window.addEventListener('mousemove', (e) => {
+        if (this._draggingPerim) {
+          e.preventDefault();
+          const d = this._draggingPerim;
+          const wpt = this._clientToWorld(e.clientX, e.clientY);
+          const rawDepth = (wpt.x - d.ax) * d.inNx + (wpt.y - d.ay) * d.inNy;
+          let snapped = e.altKey ? Math.round(rawDepth) : Math.round(rawDepth / 50) * 50;
+          let snappedToNeighbor = false;
+          // Примагничивание к ширине ранта на смежных (перпендикулярных/соседних) стенах,
+          // чтобы не вымерять одинаковую ширину вручную (отключается клавишей Alt).
+          if (!e.altKey && Array.isArray(d.neighborWidths) && d.neighborWidths.length > 0 && rawDepth > 150) {
+            let bestDiff = 120;
+            let bestW = null;
+            for (const nw of d.neighborWidths) {
+              const diff = Math.abs(rawDepth - nw);
+              if (diff <= bestDiff) {
+                bestDiff = diff;
+                bestW = nw;
+              }
+            }
+            if (bestW != null) {
+              snapped = bestW;
+              snappedToNeighbor = true;
+            }
+          }
+          const clamped = snapped <= 150 ? 0 : Math.max(200, Math.min(d.maxWidthMm, snapped));
+          if (clamped !== d.curWidthMm || snappedToNeighbor !== d.snappedToNeighbor) {
+            d.curWidthMm = clamped;
+            d.snappedToNeighbor = snappedToNeighbor;
+            this._moved = true;
+            if (this._perimRafId == null) {
+              this._perimRafId = requestAnimationFrame(() => {
+                this._perimRafId = null;
+                this._processPerimDragFrame();
+              });
+            }
+          }
+          return;
+        }
         if (this._drawingExclusion) {
           e.preventDefault();
           const wpt = this._clientToWorld(e.clientX, e.clientY);
@@ -266,6 +310,24 @@
       });
 
       window.addEventListener('mouseup', (e) => {
+        if (this._draggingPerim) {
+          const d = this._draggingPerim;
+          const wasMoved = this._moved;
+          this._draggingPerim = null;
+          this._moved = false;
+          if (this._perimRafId != null) {
+            cancelAnimationFrame(this._perimRafId);
+            this._perimRafId = null;
+          }
+          this.svg.classList.remove('dragging-perim');
+          if (wasMoved && this.cb.onCommitPerimeter) {
+            this.cb.onCommitPerimeter(d.roomId, d.edgeIndex, d.curWidthMm > 150 ? d.curWidthMm : null);
+          } else if (!wasMoved && d.curWidthMm > 150 && this.cb.onSelectPerimeterEdge) {
+            // Выделяем в инспекторе только уже настроенное ребро (не рисуем «0 мм» на пустых стенах).
+            this.cb.onSelectPerimeterEdge(d.roomId, d.edgeIndex);
+          }
+          return;
+        }
         if (this._drawingExclusion) {
           const dr = this._drawingExclusion;
           this._drawingExclusion = null;
@@ -387,9 +449,11 @@
       this.issueHighlights = data.issueHighlights || { roomIds: [], points: [] };
       this.thermalByRoom = data.thermalByRoom || {};
       this.roomSettings = data.roomSettings || {};
+      this.perimeterZonesByRoom = data.perimeterZonesByRoom || {};
       this.selectedRoomId = data.selectedRoomId || null;
       this.selectedCollectorId = data.selectedCollectorId || null;
       this.selectedExclusion = data.selectedExclusion || null;
+      this.selectedPerimEdge = data.selectedPerimEdge || null;
       if (data.options) this.options = Object.assign({}, this.options, data.options);
       this._computeBounds();
       this.render();
@@ -859,14 +923,26 @@
       el('rect', { x: 0, y: 0, width: 160, height: 160, fill: 'rgba(239,68,68,0.16)' }, patIssue);
       el('line', { x1: 0, y: 0, x2: 0, y2: 160, stroke: 'rgba(239,68,68,0.45)', 'stroke-width': 26 }, patIssue);
 
+      // Штриховка рантовых (краевых) зон FM-04 в тёплых оранжевых тонах.
+      const patPerim = el('pattern', {
+        id: 'fhPerimHatch', width: 120, height: 120,
+        patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(45)'
+      }, defs);
+      el('rect', { x: 0, y: 0, width: 120, height: 120, fill: 'rgba(249,115,22,0.14)' }, patPerim);
+      el('line', { x1: 0, y1: 0, x2: 0, y2: 120, stroke: 'rgba(249,115,22,0.38)', 'stroke-width': 18 }, patPerim);
+
       const roomsGroup = el('g', { id: 'layer-rooms' }, this.svg);
+      const perimGroup = el('g', { id: 'layer-perimeter', 'pointer-events': 'none' }, this.svg);
       const issuesGroup = el('g', { id: 'layer-issues', 'pointer-events': 'none' }, this.svg);
       const doorsGroup = el('g', { id: 'layer-doors' }, this.svg);
       const transitGroup = el('g', { id: 'layer-transits' }, this.svg);
       const loopsGroup = el('g', { id: 'layer-loops' }, this.svg);
       const exclusionsGroup = el('g', { id: 'layer-exclusions' }, this.svg);
       const collectorsGroup = el('g', { id: 'layer-collectors' }, this.svg);
+      const perimHandlesGroup = el('g', { id: 'layer-perim-handles' }, this.svg);
       const labelsGroup = el('g', { id: 'layer-labels' }, this.svg);
+      this._perimLayerEl = perimGroup;
+      this._perimHandlesLayerEl = perimHandlesGroup;
 
       // 1. Помещения (с кликом и опциональной тепловой картой).
       for (const r of this.rooms) {
@@ -1181,6 +1257,9 @@
         this._drawCollectorCabinet(collectorsGroup, this._hoverSnap, ghostLabel, 50, false, true);
       }
 
+      // 4в. Рантовые (краевые) зоны FM-04: трапеции видны всегда, ручки — строго только у выделенного отапливаемого помещения.
+      this._renderPerimeterZones(perimGroup, perimHandlesGroup, this._draggingPerim);
+
       // 5. Подписи помещений.
       if (this.options.labels) {
         for (const r of this.rooms) {
@@ -1220,6 +1299,249 @@
             : (th ? `${r.areaM2.toFixed(1)} м² · p=${Math.round((th.selectedPitchMm > 0 ? th.selectedPitchMm : (rs ? rs.pitchMm : 250)))} · ${th.floorAvgTempC.toFixed(1)}°C` : `${r.areaM2.toFixed(1)} м²`);
           sub.textContent = extra;
         }
+      }
+    }
+
+    /** Пересечение двух прямых (заданных точкой и направляющим вектором). */
+    _intersectLines(p1, d1, p2, d2) {
+      const denom = d1.x * d2.y - d1.y * d2.x;
+      if (Math.abs(denom) < 1e-6) return null;
+      const dx = p2.x - p1.x;
+      const dy = p2.y - p1.y;
+      const t = (dx * d2.y - dy * d2.x) / denom;
+      return { x: p1.x + d1.x * t, y: p1.y + d1.y * t };
+    }
+
+    /**
+     * Строит локальные 45°-трапеции (для плавного live-превью при перетаскивании ручки и до ответа ядра).
+     * Смежные рёбра с активным рантом стыкуются по пересечению смещённых прямых (45° при равной ширине).
+     */
+    _buildPreviewTrapezoids(room, widthByEdge) {
+      const pts = room.boundary || [];
+      const n = pts.length;
+      if (n < 3) return [];
+      const ccwSign = polygonSignedArea(pts) >= 0 ? 1 : -1;
+      const edges = [];
+      for (let i = 0; i < n; i++) {
+        const a = pts[i], b = pts[(i + 1) % n];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 1e-3) {
+          edges.push(null);
+          continue;
+        }
+        const tx = dx / len, ty = dy / len;
+        const inNx = -ty * ccwSign, inNy = tx * ccwSign;
+        const w = widthByEdge.get(i) || 0;
+        edges.push({ i, a, b, len, t: { x: tx, y: ty }, nIn: { x: inNx, y: inNy }, widthMm: w });
+      }
+      const polys = [];
+      for (let i = 0; i < n; i++) {
+        const cur = edges[i];
+        if (!cur || cur.widthMm <= 150) continue;
+        const prev = edges[(i - 1 + n) % n];
+        const next = edges[(i + 1) % n];
+        const offStart = { x: cur.a.x + cur.nIn.x * cur.widthMm, y: cur.a.y + cur.nIn.y * cur.widthMm };
+        const offEnd = { x: cur.b.x + cur.nIn.x * cur.widthMm, y: cur.b.y + cur.nIn.y * cur.widthMm };
+        let innerA = offStart;
+        let innerB = offEnd;
+
+        if (prev && prev.widthMm > 150) {
+          const prevOff = { x: prev.b.x + prev.nIn.x * prev.widthMm, y: prev.b.y + prev.nIn.y * prev.widthMm };
+          const hit = this._intersectLines(prevOff, prev.t, offStart, cur.t);
+          if (hit && Math.hypot(hit.x - cur.a.x, hit.y - cur.a.y) <= Math.max(cur.widthMm, prev.widthMm) * 4.0) {
+            innerA = hit;
+          }
+        }
+        // Если на смежном ребре ранта нет — внутренний угол остаётся прямым (как в build_raw_edge_trapezoid ядра).
+        // 45°-скос (трапеция) формируется только на стыке двух соседних рантовых рёбер.
+
+        if (next && next.widthMm > 150) {
+          const nextOff = { x: next.a.x + next.nIn.x * next.widthMm, y: next.a.y + next.nIn.y * next.widthMm };
+          const hit = this._intersectLines(offEnd, cur.t, nextOff, next.t);
+          if (hit && Math.hypot(hit.x - cur.b.x, hit.y - cur.b.y) <= Math.max(cur.widthMm, next.widthMm) * 4.0) {
+            innerB = hit;
+          }
+        }
+
+        // Защита от самопересечения при слишком узком ребре.
+        const projA = (innerA.x - cur.a.x) * cur.t.x + (innerA.y - cur.a.y) * cur.t.y;
+        const projB = (innerB.x - cur.a.x) * cur.t.x + (innerB.y - cur.a.y) * cur.t.y;
+        if (projB - projA < 20) {
+          const mid = { x: (offStart.x + offEnd.x) * 0.5, y: (offStart.y + offEnd.y) * 0.5 };
+          polys.push([cur.a, cur.b, mid]);
+        } else {
+          polys.push([cur.a, cur.b, innerB, innerA]);
+        }
+      }
+      return polys;
+    }
+
+    /** Собирает карту widthMm по индексам рёбер для комнаты с учётом активного перетаскивания. */
+    _getEdgeWidthMap(roomId, dragOverride) {
+      const map = new Map();
+      const rs = this.roomSettings[roomId];
+      const list = rs && Array.isArray(rs.edgePerimeterZones) ? rs.edgePerimeterZones : [];
+      for (const item of list) {
+        if (item && item.widthMm > 150) map.set(item.edgeIndex, item.widthMm);
+      }
+      if (dragOverride && dragOverride.roomId === roomId) {
+        if (dragOverride.curWidthMm > 150) map.set(dragOverride.edgeIndex, dragOverride.curWidthMm);
+        else map.delete(dragOverride.edgeIndex);
+      }
+      return map;
+    }
+
+    /** Обновляет только слои рантовых зон и ручек в кадре requestAnimationFrame (60 FPS). */
+    _processPerimDragFrame() {
+      if (!this._perimLayerEl || !this._perimHandlesLayerEl || !this._draggingPerim) return;
+      this._renderPerimeterZones(this._perimLayerEl, this._perimHandlesLayerEl, this._draggingPerim);
+    }
+
+    /** Отрисовывает полупрозрачные 45°-трапеции (всегда) и контекстные ручки (строго у выбранного помещения). */
+    _renderPerimeterZones(perimGroup, handlesGroup, dragOverride) {
+      perimGroup.innerHTML = '';
+      handlesGroup.innerHTML = '';
+
+      // 1. Настроенные трапеции всех отапливаемых комнат (у перетаскиваемой комнаты показываем live-предпросмотр 45°-стыков).
+      for (const r of this.rooms) {
+        const rsRoom = this.roomSettings[r.roomId];
+        if (rsRoom && rsRoom.isHeated === false) continue;
+        const isDraggedRoom = dragOverride && dragOverride.roomId === r.roomId;
+        const coreZones = this.perimeterZonesByRoom[r.roomId];
+        if (!isDraggedRoom && Array.isArray(coreZones) && coreZones.length > 0) {
+          for (const pz of coreZones) {
+            const pPts = pz && pz.polygon && pz.polygon.points ? pz.polygon.points : [];
+            if (pPts.length < 3) continue;
+            el('path', {
+              d: polyToPath(pPts),
+              fill: 'url(#fhPerimHatch)',
+              stroke: '#f97316',
+              'stroke-width': 28,
+              'stroke-dasharray': '95 50',
+              'stroke-linejoin': 'round'
+            }, perimGroup);
+          }
+          continue;
+        }
+        const widthMap = this._getEdgeWidthMap(r.roomId, dragOverride);
+        if (widthMap.size === 0) continue;
+        const polys = this._buildPreviewTrapezoids(r, widthMap);
+        for (const pts of polys) {
+          el('path', {
+            d: polyToPath(pts),
+            fill: 'url(#fhPerimHatch)',
+            stroke: '#f97316',
+            'stroke-width': isDraggedRoom ? 34 : 28,
+            'stroke-dasharray': isDraggedRoom ? '70 35' : '95 50',
+            'stroke-linejoin': 'round',
+            opacity: isDraggedRoom ? 0.95 : 0.85
+          }, perimGroup);
+        }
+      }
+
+      // 2. Контекстные ручки показываем СТРОГО на рёбрах выделенного отапливаемого помещения.
+      if (this.placingMode || this.exclusionMode || !this.selectedRoomId) return;
+      const room = this.rooms.find(r => r.roomId === this.selectedRoomId);
+      const rs = room ? this.roomSettings[room.roomId] : null;
+      if (!room || !rs || rs.isHeated === false) return;
+      const pts = room.boundary || [];
+      if (pts.length < 3) return;
+
+      const ccwSign = polygonSignedArea(pts) >= 0 ? 1 : -1;
+      const widthMap = this._getEdgeWidthMap(room.roomId, dragOverride);
+
+      for (let i = 0; i < pts.length; i++) {
+        const a = pts[i], b = pts[(i + 1) % pts.length];
+        const dx = b.x - a.x, dy = b.y - a.y;
+        const len = Math.hypot(dx, dy);
+        if (len < 400) continue;
+        const tx = dx / len, ty = dy / len;
+        const inNx = -ty * ccwSign, inNy = tx * ccwSign;
+        const activeW = widthMap.get(i) || 0;
+        const isDragged = dragOverride && dragOverride.roomId === room.roomId && dragOverride.edgeIndex === i;
+        const isSelEdge = this.selectedPerimEdge && this.selectedPerimEdge.roomId === room.roomId && this.selectedPerimEdge.edgeIndex === i;
+        const offsetMm = activeW > 150 ? activeW : 90;
+        const midX = (a.x + b.x) * 0.5 + inNx * offsetMm;
+        const midY = (a.y + b.y) * 0.5 + inNy * offsetMm;
+        const angleDeg = Math.atan2(-ty, tx) * 180 / Math.PI;
+        const curCursor = Math.abs(inNx) >= Math.abs(inNy) ? 'ew-resize' : 'ns-resize';
+
+        const gH = el('g', {
+          cursor: curCursor,
+          'data-perim-edge': i
+        }, handlesGroup);
+
+        // Невидимая увеличенная зона захвата, чтобы по ручке было легко попасть мышью.
+        el('circle', {
+          cx: midX, cy: -midY, r: 165,
+          fill: 'transparent'
+        }, gH);
+
+        // Аккуратная таблетка-ручка вдоль ребра (оранжевая — рант активен, приглушённая — можно вытянуть).
+        el('rect', {
+          x: -155, y: -42, width: 310, height: 84, rx: 42,
+          transform: `translate(${midX.toFixed(1)}, ${(-midY).toFixed(1)}) rotate(${angleDeg.toFixed(2)})`,
+          fill: activeW > 150 || isDragged ? '#f97316' : 'rgba(15,23,42,0.82)',
+          stroke: isSelEdge || isDragged ? '#fef08a' : (activeW > 150 ? '#fff7ed' : 'rgba(249,115,22,0.72)'),
+          'stroke-width': isSelEdge || isDragged ? 26 : 18
+        }, gH);
+
+        // Маленькая стрелка внутрь помещения — визуальная подсказка «потяни от стены».
+        const arrowLen = 78;
+        const ax0 = midX - inNx * 10, ay0 = -(midY - inNy * 10);
+        const ax1 = midX + inNx * arrowLen, ay1 = -(midY + inNy * arrowLen);
+        el('line', {
+          x1: ax0, y1: ay0, x2: ax1, y2: ay1,
+          stroke: activeW > 150 || isDragged ? '#fff7ed' : '#fb923c',
+          'stroke-width': 20, 'stroke-linecap': 'round', 'pointer-events': 'none'
+        }, gH);
+
+        if (isDragged || (isSelEdge && activeW > 150)) {
+          const badgeY = -midY - 125;
+          const isSnapEq = Boolean(isDragged && dragOverride && dragOverride.snappedToNeighbor && activeW > 150);
+          const labelTxt = isDragged && activeW <= 150
+            ? 'убрать'
+            : `${Math.round(activeW)} мм${isSnapEq ? ' =' : ''}`;
+          const bw = Math.max(380, labelTxt.length * 76 + 90);
+          el('rect', {
+            x: midX - bw * 0.5, y: badgeY - 90, width: bw, height: 150, rx: 32,
+            fill: 'rgba(15,23,42,0.92)', stroke: isSnapEq ? '#facc15' : '#f97316', 'stroke-width': isSnapEq ? 24 : 18,
+            'pointer-events': 'none'
+          }, handlesGroup);
+          const t = el('text', {
+            x: midX, y: badgeY + 24, 'text-anchor': 'middle',
+            'font-size': 115, 'font-weight': 700, fill: isSnapEq ? '#fde047' : '#fb923c',
+            'pointer-events': 'none'
+          }, handlesGroup);
+          t.textContent = labelTxt;
+        }
+
+        gH.addEventListener('mousedown', (e) => {
+          if (e.button !== 0 || this.placingMode || this.exclusionMode) return;
+          e.stopPropagation();
+          e.preventDefault();
+          this.stopAnimation();
+          const maxWidthMm = 2000;
+          const curMap = this._getEdgeWidthMap(room.roomId, null);
+          const prevW = curMap.get((i - 1 + pts.length) % pts.length) || 0;
+          const nextW = curMap.get((i + 1) % pts.length) || 0;
+          const neighborWidths = [];
+          if (prevW > 150) neighborWidths.push(prevW);
+          if (nextW > 150 && nextW !== prevW) neighborWidths.push(nextW);
+          this._draggingPerim = {
+            roomId: room.roomId,
+            edgeIndex: i,
+            ax: a.x, ay: a.y,
+            inNx, inNy,
+            maxWidthMm,
+            neighborWidths,
+            snappedToNeighbor: false,
+            curWidthMm: activeW > 150 ? activeW : 0
+          };
+          this._moved = false;
+          this.svg.classList.add('dragging-perim');
+        });
       }
     }
   }

@@ -219,6 +219,9 @@ public sealed record FhFloorRoomLayout(
 
     /// <summary>Объединённая площадь пола под вырезами <c>TransitChannel</c> чужих комнат в 1 слое, м² (в 2 слоях 0.0, <c>Q7</c>).</summary>
     public double ForeignTransitAreaM2 { get; init; }
+
+    /// <summary>Вычисленная геометрия рантовых (краевых) зон помещения с 45°-стыками (<c>FM-04</c>).</summary>
+    public IReadOnlyList<FhPerimeterZoneGeometry>? PerimeterZones { get; init; }
 }
 
 /// <summary>

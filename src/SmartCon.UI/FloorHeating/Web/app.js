@@ -20,6 +20,7 @@
     selectedRoomId: null,
     selectedCollectorId: null,
     selectedExclusion: null,
+    selectedPerimEdge: null,
     placingCollector: false,
     addingExclusion: false,
     movingCollectorId: null,
@@ -300,8 +301,62 @@
       state.selectedRoomId = roomId;
       state.selectedCollectorId = null;
       state.selectedExclusion = null;
+      if (state.selectedPerimEdge && state.selectedPerimEdge.roomId !== roomId) {
+        state.selectedPerimEdge = null;
+      }
       renderInspector();
       syncViewer();
+    },
+    onSelectPerimeterEdge: (roomId, edgeIndex) => {
+      state.selectedRoomId = roomId;
+      state.selectedCollectorId = null;
+      state.selectedExclusion = null;
+      state.selectedPerimEdge = { roomId, edgeIndex };
+      renderInspector();
+      syncViewer();
+    },
+    onCommitPerimeter: (roomId, edgeIndex, widthMm) => {
+      const rs = ensureRoomSetting(roomId);
+      if (!Array.isArray(rs.edgePerimeterZones)) rs.edgePerimeterZones = [];
+      if (!rs.perimeterZoneMode) rs.perimeterZoneMode = 'AnisotropicSpiral';
+      if (rs.perimeterSupplyFirst === undefined || rs.perimeterSupplyFirst === null) rs.perimeterSupplyFirst = true;
+
+      const idx = rs.edgePerimeterZones.findIndex(e => e && e.edgeIndex === edgeIndex);
+      if (widthMm == null || widthMm <= 150) {
+        if (idx >= 0) rs.edgePerimeterZones.splice(idx, 1);
+        if (state.selectedPerimEdge && state.selectedPerimEdge.roomId === roomId && state.selectedPerimEdge.edgeIndex === edgeIndex) {
+          state.selectedPerimEdge = null;
+        }
+      } else {
+        const th = state.lastCompute?.thermalResults?.find(t => t.roomId === roomId);
+        const effMainPitch = (th && th.selectedPitchMm > 0) ? th.selectedPitchMm : (rs.pitchMm || 250);
+        const safeDefPitch = effMainPitch <= 100 ? 50 : Math.min(100, effMainPitch - 50);
+        if (idx >= 0) {
+          rs.edgePerimeterZones[idx].widthMm = widthMm;
+          if (!rs.edgePerimeterZones[idx].pitchMm || rs.edgePerimeterZones[idx].pitchMm >= effMainPitch) {
+            rs.edgePerimeterZones[idx].pitchMm = safeDefPitch;
+          }
+        } else {
+          rs.edgePerimeterZones.push({
+            edgeIndex,
+            widthMm,
+            pitchMm: safeDefPitch,
+            mode: null,
+            outerOffsetMm: null
+          });
+        }
+        state.selectedPerimEdge = { roomId, edgeIndex };
+      }
+      state.selectedRoomId = roomId;
+      state.selectedCollectorId = null;
+      state.selectedExclusion = null;
+      // Сбрасываем старый полигон ядра для этой комнаты, чтобы до ответа (100 мс) сразу показать локальное 45°-превью.
+      if (state.lastCompute && state.lastCompute.perimeterZonesByRoom) {
+        delete state.lastCompute.perimeterZonesByRoom[roomId];
+      }
+      renderInspector();
+      syncViewer();
+      scheduleCompute(20, { suppressAnim: true });
     },
     onSelectCollector: (colId) => {
       state.selectedCollectorId = colId;
@@ -843,9 +898,11 @@
       issueHighlights: buildIssueHighlights(),
       thermalByRoom: thMap,
       roomSettings: state.settings ? state.settings.rooms : {},
+      perimeterZonesByRoom: state.lastCompute ? (state.lastCompute.perimeterZonesByRoom || {}) : {},
       selectedRoomId: state.selectedRoomId,
       selectedCollectorId: state.selectedCollectorId,
       selectedExclusion: state.selectedExclusion,
+      selectedPerimEdge: state.selectedPerimEdge,
       options: {
         transits: document.getElementById('chkTransits').checked,
         loops: document.getElementById('chkLoops').checked,
@@ -994,10 +1051,17 @@
         heatLossMode: 'SpecificWPerM2', heatLossValue: meta.q, indoorTempC: meta.tAir,
         coveringPresetId: 'ceramic_tile', customCoveringResistance: null,
         maxSurfaceTempC: meta.tFloor, pitchMm: 250, autoPitch: true, forcedCircuitCount: null, collectorId: null,
-        manualExclusions: []
+        manualExclusions: [],
+        perimeterZoneMode: 'AnisotropicSpiral',
+        perimeterSupplyFirst: true,
+        edgePerimeterZones: []
       };
     }
-    return state.settings.rooms[roomId];
+    const existing = state.settings.rooms[roomId];
+    if (!existing.perimeterZoneMode) existing.perimeterZoneMode = 'AnisotropicSpiral';
+    if (existing.perimeterSupplyFirst === undefined || existing.perimeterSupplyFirst === null) existing.perimeterSupplyFirst = true;
+    if (!Array.isArray(existing.edgePerimeterZones)) existing.edgePerimeterZones = [];
+    return existing;
   }
 
   function getAdjacentRooms(roomId) {
@@ -1073,6 +1137,61 @@
         </div>
       </div>` : '';
 
+    // Контекстная карточка рантовой (краевой) зоны EN 1264-3 — показывается только для отапливаемых помещений.
+    const perimList = Array.isArray(rs.edgePerimeterZones) ? rs.edgePerimeterZones.filter(e => e && e.widthMm > 150) : [];
+    const selPerimItem = state.selectedPerimEdge && state.selectedPerimEdge.roomId === room.roomId
+      ? perimList.find(e => e.edgeIndex === state.selectedPerimEdge.edgeIndex) || null
+      : null;
+    const perimPitchCandidates = [50, 100, 150].filter(p => p < autoPitchEff);
+    const allowedPerimPitches = perimPitchCandidates.length > 0 ? perimPitchCandidates : [Math.max(50, autoPitchEff - 50)];
+    const activePerimPitch = selPerimItem
+      ? selPerimItem.pitchMm
+      : (perimList.length > 0 ? perimList[0].pitchMm : allowedPerimPitches[0]);
+    const activePerimWidth = selPerimItem
+      ? selPerimItem.widthMm
+      : (perimList.length > 0 ? perimList[0].widthMm : 600);
+    const perimPitchOpts = allowedPerimPitches
+      .concat(allowedPerimPitches.includes(Math.round(activePerimPitch)) ? [] : [Math.round(activePerimPitch)])
+      .sort((a, b) => a - b)
+      .map(p => `<option value="${p}" ${Math.round(activePerimPitch) === p ? 'selected' : ''}>${p} мм</option>`)
+      .join('');
+    const perimMetaHtml = thHeated && thHeated.perimeterZoneAreaM2 > 0.01 ? `
+      <div class="perim-meta">
+        <div class="kv-line"><span>Зоны A_R / A_A:</span><b>${thHeated.perimeterZoneAreaM2.toFixed(2)} / ${(thHeated.coreZoneAreaM2 || 0).toFixed(2)} м²</b></div>
+        ${thHeated.perimeterZoneFloorAvgTempC != null ? `<div class="kv-line ${thHeated.perimeterZoneFloorAvgTempC > 35 ? 'warn-row' : ''}"><span>t_п.R / q_R⁺:</span><b>${thHeated.perimeterZoneFloorAvgTempC.toFixed(1)} °C · ${(thHeated.perimeterZoneUpwardWPerM2 || 0).toFixed(1)} Вт/м²</b></div>` : ''}
+      </div>` : '';
+    const perimCardHtml = rs.isHeated ? (perimList.length === 0 ? `
+      <details class="perim-fold">
+        <summary>Рантовая зона (EN 1264-3)</summary>
+        <div class="perim-hint">Потяните маркер на стене этого помещения внутрь, чтобы задать краевую зону (шаг 50 мм, примагничивание к смежной стене, Alt — 1 мм, ≤ 150 мм — снять).</div>
+      </details>` : `
+      <div class="perim-card">
+        <div class="perim-head">
+          <span>Рантовая зона (EN 1264-3) · ${perimList.length} ст.</span>
+          <button type="button" class="btn sm danger" id="btnResetPerim" title="${selPerimItem ? 'Снять рант с выбранной стены' : 'Сбросить рантовые зоны в комнате'}">${selPerimItem ? 'Снять с этой стены' : 'Сбросить рант'}</button>
+        </div>
+        <label class="field"><span>Режим укладки</span>
+          <select id="insPerimMode">
+            <option value="AnisotropicSpiral" ${(rs.perimeterZoneMode || 'AnisotropicSpiral') === 'AnisotropicSpiral' ? 'selected' : ''}>Анизотропная улитка</option>
+            <option value="IntegratedMeander" ${rs.perimeterZoneMode === 'IntegratedMeander' ? 'selected' : ''}>Змейка + улитка (EN 1264)</option>
+            <option value="SeparateCircuit" ${rs.perimeterZoneMode === 'SeparateCircuit' ? 'selected' : ''}>Отдельный контур</option>
+          </select>
+        </label>
+        <div class="grid2" style="margin-top:6px;">
+          <label class="field"><span>Шаг ранта</span>
+            <select id="insPerimPitch">${perimPitchOpts}</select>
+          </label>
+          <label class="field"><span>Ширина${selPerimItem ? ` (стена #${selPerimItem.edgeIndex + 1})` : ''}, мм</span>
+            <input id="insPerimWidth" type="number" step="50" min="200" max="2000" value="${Math.round(activePerimWidth)}">
+          </label>
+        </div>
+        <label class="chk" style="display:flex; width:100%; margin-top:6px;">
+          <input type="checkbox" id="insPerimSupplyFirst" ${rs.perimeterSupplyFirst !== false ? 'checked' : ''}>
+          <span>Подача первой к окну</span>
+        </label>
+        ${perimMetaHtml}
+      </div>`) : '';
+
     box.innerHTML = `
       ${exclCardHtml}
       <h3>${escapeHtml(room.name)} (${room.areaM2.toFixed(1)} м²) <span class="occ-badge ${occMeta.cls}" title="${escapeHtml(occMeta.label)}">${escapeHtml(occMeta.short)}</span></h3>
@@ -1129,9 +1248,23 @@
         ${thTransitOnly.transitFloorMaxTempC > 0 ? `<div class="kv-line ${thTransitOnly.transitOverheatWarning ? 'warn-row' : ''}"><span>t_п над пучком:</span><b>${thTransitOnly.transitFloorMaxTempC.toFixed(1)} °C</b></div>` : ''}
         ${thTransitOnly.note ? `<div class="muted" style="font-size:10.5px;margin-top:4px;">${escapeHtml(thTransitOnly.note)}</div>` : ''}
       </div>` : `<div class="muted" style="margin-top:8px;">Помещение без собственного греющего контура.</div>`}
+      ${perimCardHtml}
     `;
 
-    box.querySelector('#insHeated').onchange = (e) => { rs.isHeated = e.target.checked; renderInspector(); scheduleCompute(); };
+    box.querySelector('#insHeated').onchange = (e) => {
+      rs.isHeated = e.target.checked;
+      if (!rs.isHeated) {
+        if (state.selectedPerimEdge && state.selectedPerimEdge.roomId === room.roomId) {
+          state.selectedPerimEdge = null;
+        }
+        if (state.lastCompute && state.lastCompute.perimeterZonesByRoom) {
+          delete state.lastCompute.perimeterZonesByRoom[room.roomId];
+        }
+      }
+      renderInspector();
+      syncViewer();
+      scheduleCompute();
+    };
     box.querySelector('#insOcc').onchange = (e) => {
       const k = e.target.value;
       const m = OCCUPANCY_META[k] || OCCUPANCY_META.Permanent;
@@ -1218,6 +1351,63 @@
       scheduleCompute();
     };
     box.querySelector('#insCol').onchange = (e) => { rs.collectorId = e.target.value || null; scheduleCompute(); };
+
+    const perimModeEl = box.querySelector('#insPerimMode');
+    if (perimModeEl) {
+      perimModeEl.onchange = (e) => {
+        rs.perimeterZoneMode = e.target.value || 'AnisotropicSpiral';
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    }
+    const perimPitchEl = box.querySelector('#insPerimPitch');
+    if (perimPitchEl) {
+      perimPitchEl.onchange = (e) => {
+        const val = parseInt(e.target.value, 10) || 100;
+        const targets = selPerimItem ? [selPerimItem] : perimList;
+        for (const t of targets) t.pitchMm = val;
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    }
+    const perimWidthEl = box.querySelector('#insPerimWidth');
+    if (perimWidthEl) {
+      perimWidthEl.onchange = (e) => {
+        const raw = parseNumOr(e.target.value, activePerimWidth);
+        const w = Math.max(200, Math.min(2000, Math.round(raw / 50) * 50));
+        const targets = selPerimItem ? [selPerimItem] : perimList;
+        for (const t of targets) t.widthMm = w;
+        e.target.value = String(w);
+        if (state.lastCompute && state.lastCompute.perimeterZonesByRoom) {
+          delete state.lastCompute.perimeterZonesByRoom[room.roomId];
+        }
+        syncViewer();
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    }
+    const perimSupplyFirstEl = box.querySelector('#insPerimSupplyFirst');
+    if (perimSupplyFirstEl) {
+      perimSupplyFirstEl.onchange = (e) => {
+        rs.perimeterSupplyFirst = e.target.checked;
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    }
+    const btnResetPerim = box.querySelector('#btnResetPerim');
+    if (btnResetPerim) {
+      btnResetPerim.onclick = () => {
+        if (selPerimItem) {
+          rs.edgePerimeterZones = (rs.edgePerimeterZones || []).filter(e => e && e.edgeIndex !== selPerimItem.edgeIndex);
+          state.selectedPerimEdge = null;
+        } else {
+          rs.edgePerimeterZones = [];
+          state.selectedPerimEdge = null;
+        }
+        if (state.lastCompute && state.lastCompute.perimeterZonesByRoom) {
+          delete state.lastCompute.perimeterZonesByRoom[room.roomId];
+        }
+        renderInspector();
+        syncViewer();
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    }
   }
 
   // Разбирает строку «X=a/b/c, стены=..., клиренс=..., ...» и возвращает ТОЛЬКО реальные ненулевые нарушения.
@@ -1612,11 +1802,14 @@
       if (h.isCriticalCircuit) rowClasses.push('crit');
       if (overDp || overLen) rowClasses.push('over-limit');
       if (rowClasses.length) tr.className = rowClasses.join(' ');
+      const perimSub = (h.perimeterZoneLengthM > 0.05 || h.perimeterZoneAreaM2 > 0.01)
+        ? `<div class="hyd-sub">рант ${(h.perimeterZoneLengthM || 0).toFixed(1)} м / ${(h.perimeterZoneAreaM2 || 0).toFixed(1)} м²</div>`
+        : '';
       tr.innerHTML = `
         <td class="ctr" title="Теплоноситель: ${escapeHtml(hcMeta.label)}"><b>${escapeHtml(h.collectorId)}</b></td>
         <td>${escapeHtml(room ? room.name : h.roomId)}</td>
         <td class="num">${h.circuitIndex + 1}</td>
-        <td class="num ${overLen ? 'status-err' : ''}"${overLen ? ` title="Превышен лимит длины (${maxLenLimitM.toFixed(0)} м)"` : ''}>${h.totalLengthM.toFixed(1)}</td>
+        <td class="num ${overLen ? 'status-err' : ''}"${overLen ? ` title="Превышен лимит длины (${maxLenLimitM.toFixed(0)} м)"` : ''}>${h.totalLengthM.toFixed(1)}${perimSub}</td>
         <td class="num">${h.heatLoadWatts.toFixed(0)}</td>
         <td class="num">${h.deltaTC.toFixed(1)}</td>
         <td class="num">${h.massFlowKgH.toFixed(1)}</td>

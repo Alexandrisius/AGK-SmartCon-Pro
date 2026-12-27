@@ -186,6 +186,10 @@ public sealed record FhUiComputeResponse
     /// <summary>Проходные отверстия (гильзы) в стенах при разгрузке узкой двери.</summary>
     public IReadOnlyList<FhWallPenetration> WallPenetrations { get; init; } = Array.Empty<FhWallPenetration>();
 
+    /// <summary>Вычисленные ядром 45°-трапеции рантовых (краевых) зон по идентификаторам помещений (<c>FM-04</c>).</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<FhPerimeterZoneGeometry>> PerimeterZonesByRoom { get; init; } =
+        new Dictionary<string, IReadOnlyList<FhPerimeterZoneGeometry>>();
+
     /// <summary>SVG-данные всех транзитов и контуров.</summary>
     public IReadOnlyList<FhUiCircuitDrawData> Circuits { get; init; } = Array.Empty<FhUiCircuitDrawData>();
 
