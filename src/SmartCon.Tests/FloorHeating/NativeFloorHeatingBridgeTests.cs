@@ -129,6 +129,7 @@ public sealed class NativeFloorHeatingBridgeTests
     [InlineData("RING_ALT_SPANNING_TREE", "альтернативный кольцевой")]
     [InlineData("F_ALT_TREE", "альтернативный кольцевой")]
     [InlineData("HOMOTOPY_SPAN_TOO_NARROW", "физически не вмещает")]
+    [InlineData("CORRIDOR_POCKET_HEATED_BY_TRANSITS", "обогревается распущенными транзитными")]
     public void DiagnosticLocalizer_TranslatesFm02CodesAndStealthAliases(string code, string expectedSubstring)
     {
         var diag = new FhDiagnostic(FhDiagnosticSeverity.Info, code, string.Empty);

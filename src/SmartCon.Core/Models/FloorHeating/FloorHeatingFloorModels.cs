@@ -436,13 +436,16 @@ public sealed record FhRevitAssemblyReport
         init => _isConnectorAndCurveValid = value;
     }
 
-    /// <summary>Признак 100% жёсткой сборки <c>Pipe + Elbow + UTurn + SBend</c> без гибких вставок.</summary>
+    /// <summary>
+    /// Признак 100% жёсткой сборки <c>Pipe + Elbow + UTurn + SBend</c> без гибких вставок
+    /// (зеркально <c>RevitAssemblyReport::is_fully_rigid_revit_build</c> ядра: нестандартный шаг
+    /// параметрического U-калача <c>NonStandardUTurnCount</c> имеет уровень <c>Info</c> и сборке не мешает).
+    /// </summary>
     public bool IsFullyRigidRevitBuild
     {
         get => _isFullyRigidRevitBuild ?? (
             ErrorCount == 0 &&
             AsymmetricDropCount == 0 &&
-            NonStandardUTurnCount == 0 &&
             SBendMissingStraightPipeCount == 0 &&
             DirectArcToArcJointCount == 0 &&
             MicroAngleElbowCount == 0 &&

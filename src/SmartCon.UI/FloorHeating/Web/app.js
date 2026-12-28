@@ -1604,6 +1604,15 @@
           desc: msg,
           tip: 'Включите для этого помещения галочку «Греть собственным контуром».'
         };
+      case 'CORRIDOR_POCKET_HEATED_BY_TRANSITS': {
+        const areaText = d.measuredValue != null ? ` (~${fmtVal(d.measuredValue, 2)} м²)` : '';
+        return {
+          severity: 'Info',
+          title: `Карман проходной комнаты обогревается транзитами${areaText}`,
+          desc: 'Отрезанный пучком карман в проходной комнате обогревается распущенными транзитными трубами.',
+          tip: ''
+        };
+      }
       case 'CIRCUIT_LENGTH_EXCEEDS_LIMIT':
         return {
           severity: 'Warning',
