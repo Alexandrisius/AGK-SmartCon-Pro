@@ -3264,8 +3264,8 @@
       setBusyIndicator(false);
       const c = r.computePayload;
       state.settings.revitPipingConfigured = true;
-      state.suppressNextAutoAnim = true;
-      applyComputeResult(c);
+      // После построения 3D в Revit геометрия плана не менялась — обновляем сводку без перезапуска анимации.
+      applyComputeResult(c, { suppressAnim: true });
       renderPipingSettings();
       const rv = c?.revitSpec;
       const sp = c?.specTotals;

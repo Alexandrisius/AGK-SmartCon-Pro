@@ -618,16 +618,17 @@
         maxWave = Math.max(maxWave, list.length);
       }
 
-      // Бодрая длительность (~1.0–1.85 с, ~3× быстрее прежних 3.2–6.2 с), чтобы не заставлять пользователя ждать.
-      const totalDrawMs = (opts && opts.durationMs) || Math.min(1850, Math.max(950, 820 + maxWave * 55));
-      const staggerTotalMs = Math.min(totalDrawMs * 0.34, Math.max(0, (maxWave - 1) * 40));
+      // Сбалансированная плавная длительность (~2.0–3.4 с: мягкое «дорогое» растекание без суеты и без 6-секундного ожидания).
+      const totalDrawMs = (opts && opts.durationMs) || Math.min(3400, Math.max(2000, 1750 + maxWave * 95));
+      const staggerTotalMs = Math.min(totalDrawMs * 0.36, Math.max(0, (maxWave - 1) * 70));
       const singleMs = totalDrawMs - staggerTotalMs;
       const startTime = performance.now();
 
       this.animating = true;
       if (this.cb.onAnimationState) this.cb.onAnimationState(true);
 
-      const easeInOutQuad = (t) => (t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2);
+      // Кубическое сглаживание (easeInOutCubic) даёт более плавный разгон и мягкое завершение каждого контура.
+      const easeInOutCubic = (t) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 
       const tick = (now) => {
         if (!this.animating) return;
@@ -635,7 +636,7 @@
         for (const ch of chains) {
           const stagger = ch.waveSize > 1 ? (ch.waveIdx / (ch.waveSize - 1)) * staggerTotalMs : 0;
           const localT = Math.max(0, Math.min(1, (elapsed - stagger) / Math.max(1, singleMs)));
-          const drawn = easeInOutQuad(localT) * ch.totalLen;
+          const drawn = easeInOutCubic(localT) * ch.totalLen;
           for (const p of ch.parts) {
             if (drawn <= p.s0 + 0.05) {
               if (p.el.style.visibility !== 'hidden') p.el.style.visibility = 'hidden';
