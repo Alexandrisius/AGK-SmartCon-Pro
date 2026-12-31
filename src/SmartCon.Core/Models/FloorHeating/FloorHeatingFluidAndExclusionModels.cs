@@ -53,6 +53,9 @@ public sealed record FhManualExclusionZone
     /// <summary>Глубина/высота прямоугольника по оси Y, мм (минимум 200 мм).</summary>
     public double HeightMm { get; init; } = 600.0;
 
+    /// <summary>Опциональные настройки тёплой полосы вдоль наружной стены за зоной исключения.</summary>
+    public FhWarmPerimeterBandOptions? WarmPerimeterBand { get; init; }
+
     /// <summary>Площадь запретной зоны, м².</summary>
     public double AreaM2 => WidthMm > 0.0 && HeightMm > 0.0 ? (WidthMm * HeightMm) / 1_000_000.0 : 0.0;
 

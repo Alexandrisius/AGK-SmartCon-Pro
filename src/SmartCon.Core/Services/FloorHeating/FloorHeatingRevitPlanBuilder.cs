@@ -77,7 +77,8 @@ public static partial class FloorHeatingRevitPlanBuilder
             IsVerticalTransition: true,
             BaseElevationMm: slot.InsertPoint.Y,
             PortInElevationMm: slot.PortIn.Y,
-            PortOutElevationMm: slot.PortOut.Y);
+            PortOutElevationMm: slot.PortOut.Y,
+            DualElbow3d: transition.DualElbow3d);
     }
 
     /// <summary>Строит план построения одного контура (или горизонтальной части <c>Run</c> этажа).</summary>

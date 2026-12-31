@@ -68,6 +68,7 @@ internal sealed partial class FloorHeatingWindowHost
         var snaps = new List<FhUiRoomSnapshot>(elements.Count);
         var extractedRooms = new List<FhFloorRoom>(elements.Count);
         var idMap = new Dictionary<long, string>(elements.Count);
+        var hasAnyRevitExterior = false;
         for (var i = 0; i < elements.Count; i++)
         {
             var sp = elements[i];
@@ -76,6 +77,11 @@ internal sealed partial class FloorHeatingWindowHost
             extractedRooms.Add(fr);
             var eid = sp.Id.GetValue();
             idMap[eid] = fr.RoomId;
+            var extIndices = fr.BoundaryEdges is { Count: > 0 }
+                ? fr.BoundaryEdges.Where(e => e.IsExteriorWall).Select(e => e.SourceEdgeId).OrderBy(x => x).ToList()
+                : new List<int>();
+            if (extIndices.Count > 0) hasAnyRevitExterior = true;
+
             snaps.Add(new FhUiRoomSnapshot
             {
                 RoomId = fr.RoomId,
@@ -84,6 +90,7 @@ internal sealed partial class FloorHeatingWindowHost
                 AreaM2 = System.Math.Round(sp.Area * 0.09290304, 2),
                 Boundary = fr.Boundary.Points,
                 Holes = fr.Holes.Select(h => (IReadOnlyList<FhPoint>)h.Contour.Points).ToList(),
+                ExteriorEdgeIndices = extIndices,
                 ElementId = eid
             });
 
@@ -94,9 +101,22 @@ internal sealed partial class FloorHeatingWindowHost
             }
         }
 
-        _rooms = snaps;
         _doors = RevitFloorHeatingGeometryExtractor.DiscoverDoorPortals(
             doc, elements, idMap, extractedRooms, includeWallThickness: true).ToList();
+
+        // Геометрический fallback для моделей без WallFunction.Exterior / Curtain / окон.
+        if (!hasAnyRevitExterior && snaps.Count > 0)
+        {
+            var geomInput = snaps.Select(s => (s.RoomId, s.Boundary)).ToList();
+            var detected = FloorHeatingPlacementHelper.DetectGeometricExteriorEdges(geomInput, _doors);
+            for (var i = 0; i < snaps.Count; i++)
+            {
+                if (detected.TryGetValue(snaps[i].RoomId, out var extList) && extList.Count > 0)
+                    snaps[i] = snaps[i] with { ExteriorEdgeIndices = extList };
+            }
+        }
+
+        _rooms = snaps;
         // Коллектор не ставится автоматически в случайную комнату —
         // если его нет в ExtensibleStorage, окно сразу просит пользователя кликнуть место на плане.
     }
@@ -135,12 +155,14 @@ internal sealed partial class FloorHeatingWindowHost
         var resolvedPitches = FloorHeatingAutoPitchEngine.SelectInitialPitches(settings, roomAreas);
 
         // Проход 1: запускаем ядро с честным пользовательским MaxLoopLengthMm и подобранными шагами.
+        // При бесплатном превью используем персистентную сессию кэша FM-07; при построении — stateless.
+        var activeSession = prepareRevitPlan ? null : _previewSession;
         var swPass1 = System.Diagnostics.Stopwatch.StartNew();
         var graph = BuildFloorGraph(settings, roomsSnap, doorsSnap, pitchOverrides: resolvedPitches);
         FhFloorRoutingOutput output;
         try
         {
-            output = _adapter.RouteFloor(graph, prepareRevitPlan: prepareRevitPlan, cancellationToken);
+            output = _adapter.RouteFloor(graph, activeSession, prepareRevitPlan: prepareRevitPlan, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -176,7 +198,7 @@ internal sealed partial class FloorHeatingWindowHost
                 var refinedGraph = BuildFloorGraph(settings, roomsSnap, doorsSnap, pitchOverrides: refinedPitches);
                 try
                 {
-                    var refinedOut = _adapter.RouteFloor(refinedGraph, prepareRevitPlan: prepareRevitPlan, cancellationToken);
+                    var refinedOut = _adapter.RouteFloor(refinedGraph, activeSession, prepareRevitPlan: prepareRevitPlan, cancellationToken);
                     if (refinedOut.Layout.Success)
                     {
                         resolvedPitches = refinedPitches;
@@ -273,7 +295,7 @@ internal sealed partial class FloorHeatingWindowHost
                 FhFloorRoutingOutput? candOutput = null;
                 try
                 {
-                    candOutput = _adapter.RouteFloor(candGraph, prepareRevitPlan: prepareRevitPlan, cancellationToken);
+                    candOutput = _adapter.RouteFloor(candGraph, activeSession, prepareRevitPlan: prepareRevitPlan, cancellationToken);
                     dpPasses++;
                 }
                 catch (OperationCanceledException) { throw; }
@@ -295,7 +317,7 @@ internal sealed partial class FloorHeatingWindowHost
                     candGraph = BuildFloorGraph(settings, roomsSnap, doorsSnap, trialOverrides, resolvedPitches);
                     try
                     {
-                        candOutput = _adapter.RouteFloor(candGraph, prepareRevitPlan: prepareRevitPlan, cancellationToken);
+                        candOutput = _adapter.RouteFloor(candGraph, activeSession, prepareRevitPlan: prepareRevitPlan, cancellationToken);
                         dpPasses++;
                     }
                     catch (OperationCanceledException) { throw; }
@@ -333,6 +355,7 @@ internal sealed partial class FloorHeatingWindowHost
         }
         swDp.Stop();
 
+        cancellationToken.ThrowIfCancellationRequested();
         lock (_stateLock)
             _lastResolvedPitches = new Dictionary<string, double>(resolvedPitches, StringComparer.Ordinal);
 
@@ -350,9 +373,17 @@ internal sealed partial class FloorHeatingWindowHost
         var totalQ8Angle = output.Layout.Rooms.Sum(r => r.Circuits.Sum(c => c.TotalTurnAngleDeg));
         var q7ForeignRooms = output.Layout.Rooms.Count(r => r.ForeignTransitLengthMm > 0.01);
         var planSBendSlots = output.Layout.Rooms.Sum(r => r.Circuits.Sum(c => c.SBendSlots?.Count ?? 0));
+        var cacheLog = output.Layout.CacheStats is { } cs
+            ? ", cache=" + cs.TotalHits.ToString(CultureInfo.InvariantCulture) + "/" +
+              (cs.TotalHits + cs.TotalMisses).ToString(CultureInfo.InvariantCulture) +
+              "(L0=" + cs.L0Hits.ToString(CultureInfo.InvariantCulture) + ")"
+            : string.Empty;
+        var adviceLog = output.Layout.BalanceAdvice is { Suggestions.Count: > 0 } ba
+            ? ", advice=" + ba.Suggestions.Count.ToString(CultureInfo.InvariantCulture)
+            : string.Empty;
         SmartConLogger.Info(
             "FloorHeating UI compute: ok=" + output.Layout.Success +
-            ", rigid=" + (output.RevitPlan?.IsFullyRigidRevitBuild ?? false) +
+            ", rigid=" + (output.RevitPlan?.IsFullyRigidRevitBuild ?? output.Layout.PreviewIsFullyRigid ?? false) +
             ", mode=" + settings.RoutingMode +
             ", profile=" + settings.SBendProfile +
             ", planSBends=" + planSBendSlots +
@@ -361,6 +392,7 @@ internal sealed partial class FloorHeatingWindowHost
             ", q8UTurns=" + totalQ8UTurns +
             ", q8Angle=" + totalQ8Angle.ToString("0.0", CultureInfo.InvariantCulture) +
             ", q7ForeignRooms=" + q7ForeignRooms +
+            cacheLog + adviceLog +
             ", pass1Ms=" + swPass1.ElapsedMilliseconds +
             ", dpPasses=" + dpPasses +
             ", dpMs=" + swDp.ElapsedMilliseconds +
@@ -392,15 +424,39 @@ internal sealed partial class FloorHeatingWindowHost
         };
 
         var continued = new Dictionary<string, string>(StringComparer.Ordinal);
+        var continuedChildren = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
+        var roomCollectorIds = new Dictionary<string, string>(StringComparer.Ordinal);
+        var heatedByTransits = new List<string>();
+        var heatingAreaCounts = new Dictionary<string, int>(StringComparer.Ordinal);
         var perimZonesByRoom = new Dictionary<string, IReadOnlyList<FhPerimeterZoneGeometry>>(StringComparer.Ordinal);
+        var roomSpreadMetrics = BuildRoomSpreadMetrics(output.Layout, hydraulics);
+
         for (var i = 0; i < output.Layout.Rooms.Count; i++)
         {
             var rm = output.Layout.Rooms[i];
             if (!string.IsNullOrEmpty(rm.ContinuedFromRoomId))
                 continued[rm.RoomId] = rm.ContinuedFromRoomId!;
+            if (rm.ContinuedChildRoomIds is { Count: > 0 })
+                continuedChildren[rm.RoomId] = rm.ContinuedChildRoomIds;
+            if (!string.IsNullOrWhiteSpace(rm.CollectorId))
+                roomCollectorIds[rm.RoomId] = rm.CollectorId!;
+            if (rm.HeatedByTransits)
+                heatedByTransits.Add(rm.RoomId);
+            if (rm.HeatingAreas is { Count: > 0 })
+                heatingAreaCounts[rm.RoomId] = rm.HeatingAreas.Count;
             if (rm.PerimeterZones is { Count: > 0 })
                 perimZonesByRoom[rm.RoomId] = rm.PerimeterZones;
         }
+
+        // Локализуем рекомендации советника балансировки CORE-06 с читаемыми именами помещений и коллекторов.
+        var roomNameMap = new Dictionary<string, string>(roomsSnap.Count, StringComparer.Ordinal);
+        for (var i = 0; i < roomsSnap.Count; i++)
+            roomNameMap[roomsSnap[i].RoomId] = roomsSnap[i].Name;
+        var colNameMap = new Dictionary<string, string>(settings.Collectors.Count, StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < settings.Collectors.Count; i++)
+            colNameMap[settings.Collectors[i].CollectorId] = settings.Collectors[i].CollectorId;
+        var localizedAdvice = FloorHeatingDiagnosticLocalizer.LocalizeBalanceAdvice(
+            output.Layout.BalanceAdvice, roomNameMap, colNameMap);
 
         var fwdDirs = output.Layout.CollectorForwardDirs is not null
             ? output.Layout.CollectorForwardDirs.ToDictionary(kv => kv.Key, kv => kv.Value, StringComparer.Ordinal)
@@ -410,14 +466,14 @@ internal sealed partial class FloorHeatingWindowHost
         for (var i = 0; i < output.Layout.Diagnostics.Count; i++)
         {
             var d = output.Layout.Diagnostics[i];
-            // Разброс длин контуров — предупреждение (регулируется расходомерами), а не блокирующая ошибка.
-            if (string.Equals(d.Code, "FLOOR_ROOM_BALANCE", StringComparison.Ordinal))
+            // Разброс длин контуров — предупреждение (регулируется расходомерами), если пользователь не задал жёсткий лимит.
+            if (string.Equals(d.Code, "FLOOR_ROOM_BALANCE", StringComparison.Ordinal) && !settings.MaxAllowedSpreadPct.HasValue)
                 diagnostics.Add(d with { Severity = FhDiagnosticSeverity.Warning });
             else
                 diagnostics.Add(d);
         }
         diagnostics.AddRange(dpExtraDiags);
-        AppendBalanceWarnings(diagnostics, output.Layout, roomsSnap);
+        AppendBalanceWarnings(diagnostics, output.Layout, roomsSnap, settings.MaxAllowedSpreadPct ?? 5.0);
 
         return (new FhUiComputeResponse
         {
@@ -426,6 +482,13 @@ internal sealed partial class FloorHeatingWindowHost
             CalcTimeMs = output.CalcTimeMs,
             Diagnostics = diagnostics,
             ContinuedRooms = continued,
+            ContinuedChildrenByRoom = continuedChildren,
+            RoomCollectorIds = roomCollectorIds,
+            HeatedByTransitsRoomIds = heatedByTransits,
+            HeatingAreaCountByRoom = heatingAreaCounts,
+            RoomSpreadMetrics = roomSpreadMetrics,
+            BalanceAdvice = localizedAdvice,
+            CacheStats = output.Layout.CacheStats,
             CollectorForwardDirs = fwdDirs,
             WallPenetrations = output.Layout.WallPenetrations,
             PerimeterZonesByRoom = perimZonesByRoom,
@@ -441,77 +504,6 @@ internal sealed partial class FloorHeatingWindowHost
         }, output);
     }
 
-    /// <summary>
-    /// Формирует понятные неблокирующие предупреждения о разбалансировке контуров (отклонение > 5 % от среднего)
-    /// по каждому многоконтурному помещению, так как ядро вызывается с <c>MaxAllowedSpreadPct = null</c>.
-    /// </summary>
-    private static void AppendBalanceWarnings(
-        List<FhDiagnostic> diagnostics,
-        FhFloorLayoutResult layout,
-        IReadOnlyList<FhUiRoomSnapshot> roomsSnap)
-    {
-        if (diagnostics.Any(d => string.Equals(d.Code, "FLOOR_ROOM_BALANCE", StringComparison.Ordinal)))
-            return;
-
-        const double warnSpreadPct = 5.0;
-        var transitMap = new Dictionary<(string RoomId, int CircuitIndex), double>();
-        for (var i = 0; i < layout.Transits.Count; i++)
-        {
-            var t = layout.Transits[i];
-            transitMap[(t.RoomId, t.CircuitIndex)] = t.LengthMm;
-        }
-
-        for (var i = 0; i < layout.Rooms.Count; i++)
-        {
-            var rm = layout.Rooms[i];
-            if (rm.Circuits.Count <= 1) continue;
-
-            var lengths = new double[rm.Circuits.Count];
-            for (var c = 0; c < rm.Circuits.Count; c++)
-            {
-                var cir = rm.Circuits[c];
-                // Берём активную + внутреннюю длину и прибавляем реальный внешний транзит из layout.Transits (без двойного учёта).
-                var extMm = transitMap.TryGetValue((rm.RoomId, cir.CircuitIndex), out var trLen)
-                    ? trLen
-                    : cir.ExternalTransitLengthMm;
-                lengths[c] = cir.ActiveLengthMm + cir.InternalTransitLengthMm + extMm;
-            }
-
-            var minMm = lengths.Min();
-            var maxMm = lengths.Max();
-            var avgMm = lengths.Average();
-            if (avgMm <= 1e-6) continue;
-
-            var spreadPct = 100.0 * (maxMm - minMm) / (2.0 * avgMm);
-            if (spreadPct <= warnSpreadPct) continue;
-
-            var roomName = roomsSnap.FirstOrDefault(r => string.Equals(r.RoomId, rm.RoomId, StringComparison.Ordinal))?.Name ?? rm.RoomId;
-            var ruCulture = CultureInfo.GetCultureInfo("ru-RU");
-            var hasQ8 = rm.Circuits.All(c => c.EquivalentHydraulicLengthMm > 0.0);
-            var q8Suffix = string.Empty;
-            if (hasQ8)
-            {
-                var hydMinM = rm.Circuits.Min(c => c.EquivalentHydraulicLengthMm) / 1000.0;
-                var hydMaxM = rm.Circuits.Max(c => c.EquivalentHydraulicLengthMm) / 1000.0;
-                var elbows = rm.Circuits.Sum(c => c.ElbowCount);
-                var uTurns = rm.Circuits.Sum(c => c.UTurnCount);
-                q8Suffix = " Гидравлическая длина L_hyd: " + hydMinM.ToString("0.0", ruCulture) + "–" +
-                           hydMaxM.ToString("0.0", ruCulture) + " м (отводов: " + elbows + ", калачей: " + uTurns + ").";
-            }
-            var msg = "В помещении «" + roomName + "» разброс длин контуров составляет ±" +
-                      spreadPct.ToString("0.0", ruCulture) + "% (от " +
-                      (minMm / 1000.0).ToString("0.0", ruCulture) + " до " +
-                      (maxMm / 1000.0).ToString("0.0", ruCulture) + " м)." + q8Suffix +
-                      " Построение разрешено — выровняйте расходы расходомерами на коллекторе или измените шаг/число контуров.";
-            diagnostics.Add(new FhDiagnostic(
-                FhDiagnosticSeverity.Warning,
-                "FLOOR_ROOM_BALANCE",
-                msg,
-                MeasuredValue: System.Math.Round(spreadPct, 2),
-                LimitValue: warnSpreadPct));
-        }
-    }
-
     private static FhRevitSpecSummary? TryReadExistingSpec(Document doc)
     {
         try
@@ -524,43 +516,5 @@ internal sealed partial class FloorHeatingWindowHost
             SmartConLogger.Debug("Skip reading existing FloorHeating spec: " + ex.Message);
             return null;
         }
-    }
-
-    private sealed class ActionExternalEventHandler : IExternalEventHandler
-    {
-        private readonly Queue<(Action<UIApplication> Run, Action Cancel)> _queue = new();
-        private readonly object _lock = new();
-
-        public void Enqueue(Action<UIApplication> action, Action cancel)
-        {
-            lock (_lock) _queue.Enqueue((action, cancel));
-        }
-
-        public void CancelPending()
-        {
-            List<Action> toCancel;
-            lock (_lock)
-            {
-                toCancel = _queue.Select(x => x.Cancel).ToList();
-                _queue.Clear();
-            }
-            for (var i = 0; i < toCancel.Count; i++) toCancel[i]();
-        }
-
-        public void Execute(UIApplication app)
-        {
-            while (true)
-            {
-                (Action<UIApplication> Run, Action Cancel)? next = null;
-                lock (_lock)
-                {
-                    if (_queue.Count > 0) next = _queue.Dequeue();
-                }
-                if (next is null) break;
-                next.Value.Run(app);
-            }
-        }
-
-        public string GetName() => "SmartCon.FloorHeating.ExternalEvent";
     }
 }

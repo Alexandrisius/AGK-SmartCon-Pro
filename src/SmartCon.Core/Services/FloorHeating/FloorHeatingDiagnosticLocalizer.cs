@@ -33,6 +33,11 @@ public static class FloorHeatingDiagnosticLocalizer
             "NULL_POINTER" => "Передан пустой указатель во входные данные ядра.",
             "INVALID_UTF8" => "Входная строка содержит некорректную кодировку UTF-8.",
             "INVALID_JSON" => "Некорректный JSON-контракт запроса к ядру.",
+            "INVALID_INPUT" => "Во входных данных обнаружены некорректные числовые значения (NaN или бесконечность).",
+            "PAYLOAD_TOO_LARGE" => "Размер входных данных этажа превышает защитный лимит ядра (32 МБ). Уменьшите количество помещений или детализацию контуров.",
+            "LIMIT_EXCEEDED" => "Превышены защитные лимиты ядра (макс. 512 помещений, 1024 двери, 16384 вершины контура, 1024 препятствия, 128 итераций). Разделите этаж на зоны.",
+            "EMPTY_NATIVE_RESPONSE" => "Нативное ядро вернуло пустой ответ.",
+            "NUL_IN_OUTPUT" => "Ответ нативного ядра содержит недопустимый нулевой символ.",
             "SERIALIZE_ERROR" => "Ошибка сериализации ответа нативного ядра.",
             "CANCELLED" => "Расчёт отменён.",
             "INTERNAL_PANIC" => "Непредвиденная внутренняя ошибка внутри расчётного ядра.",
@@ -63,14 +68,27 @@ public static class FloorHeatingDiagnosticLocalizer
             return diag.Message;
 
         var ru = CultureInfo.GetCultureInfo("ru-RU");
+
+        // Особое форматирование площади кармана в м² для CORRIDOR_POCKET_HEATED_BY_TRANSITS (FM-05B).
+        if (string.Equals(diag.Code, "CORRIDOR_POCKET_HEATED_BY_TRANSITS", StringComparison.Ordinal))
+        {
+            return diag.MeasuredValue.HasValue
+                ? string.Format(
+                    ru,
+                    "Карман проходного помещения площадью {0:F2} м² отрезан магистралью и обогревается распущенными транзитными трубами.",
+                    diag.MeasuredValue.Value)
+                : "Карман проходного помещения отрезан магистралью и обогревается распущенными транзитными трубами.";
+        }
+
         var suffix = FormatMeasuredLimit(diag.MeasuredValue, diag.LimitValue, ru);
 
         var baseText = diag.Code switch
         {
             "CORRIDOR_CHOKE_OVERFLOW" => "Не хватает ширины створа/прохода на выходе из коллектора для всех труб — перенесите коллектор, добавьте второй коллектор или включите проход сквозь стену.",
             "PORTAL_SPAN_TOO_NARROW" => "Ширина дверного проёма недостаточна для пучка труб — включите «Проход сквозь стену», уменьшите число контуров или измените шаг.",
-            "COLLECTOR_CAPACITY_EXCEEDED" => "Превышено максимальное число контуров на коллекторе — увеличьте число выходов или добавьте второй коллектор.",
-            "COLLECTOR_RECOMMENDED_CIRCUITS_EXCEEDED" => "Число контуров на одном коллекторе превышает рекомендуемое — рекомендуется добавить второй коллектор.",
+            "COLLECTOR_CAPACITY_EXCEEDED" => "Превышен физический лимит выходов коллектора — добавьте второй шкаф или увеличьте число выходов.",
+            "COLLECTOR_RECOMMENDED_CIRCUITS_EXCEEDED" => "На коллекторе более 12 контуров — рекомендуется добавить второй шкаф.",
+            "COLLECTOR_REASSIGNED" => "Пограничное помещение автоматически перераспределено между коллекторами для разгрузки.",
             "COLLECTOR_BLOCKS_DOOR" => "Коллекторный шкаф перекрывает прямой подход к дверному проёму.",
             "COLLECTOR_IN_DOOR" => "Точка размещения коллектора попала внутрь дверного проёма.",
             "COLLECTOR_OBSTRUCTED" => "Коллектор пересекает стену, монолитную колонну или не имеет свободного выхода.",
@@ -80,7 +98,7 @@ public static class FloorHeatingDiagnosticLocalizer
             "INVALID_FLOOR_LAYER" => "Недостаточный разнос слоёв (ElevationShiftMm) для безопасного вертикального перехода.",
             "INVALID_FLOOR_PORTAL" => "Некорректный дверной проём или створ коллектора относительно стен помещения.",
             "INVALID_FLOOR_ROOM" => "Неверные границы или параметры одного из помещений этажа.",
-            "NON_ORTHOGONAL_PORTAL" => "Для подключения требуется ортогональный створ на стене помещения.",
+            "NON_ORTHOGONAL_PORTAL" => "Для подключения требуется корректный створ на стене помещения.",
             "FLOOR_DISCONNECTED" => "Не найден проход через двери к части отапливаемых помещений.",
             "FLOOR_ROOM_OVERLAP" => "Обнаружено геометрическое перекрытие границ помещений этажа.",
             "FLOOR_ROOM_UNROUTABLE" => "Не удалось состыковать контуры помещения во входном створе.",
@@ -90,19 +108,20 @@ public static class FloorHeatingDiagnosticLocalizer
             "FLOOR_CIRCUIT_LIMIT" => "Требуемое число контуров превышает допустимый предел (120).",
             "FLOOR_BALANCE_CYCLE" => "Расчёт балансировки длин подводок попал в цикл — сдвиньте коллектор или измените шаг трубы.",
             "FLOOR_BALANCE_LIMIT" => "Не достигнута сходимость балансировки за отведённое число итераций.",
-            "FLOOR_ROOM_BALANCE" => "Разброс длин контуров превышает целевой допуск — выровняйте расходы расходомерами на коллекторе.",
+            "FLOOR_ROOM_BALANCE" or "LENGTH_BALANCE_EXCEEDED" => "Разброс длин контуров превышает целевой допуск — выровняйте расходы расходомерами на коллекторе.",
             "FLOOR_VERIFICATION_FAILED" => "Обнаружены геометрические нарушения при независимой проверке этажа.",
             "CORRIDOR_HEAT_DISCONNECTED" => "В однослойном режиме транзиты разделили проходное помещение на несвязанные зоны — переключитесь на 2 слоя или сместите коллектор.",
             "CORRIDOR_HEAT_INSUFFICIENT" => "Транзитных труб недостаточно для полноценного обогрева проходного помещения — включите для него собственный контур.",
-            "CORRIDOR_POCKET_HEATED_BY_TRANSITS" => "Отрезанный пучком карман в проходной комнате обогревается распущенными транзитными трубами.",
             "PORT_ORDER_CONFLICT" => "Нарушена парность или порядок портов подачи/обратки на гребёнке.",
             "TRANSIT_EXCEEDS_LOOP_LIMIT" => "Длина подводок от коллектора исчерпала допустимый лимит длины контура.",
-            "RING_ALT_SPANNING_TREE" or "F_ALT_TREE" => "Перегруженный проём разгружен через альтернативный кольцевой путь без сверления стен.",
-            "SPLIT_BUNDLE_MULTI_PORTAL" or "F_SPLIT_FEED" => "Помещение запитано двухпоточной подачей через два проёма или две стороны широкого проёма.",
-            "HOMOTOPY_SPAN_TOO_NARROW" => "Критическое сечение или проём физически не вмещает требуемое число труб пучка в одной стяжке.",
+            "RING_FLOW_SPLIT" or "F_RING_SPLIT" => "Поток труб в кольцевом коридоре автоматически разделён между двумя дверями без сверления стен.",
+            "RING_ALT_SPANNING_TREE" or "F_ALT_TREE" => "В обход узкой двери выбран альтернативный кольцевой маршрут по коридору без проколов стен.",
+            "SPLIT_BUNDLE_MULTI_PORTAL" or "F_SPLIT_FEED" => "Помещение запитано двухпоточной подачей через несколько проёмов/простенков для соблюдения пропускной способности.",
+            "SPLIT_ORIENTATION_FALLBACK" => "Заданная ориентация деформационных швов невозможна без нарушений — ядро автоматически выбрало допустимую ориентацию.",
+            "HOMOTOPY_SPAN_TOO_NARROW" or "H_SPAN" => "Критическое сечение или проём физически не вмещает требуемое число труб пучка в одной стяжке.",
             "CABINET_ALTERNATE_WINDING" => "Для оптимальной стыковки в створе выбрано альтернативное направление намотки контура.",
             "CABINET_HEAT_SPLIT" => "Для обогрева помещения со шкафом создано несколько независимых карт укладки.",
-            "CIRCUIT_LENGTH_EXCEEDS_LIMIT" => "Длина контура превышает заданный лимит максимальной длины бухты.",
+            "CIRCUIT_LENGTH_EXCEEDS_LIMIT" => "При фиксированном числе контуров длина контура превысила лимит бухты.",
             "ZONE_SPLIT_FALLBACK_SINGLE" => "Авторазбиение на заданное число контуров не найдено — выполнен откат к одному контуру.",
             "ZONE_SPLIT_DISCONNECTED" => "Не удалось разбить помещение на связные подзоны без потери площади.",
             "SPLIT_ROOT_UNREACHABLE" => "Отдельная подзона помещения отрезана от входного створа.",
@@ -113,8 +132,11 @@ public static class FloorHeatingDiagnosticLocalizer
             "INVALID_PARAMS" => "Некорректные параметры укладки (шаг, число контуров или эквивалентная длина фитингов).",
             "TIGHT_BEND_MODE" => "Тесный режим гибки относительно шага укладки — применены омега-калачи и усиленные отводы.",
             "ENTRY_SHIFTED_AROUND_COLUMN" => "Вход контура автоматически смещён вдоль стены в обход препятствия.",
-            "MICRO_HAIRPIN_SANITIZED" => "Удалены вырожденные микро-усики исходного контура помещения.",
+            "MICRO_HAIRPIN_SANITIZED" => "В исходном контуре помещения из Revit удалены вырожденные микроусики (< 15 мм).",
             "MICRO_STEP_SANITIZED" => "Сглажены штукатурные микро-уступы на ортогональных стенах.",
+            "HOLES_MERGED" => "Пересекающиеся или вплотную примыкающие зоны исключения объединены в единый вырез.",
+            "HOLE_INTERSECTS_WALL" => "Зона исключения пересекает стену помещения и автоматически подрезана по контуру.",
+            "HOLES_ENCLOSED_ISLAND" => "Зоны исключения образовали замкнутое кольцо вокруг изолированного островка — островок исключён из раскладки.",
             "WARM_BAND_DEADEND_TIGHT" => "Ширина пристенной тёплой полосы адаптирована под минимальный радиус разворота.",
             "REFLEX_CORNER_CLAMPED" => "Сдвиг вогнутого угла ограничен для сохранения клиренса труб.",
             "ASYMMETRIC_DROP_FALLBACK" => "Нет места под симметричную омегу — применён асимметричный разворот.",
@@ -129,6 +151,8 @@ public static class FloorHeatingDiagnosticLocalizer
             "FOREIGN_CHANNEL_ISOLATED_POCKET" => "Изолированный пристенный карман за транзитным каналом в однослойном режиме.",
             "HOLE_UNREACHABLE" => "Не удалось проложить разрез обхода к внутреннему препятствию.",
             "NO_RINGS" => "Для зоны не удалось построить ни одного рабочего витка укладки.",
+            "PAYLOAD_TOO_LARGE" => "Размер входных данных этажа превышает защитный лимит ядра (32 МБ).",
+            "LIMIT_EXCEEDED" => "Превышены защитные лимиты ядра по числу помещений, дверей или вершин.",
             _ => diag.Code
         };
 
@@ -167,28 +191,129 @@ public static class FloorHeatingDiagnosticLocalizer
         return prefix + text;
     }
 
-    /// <summary>Локализует все пустые тексты диагностик и недостижимых зон внутри <see cref="FhFloorLayoutResult"/>.</summary>
+    /// <summary>Локализует все пустые тексты диагностик и рекомендаций советника внутри <see cref="FhFloorLayoutResult"/>.</summary>
     public static FhFloorLayoutResult LocalizeFloorResult(FhFloorLayoutResult result)
     {
-        if (result.Diagnostics.Count == 0)
-            return result;
-
-        var localized = new List<FhDiagnostic>(result.Diagnostics.Count);
         var changed = false;
-        for (var i = 0; i < result.Diagnostics.Count; i++)
+        IReadOnlyList<FhDiagnostic> localizedDiags = result.Diagnostics;
+        if (result.Diagnostics.Count > 0)
         {
-            var d = result.Diagnostics[i];
-            if (string.IsNullOrWhiteSpace(d.Message))
+            var list = new List<FhDiagnostic>(result.Diagnostics.Count);
+            for (var i = 0; i < result.Diagnostics.Count; i++)
             {
-                localized.Add(d with { Message = LocalizeDiagnostic(d) });
+                var d = result.Diagnostics[i];
+                if (string.IsNullOrWhiteSpace(d.Message))
+                {
+                    list.Add(d with { Message = LocalizeDiagnostic(d) });
+                    changed = true;
+                }
+                else
+                {
+                    list.Add(d);
+                }
+            }
+            if (changed)
+                localizedDiags = list;
+        }
+
+        var localizedAdvice = LocalizeBalanceAdvice(result.BalanceAdvice);
+        if (!ReferenceEquals(localizedAdvice, result.BalanceAdvice))
+            changed = true;
+
+        return changed
+            ? result with { Diagnostics = localizedDiags, BalanceAdvice = localizedAdvice }
+            : result;
+    }
+
+    /// <summary>
+    /// Формирует понятные русские пояснения для всех рекомендаций советника балансировки (<c>CORE-06</c>).
+    /// В релизной <c>stealth-strings</c> DLL поле <c>Reason</c> может приходить пустым — текст строится детерминированно
+    /// из численных полей и опционального словаря читаемых имён помещений <paramref name="roomNamesById"/>.
+    /// </summary>
+    public static FhFloorBalanceAdvice? LocalizeBalanceAdvice(
+        FhFloorBalanceAdvice? advice,
+        IReadOnlyDictionary<string, string>? roomNamesById = null,
+        IReadOnlyDictionary<string, string>? collectorNamesById = null)
+    {
+        if (advice is null || advice.Suggestions.Count == 0)
+            return advice;
+
+        var ru = CultureInfo.GetCultureInfo("ru-RU");
+        var list = new List<FhFloorBalanceSuggestion>(advice.Suggestions.Count);
+        var changed = false;
+
+        for (var i = 0; i < advice.Suggestions.Count; i++)
+        {
+            var s = advice.Suggestions[i];
+            // При передаче словаря читаемых имён комнат или коллекторов пересобираем текст,
+            // чтобы заменить технические идентификаторы на названия для интерфейса.
+            if (roomNamesById is null && collectorNamesById is null && !string.IsNullOrWhiteSpace(s.Reason))
+            {
+                list.Add(s);
+                continue;
+            }
+
+            var roomName = ResolveLabel(roomNamesById, s.RoomId);
+            var targetRoomName = string.IsNullOrWhiteSpace(s.TargetRoomId)
+                ? string.Empty
+                : ResolveLabel(roomNamesById, s.TargetRoomId!);
+            var colName = ResolveLabel(collectorNamesById, s.CollectorId);
+            var targetColName = string.IsNullOrWhiteSpace(s.TargetCollectorId)
+                ? string.Empty
+                : ResolveLabel(collectorNamesById, s.TargetCollectorId!);
+
+            var reason = FormatBalanceSuggestionReason(s, roomName, targetRoomName, colName, targetColName, ru);
+            if (!string.Equals(reason, s.Reason, StringComparison.Ordinal))
+            {
+                list.Add(s with { Reason = reason });
                 changed = true;
             }
             else
             {
-                localized.Add(d);
+                list.Add(s);
             }
         }
-        return changed ? result with { Diagnostics = localized } : result;
+
+        return changed ? advice with { Suggestions = list } : advice;
+    }
+
+    /// <summary>Возвращает читаемое имя элемента по ключу из словаря либо исходный ключ при отсутствии сопоставления.</summary>
+    private static string ResolveLabel(IReadOnlyDictionary<string, string>? map, string key) =>
+        map is not null && map.TryGetValue(key, out var name) && !string.IsNullOrWhiteSpace(name) ? name : key;
+
+    /// <summary>Формирует локализованный русский текст инженерной рекомендации советника балансировки (<c>CORE-06</c>).</summary>
+    private static string FormatBalanceSuggestionReason(
+        FhFloorBalanceSuggestion s,
+        string roomName,
+        string targetRoomName,
+        string colName,
+        string targetColName,
+        CultureInfo ru)
+    {
+        var curr = s.CurrentLengthM.ToString("F1", ru);
+        var med = s.CollectorMedianLengthM.ToString("F1", ru);
+        var gain = s.EstimatedSpreadReductionPct.ToString("F1", ru);
+        var est = s.EstimatedNewLengthM.HasValue ? s.EstimatedNewLengthM.Value.ToString("F1", ru) : null;
+
+        return s.Kind switch
+        {
+            FhFloorBalanceSuggestionKind.MergeWithAdjacentRoom => est is not null
+                ? $"Объединить малый контур «{roomName}» ({curr} м) со смежным помещением «{targetRoomName}» в единый контур ~{est} м (медиана {med} м, разброс −{gain}%)"
+                : $"Объединить малый контур «{roomName}» ({curr} м) со смежным помещением «{targetRoomName}» (медиана {med} м, разброс −{gain}%)",
+
+            FhFloorBalanceSuggestionKind.ReducePitch => s.SuggestedPitchMm.HasValue && est is not null
+                ? $"Уменьшить шаг укладки в «{roomName}» до {s.SuggestedPitchMm.Value.ToString("F0", ru)} мм: длина вырастет с {curr} до ~{est} м (медиана {med} м, разброс −{gain}%)"
+                : $"Уменьшить шаг укладки в «{roomName}» ({curr} м, медиана {med} м, разброс −{gain}%)",
+
+            FhFloorBalanceSuggestionKind.IncreaseCircuitCount => est is not null
+                ? $"Увеличить число контуров в «{roomName}» (+1 контур): длина снизится с {curr} до ~{est} м (медиана {med} м, разброс −{gain}%)"
+                : $"Увеличить число контуров в «{roomName}» ({curr} м, медиана {med} м, разброс −{gain}%)",
+
+            FhFloorBalanceSuggestionKind.MoveBoundaryRoomToCollector =>
+                $"Перенести пограничное помещение «{roomName}» ({curr} м) с коллектора {colName} на {targetColName} (разброс −{gain}%)",
+
+            _ => $"Сбалансировать помещение «{roomName}» ({curr} м, медиана {med} м, разброс −{gain}%)"
+        };
     }
 
     /// <summary>Локализует все пустые тексты диагностик внутри <see cref="FhRoomLayoutResult"/>.</summary>

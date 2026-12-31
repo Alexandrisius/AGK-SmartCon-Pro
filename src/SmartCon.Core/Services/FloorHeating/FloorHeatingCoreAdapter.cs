@@ -50,8 +50,19 @@ public sealed class FloorHeatingCoreAdapter : IFloorHeatingCoreAdapter
     }
 
     /// <inheritdoc />
+    public IFloorPreviewSession CreatePreviewSession() => new NativeFloorPreviewSession();
+
+    /// <inheritdoc />
     public FhFloorRoutingOutput RouteFloor(
         FhFloorGraph graph,
+        bool prepareRevitPlan = true,
+        CancellationToken cancellationToken = default) =>
+        RouteFloor(graph, previewSession: null, prepareRevitPlan, cancellationToken);
+
+    /// <inheritdoc />
+    public FhFloorRoutingOutput RouteFloor(
+        FhFloorGraph graph,
+        IFloorPreviewSession? previewSession,
         bool prepareRevitPlan = true,
         CancellationToken cancellationToken = default)
     {
@@ -60,8 +71,34 @@ public sealed class FloorHeatingCoreAdapter : IFloorHeatingCoreAdapter
 
         cancellationToken.ThrowIfCancellationRequested();
 
-        if (!NativeFloorHeatingBridge.TryRouteFloor(graph, out var nativeLayout, out var routeMs, out var routeError)
-            || nativeLayout is null)
+        // Инкрементальный кэш FM-07 используется для бесплатного превью; при prepareRevitPlan=true
+        // OP_PREPARE_REVIT_FLOOR всегда пересчитывает план с нуля из первоисточника FloorGraph под лицензией.
+        FhFloorLayoutResult? nativeLayout;
+        double routeMs;
+        string? routeError;
+        bool routedOk;
+
+        if (!prepareRevitPlan && previewSession is NativeFloorPreviewSession nativeSession)
+        {
+            var acquired = nativeSession.TryBeginCall(cancellationToken, out var sessionId);
+            try
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                routedOk = NativeFloorHeatingBridge.TryRouteFloor(graph, sessionId, out nativeLayout, out routeMs, out routeError);
+            }
+            finally
+            {
+                if (acquired)
+                    nativeSession.EndCall();
+            }
+        }
+        else
+        {
+            var sessionId = !prepareRevitPlan ? previewSession?.SessionId : null;
+            routedOk = NativeFloorHeatingBridge.TryRouteFloor(graph, sessionId, out nativeLayout, out routeMs, out routeError);
+        }
+
+        if (!routedOk || nativeLayout is null)
         {
             SmartConLogger.Warn(
                 "FloorHeating [RouteFloor]: ошибка нативного Rust-движка (" + (routeError ?? "unknown") +
@@ -85,10 +122,14 @@ public sealed class FloorHeatingCoreAdapter : IFloorHeatingCoreAdapter
 
         if (!prepareRevitPlan)
         {
+            var cacheNote = nativeLayout.CacheStats is { } cs
+                ? ", cacheHits=" + cs.TotalHits.ToString(CultureInfo.InvariantCulture) +
+                  ", cacheMisses=" + cs.TotalMisses.ToString(CultureInfo.InvariantCulture)
+                : string.Empty;
             SmartConLogger.Info(
                 "FloorHeating engine [RouteFloor]: Rust (" + (NativeFloorHeatingBridge.Version ?? "unknown") +
                 "), ok=" + nativeLayout.Success +
-                ", elapsedMs=" + routeMs.ToString("F2", CultureInfo.InvariantCulture));
+                ", elapsedMs=" + routeMs.ToString("F2", CultureInfo.InvariantCulture) + cacheNote);
             return new FhFloorRoutingOutput(nativeLayout, RevitPlan: null, CalcTimeMs: routeMs);
         }
 

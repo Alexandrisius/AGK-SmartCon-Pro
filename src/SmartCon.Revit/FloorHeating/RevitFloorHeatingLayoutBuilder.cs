@@ -119,7 +119,27 @@ public sealed partial class RevitFloorHeatingLayoutBuilder : IFloorHeatingLayout
                 runPlans, transitions, pipeTypeId!, supplySystemTypeId!, returnSystemTypeId, levelId!, flexPipeTypeId, circuitOpts));
         }
 
+        PlaceWallPenetrationSleeves(doc, floorPlan.WallPenetrations, opts);
         return AggregateResult(circuitResults, globalIssues, measure.GetElapsedMilliseconds());
+    }
+
+    /// <summary>
+    /// Задокументированный хук расстановки защитных гильз проходных отверстий (<see cref="FhWallPenetration"/>)
+    /// под будущее загружаемое <c>.rfa</c>-семейство. Пока семейства гильзы в поставке нет, фиксирует сводку
+    /// проходок в журнале; проектировщик получает ведомость отверстий и CSV во вкладке «Спецификация».
+    /// </summary>
+    private static void PlaceWallPenetrationSleeves(
+        Document doc,
+        IReadOnlyList<FhWallPenetration>? penetrations,
+        FhBuildOptions opts)
+    {
+        if (doc is null || penetrations is null || penetrations.Count == 0)
+            return;
+
+        SmartConLogger.Info(
+            "FloorHeating WallPenetrations: запланировано " +
+            penetrations.Count.ToString(CultureInfo.InvariantCulture) +
+            " проходных гильз в стенах (расстановка 3D-семейства гильз будет подключена при добавлении .rfa; ведомость доступна во вкладке «Спецификация»).");
     }
 
     /// <summary>

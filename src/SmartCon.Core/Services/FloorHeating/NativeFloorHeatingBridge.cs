@@ -143,6 +143,12 @@ public static partial class NativeFloorHeatingBridge
         result = null;
         elapsedMs = 0.0;
 
+        if (!FloorHeatingInputValidator.TryValidateRoomRequest(request, out var validationError))
+        {
+            error = validationError;
+            return false;
+        }
+
         string payloadJson;
         try
         {
@@ -176,40 +182,8 @@ public static partial class NativeFloorHeatingBridge
         FhFloorGraph graph,
         out FhFloorLayoutResult? result,
         out double elapsedMs,
-        out string? error)
-    {
-        if (graph is null)
-            throw new ArgumentNullException(nameof(graph));
-
-        result = null;
-        elapsedMs = 0.0;
-
-        string graphJson;
-        try
-        {
-            graphJson = FloorHeatingJsonSerializer.SerializeFloorGraph(graph);
-        }
-        catch (Exception ex)
-        {
-            error = "SERIALIZE_ERROR: " + ex.Message;
-            return false;
-        }
-
-        if (!TryRouteFloorJson(graphJson, out var resultJson, out elapsedMs, out error) || resultJson is null)
-            return false;
-
-        try
-        {
-            var parsed = FloorHeatingJsonSerializer.DeserializeFloorResult(resultJson);
-            result = FloorHeatingDiagnosticLocalizer.LocalizeFloorResult(parsed);
-            return true;
-        }
-        catch (Exception ex)
-        {
-            error = "DESERIALIZE_ERROR: " + ex.Message;
-            return false;
-        }
-    }
+        out string? error) =>
+        TryRouteFloor(graph, sessionId: null, out result, out elapsedMs, out error);
 
     /// <summary>
     /// Выполняет платную маршрутизацию и сборку жёсткого плана Revit из <see cref="FhFloorGraph"/> через Rust-движок.
@@ -225,6 +199,12 @@ public static partial class NativeFloorHeatingBridge
 
         plan = null;
         elapsedMs = 0.0;
+
+        if (!FloorHeatingInputValidator.TryValidateFloorGraph(graph, out var validationError))
+        {
+            error = validationError;
+            return false;
+        }
 
         string graphJson;
         try

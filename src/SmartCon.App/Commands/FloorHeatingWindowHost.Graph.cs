@@ -17,139 +17,6 @@ internal sealed partial class FloorHeatingWindowHost
     private static readonly object FailureDumpLock = new();
 
     /// <summary>
-    /// Железно доводит стеновой коллектор до точного ортогонального ребра комнаты (устраняет расхождение 0.01–0.1 мм
-    /// после JS-привязки или JSON-сериализации, т.к. <c>RiverGate.Resolve</c> требует допуск ≤ 0.001 мм),
-    /// зажимает его центр от углов на <c>spanMm / 2</c> и по возможности выводит из дверного проёма.
-    /// Если коллектор стоит глубоко внутри комнаты (&gt; 50 мм от всех стен), оставляет координаты без изменений.
-    /// </summary>
-    private static (FhPoint Center, FhPoint? ForwardDir) NormalizeCollectorPlacement(
-        FhCollectorSettings col,
-        FhUiRoomSnapshot room,
-        IReadOnlyList<FhDoorPortal> doors)
-    {
-        var pts = room.Boundary;
-        if (pts.Count < 3) return (col.CenterPoint, col.ForwardDir);
-
-        var p = col.CenterPoint;
-        var span = System.Math.Max(100.0, col.SpanMm);
-        var half = span * 0.5;
-        var area = 0.0;
-        for (var i = 0; i < pts.Count; i++)
-        {
-            var a = pts[i];
-            var b = pts[(i + 1) % pts.Count];
-            area += a.X * b.Y - b.X * a.Y;
-        }
-        var ccwSign = area >= 0 ? 1.0 : -1.0;
-
-        var bestDist = double.PositiveInfinity;
-        var bestProj = p;
-        FhPoint? bestFwd = col.ForwardDir;
-        var foundOrth = false;
-
-        for (var i = 0; i < pts.Count; i++)
-        {
-            var a = pts[i];
-            var b = pts[(i + 1) % pts.Count];
-            var dx = b.X - a.X;
-            var dy = b.Y - a.Y;
-            var len = System.Math.Sqrt(dx * dx + dy * dy);
-            if (len < 1.0) continue;
-
-            var isHoriz = System.Math.Abs(dy) <= 1e-4;
-            var isVert = System.Math.Abs(dx) <= 1e-4;
-            if (!isHoriz && !isVert) continue;
-
-            var tRaw = ((p.X - a.X) * dx + (p.Y - a.Y) * dy) / (len * len);
-            var tClamped = System.Math.Max(0.0, System.Math.Min(1.0, tRaw));
-            var qx = a.X + tClamped * dx;
-            var qy = a.Y + tClamped * dy;
-            var dist = System.Math.Sqrt((p.X - qx) * (p.X - qx) + (p.Y - qy) * (p.Y - qy));
-
-            if (dist >= bestDist) continue;
-            bestDist = dist;
-            foundOrth = true;
-
-            // Точная кардинальная нормаль внутрь комнаты и орт вдоль ребра.
-            var rx = isHoriz ? (dx >= 0 ? 1.0 : -1.0) : 0.0;
-            var ry = isVert ? (dy >= 0 ? 1.0 : -1.0) : 0.0;
-            var fx = -ry * ccwSign;
-            var fy = rx * ccwSign;
-            bestFwd = new FhPoint(fx, fy);
-
-            // Позиция вдоль ребра в мм с зажимом от углов стены и попыткой не залезать в дверь.
-            var s = tClamped * len;
-            var sLo = len >= span ? half : len * 0.5;
-            var sHi = len >= span ? len - half : len * 0.5;
-            var sBest = System.Math.Max(sLo, System.Math.Min(sHi, s));
-
-            if (len >= span)
-            {
-                // Собираем запретные интервалы дверей, лежащих на этом же ребре.
-                var blocked = new List<(double Lo, double Hi)>();
-                for (var d = 0; d < doors.Count; d++)
-                {
-                    var door = doors[d];
-                    if (door.RoomA != room.RoomId && door.RoomB != room.RoomId) continue;
-                    var dMid = new FhPoint(
-                        door.Origin.X + door.Axis.X * ((door.SpanStartMm + door.SpanEndMm) * 0.5),
-                        door.Origin.Y + door.Axis.Y * ((door.SpanStartMm + door.SpanEndMm) * 0.5));
-                    var perpDist = System.Math.Abs((dMid.X - a.X) * fx + (dMid.Y - a.Y) * fy);
-                    var align = System.Math.Abs(door.Axis.X * rx + door.Axis.Y * ry);
-                    if (align < 0.99 || perpDist > door.WallThicknessMm + 2.0) continue;
-
-                    var sDoor = (dMid.X - a.X) * rx + (dMid.Y - a.Y) * ry;
-                    var dHalf = (door.SpanEndMm - door.SpanStartMm) * 0.5;
-                    blocked.Add((sDoor - dHalf, sDoor + dHalf));
-                }
-
-                if (blocked.Count > 0)
-                {
-                    // Если текущий центр конфликтует с дверью, выбираем ближайший допустимый интервал шириной ≥ span.
-                    var hits = blocked.Any(iv => sBest + half > iv.Lo + 0.5 && sBest - half < iv.Hi - 0.5);
-                    if (hits)
-                    {
-                        blocked.Sort((x, y) => x.Lo.CompareTo(y.Lo));
-                        var free = new List<(double Lo, double Hi)>();
-                        var cursor = 0.0;
-                        foreach (var iv in blocked)
-                        {
-                            if (iv.Lo - cursor >= span - 0.01) free.Add((cursor, iv.Lo));
-                            cursor = System.Math.Max(cursor, iv.Hi);
-                        }
-                        if (len - cursor >= span - 0.01) free.Add((cursor, len));
-
-                        var bestFree = double.NaN;
-                        var bestDelta = double.PositiveInfinity;
-                        foreach (var iv in free)
-                        {
-                            var cand = System.Math.Max(iv.Lo + half, System.Math.Min(iv.Hi - half, s));
-                            var delta = System.Math.Abs(cand - s);
-                            if (delta < bestDelta)
-                            {
-                                bestDelta = delta;
-                                bestFree = cand;
-                            }
-                        }
-                        if (!double.IsNaN(bestFree)) sBest = bestFree;
-                    }
-                }
-            }
-
-            // Формируем координату на точной линии ребра (фиксированная координата без потери точности!).
-            var px = isHoriz ? a.X + sBest * rx : a.X;
-            var py = isVert ? a.Y + sBest * ry : a.Y;
-            bestProj = new FhPoint(px, py);
-        }
-
-        // Если коллектор стоит глубоко внутри помещения (> 50 мм от ближайшей стены), не притягиваем его.
-        if (!foundOrth || bestDist > 50.0)
-            return (col.CenterPoint, col.ForwardDir);
-
-        return (bestProj, bestFwd);
-    }
-
-    /// <summary>
     /// Автоматически сохраняет последний неудачный вход ядра в <c>FloorHeatingDumps\last_failure.json</c>
     /// и текстовую сводку причин в <c>last_failure_meta.txt</c>, чтобы разработчику ядра было достаточно
     /// передать одну ссылку без ручного поиска координат. Перезаписывается только при новом сбое.
@@ -175,8 +42,10 @@ internal sealed partial class FloorHeatingWindowHost
                               " wall=" + settings.PipeWallThicknessMm.ToString("0.##", CultureInfo.InvariantCulture) + " mm");
                 sb.AppendLine("MaxLoopLengthMm: " + settings.MaxLoopLengthMm.ToString("0", CultureInfo.InvariantCulture) +
                               " LimitByDp=" + settings.LimitLoopByPressureDrop +
-                              " MaxDpKpa=" + settings.MaxLoopPressureDropKpa.ToString("0.#", CultureInfo.InvariantCulture));
-                sb.AppendLine("AllowWallPenetrationFallback: " + settings.AllowWallPenetrationFallback);
+                              " MaxDpKpa=" + settings.MaxLoopPressureDropKpa.ToString("0.#", CultureInfo.InvariantCulture) +
+                              " MaxSpreadPct=" + (settings.MaxAllowedSpreadPct?.ToString("0.#", CultureInfo.InvariantCulture) ?? "null"));
+                sb.AppendLine("AllowWallPenetrationFallback: " + settings.AllowWallPenetrationFallback +
+                              " SleeveDiaMm=" + (settings.WallPenetrationSleeveDiameterMm?.ToString("0.#", CultureInfo.InvariantCulture) ?? "auto"));
                 sb.AppendLine("Collectors (" + settings.Collectors.Count + "):");
                 foreach (var c in settings.Collectors)
                 {
@@ -186,6 +55,7 @@ internal sealed partial class FloorHeatingWindowHost
                     sb.AppendLine("  - " + c.CollectorId + " room=" + c.RoomId +
                                   " pt=(" + c.CenterPoint.X.ToString("0.##", CultureInfo.InvariantCulture) + "," + c.CenterPoint.Y.ToString("0.##", CultureInfo.InvariantCulture) + ")" +
                                   " fwd=" + fwd + " spanMm=" + c.SpanMm.ToString("0", CultureInfo.InvariantCulture) +
+                                  " rearExit=" + c.AllowRearWallExit +
                                   " maxCircuits=" + (c.MaxCircuits?.ToString(CultureInfo.InvariantCulture) ?? "null") +
                                   " t=" + c.SupplyTempC.ToString("0.#", CultureInfo.InvariantCulture) + "/" + c.ReturnTempC.ToString("0.#", CultureInfo.InvariantCulture) + "C");
                 }
@@ -327,6 +197,9 @@ internal sealed partial class FloorHeatingWindowHost
             }
         }
 
+        // Детерминированная сортировка вырезов по стабильному Id повышает кэш-хиты FM-07 при перетаскивании.
+        allExclusions.Sort((a, b) => string.CompareOrdinal(a.Id, b.Id));
+
         var collectorsById = new Dictionary<string, FhCollectorSettings>(StringComparer.OrdinalIgnoreCase);
         for (var ci = 0; ci < settings.Collectors.Count; ci++)
         {
@@ -369,47 +242,73 @@ internal sealed partial class FloorHeatingWindowHost
                 heatCarrier: carrier,
                 avgTempC: avgTempC);
 
-            // Рантовые (краевые) зоны FM-04: передаём только для отапливаемых помещений и когда существует шаг строго меньше основного.
+            // Метаданные рёбер (наружные стены, рантовые зоны FM-04, индивидуальные отступы OverrideOffsetMm).
             IReadOnlyList<FhEdgeMeta>? boundaryEdges = null;
             FhPerimeterZoneMode? perimMode = null;
             bool? perimSupplyFirst = null;
-            if (rs.IsHeated && effectivePitch > 50.0 && rs.EdgePerimeterZones is { Count: > 0 } && snap.Boundary.Count >= 3)
+            if (snap.Boundary.Count >= 3)
             {
+                var exteriorSet = snap.ExteriorEdgeIndices is { Count: > 0 }
+                    ? new HashSet<int>(snap.ExteriorEdgeIndices)
+                    : null;
+
                 var perimByEdge = new Dictionary<int, FhEdgePerimeterZoneSetting>();
-                for (var ei = 0; ei < rs.EdgePerimeterZones.Count; ei++)
+                if (rs.IsHeated && effectivePitch > 50.0 && rs.EdgePerimeterZones is { Count: > 0 })
                 {
-                    var epz = rs.EdgePerimeterZones[ei];
-                    if (epz is null || epz.EdgeIndex < 0 || epz.EdgeIndex >= snap.Boundary.Count) continue;
-                    if (epz.WidthMm <= 150.0 || epz.PitchMm < 50.0) continue;
-                    perimByEdge[epz.EdgeIndex] = epz;
+                    for (var ei = 0; ei < rs.EdgePerimeterZones.Count; ei++)
+                    {
+                        var epz = rs.EdgePerimeterZones[ei];
+                        if (epz is null || epz.EdgeIndex < 0 || epz.EdgeIndex >= snap.Boundary.Count) continue;
+                        if (epz.WidthMm <= 150.0 || epz.PitchMm < 50.0) continue;
+                        perimByEdge[epz.EdgeIndex] = epz;
+                    }
                 }
 
-                if (perimByEdge.Count > 0)
+                var overrideOffsetsByEdge = new Dictionary<int, double>();
+                if (rs.EdgeOverrideOffsets is { Count: > 0 })
+                {
+                    for (var oi = 0; oi < rs.EdgeOverrideOffsets.Count; oi++)
+                    {
+                        var ov = rs.EdgeOverrideOffsets[oi];
+                        if (ov is null || ov.EdgeIndex < 0 || ov.EdgeIndex >= snap.Boundary.Count) continue;
+                        if (ov.OffsetMm >= 50.0 && ov.OffsetMm <= 2000.0)
+                            overrideOffsetsByEdge[ov.EdgeIndex] = ov.OffsetMm;
+                    }
+                }
+
+                var hasAnyMeta = (exteriorSet is { Count: > 0 }) || perimByEdge.Count > 0 || overrideOffsetsByEdge.Count > 0;
+                if (hasAnyMeta)
                 {
                     var edgeList = new List<FhEdgeMeta>(snap.Boundary.Count);
                     for (var ei = 0; ei < snap.Boundary.Count; ei++)
                     {
-                        if (perimByEdge.TryGetValue(ei, out var epz))
+                        var hasPerim = perimByEdge.TryGetValue(ei, out var epz);
+                        var hasOv = overrideOffsetsByEdge.TryGetValue(ei, out var ovMm);
+                        var isExt = (exteriorSet is not null && exteriorSet.Contains(ei)) || hasPerim;
+                        FhEdgePerimeterZoneSpec? pzSpec = null;
+                        if (hasPerim && epz is not null)
                         {
                             var safePitch = System.Math.Max(50.0, System.Math.Min(epz.PitchMm, effectivePitch - 50.0));
-                            edgeList.Add(new FhEdgeMeta(
-                                SourceEdgeId: ei,
-                                IsExteriorWall: true,
-                                ThermalZoneTag: "perimeter",
-                                PerimeterZone: new FhEdgePerimeterZoneSpec(
-                                    WidthMm: epz.WidthMm,
-                                    PitchMm: safePitch,
-                                    Mode: epz.Mode,
-                                    OuterOffsetMm: epz.OuterOffsetMm)));
+                            pzSpec = new FhEdgePerimeterZoneSpec(
+                                WidthMm: epz.WidthMm,
+                                PitchMm: safePitch,
+                                Mode: epz.Mode,
+                                OuterOffsetMm: epz.OuterOffsetMm);
                         }
-                        else
-                        {
-                            edgeList.Add(new FhEdgeMeta(SourceEdgeId: ei));
-                        }
+
+                        edgeList.Add(new FhEdgeMeta(
+                            SourceEdgeId: ei,
+                            IsExteriorWall: isExt,
+                            OverrideOffsetMm: hasOv ? ovMm : null,
+                            ThermalZoneTag: hasPerim ? "perimeter" : null,
+                            PerimeterZone: pzSpec));
                     }
                     boundaryEdges = edgeList;
-                    perimMode = rs.PerimeterZoneMode;
-                    perimSupplyFirst = rs.PerimeterSupplyFirst;
+                    if (perimByEdge.Count > 0)
+                    {
+                        perimMode = rs.PerimeterZoneMode;
+                        perimSupplyFirst = rs.PerimeterSupplyFirst;
+                    }
                 }
             }
 
@@ -420,10 +319,9 @@ internal sealed partial class FloorHeatingWindowHost
                 BendMode = settings.BendMode,
                 MaxLoopLengthMm = settings.MaxLoopLengthMm,
                 ForcedCircuitCount = forcedCount,
-                // Балансировка не должна блокировать построение физически валидной модели Revit:
-                // ядро продолжает минимизировать разброс (TargetLengthSpreadPct = 2 %),
-                // а при разбросе > 5 % мы показываем неблокирующее предупреждение пользователю.
-                MaxAllowedSpreadPct = null,
+                // По умолчанию null (без жёсткого лимита, балансировка расходомерами с предупреждением > 5%);
+                // при выборе пользователем 5% / 10% передаём жёсткий лимит в ядро.
+                MaxAllowedSpreadPct = settings.MaxAllowedSpreadPct,
                 AllowInternalParallelism = false,
                 SBendProfile = settings.SBendProfile,
                 Elbow45EqLengthMm = eq45Mm,
@@ -431,7 +329,9 @@ internal sealed partial class FloorHeatingWindowHost
                 UTurn180EqLengthMm = eq180Mm,
                 BalanceMode = FhCircuitBalanceMode.PressureDropProxy,
                 PerimeterZoneMode = perimMode,
-                PerimeterSupplyFirst = perimSupplyFirst
+                PerimeterSupplyFirst = perimSupplyFirst,
+                // При Auto передаём null для 100% побитовой совместимости с прежним поведением ядра (CORE-02).
+                SplitOrientation = rs.SplitOrientation == FhZoneSplitOrientation.Auto ? null : rs.SplitOrientation
             };
 
             var holes = snap.Holes
@@ -460,7 +360,8 @@ internal sealed partial class FloorHeatingWindowHost
                         ex.YMm + ex.HeightMm <= rMinY + 50.0 || ex.YMm >= rMaxY - 50.0)
                         continue;
                     var holeId = string.IsNullOrWhiteSpace(ex.Id) ? "EX_" + exIdx : "EX_" + ex.Id;
-                    holes.Add(new FhHole(holeId, ex.ToContour(), FhHoleKind.UserExclusion));
+                    var warmBand = ex.WarmPerimeterBand is { Enabled: true } wb ? wb : null;
+                    holes.Add(new FhHole(holeId, ex.ToContour(), FhHoleKind.UserExclusion, WarmPerimeterBand: warmBand));
                 }
             }
 
@@ -484,12 +385,13 @@ internal sealed partial class FloorHeatingWindowHost
 
             var roomSnap = roomsSnap.FirstOrDefault(r => string.Equals(r.RoomId, c.RoomId, StringComparison.Ordinal));
             var (pt, fwd) = roomSnap is not null
-                ? NormalizeCollectorPlacement(colForCore, roomSnap, doorsSnap)
+                ? FloorHeatingPlacementHelper.NormalizeCollectorPlacement(colForCore, roomSnap.RoomId, roomSnap.Boundary, doorsSnap)
                 : (c.CenterPoint, c.ForwardDir);
             return new FhFloorCollector(c.RoomId, pt, effectiveSpan, c.PortPitchMm, 0.0, fwd)
             {
                 CollectorId = c.CollectorId,
-                MaxCircuits = c.MaxCircuits
+                MaxCircuits = c.MaxCircuits,
+                AllowRearWallExit = c.AllowRearWallExit
             };
         }).ToList();
 
@@ -498,10 +400,15 @@ internal sealed partial class FloorHeatingWindowHost
             ? collectors[0]
             : new FhFloorCollector(roomsSnap[0].RoomId, fallbackPt, 1400.0, 50.0);
 
+        // Детерминированный порядок дверей повышает стабильность SHA-256 ключей инкрементального кэша FM-07.
+        var orderedDoors = doorsSnap.Count > 1
+            ? doorsSnap.OrderBy(d => d.Id, StringComparer.Ordinal).ToList()
+            : doorsSnap;
+
         return new FhFloorGraph(
             primary,
             floorRooms,
-            doorsSnap,
+            orderedDoors,
             settings.RoutingMode,
             new FhPoint(0, 0),
             settings.ElevationShiftMm)
@@ -512,7 +419,8 @@ internal sealed partial class FloorHeatingWindowHost
             AllowAdjacentRoomContinuation = false,
             AllowWallPenetrationFallback = settings.AllowWallPenetrationFallback,
             MinWallEdgeClearanceMm = settings.MinWallEdgeClearanceMm,
-            WallPenetrationPitchMm = settings.WallPenetrationPitchMm
+            WallPenetrationPitchMm = settings.WallPenetrationPitchMm,
+            WallPenetrationSleeveDiameterMm = settings.WallPenetrationSleeveDiameterMm
         };
     }
 

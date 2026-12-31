@@ -53,12 +53,15 @@ public static class RevitFloorHeatingGeometryExtractor
         }
 
         // Выбираем наибольший по модулю знаковой площади контур как внешний, остальные — как отверстия.
-        var converted = new List<(FhContour Contour, double AbsArea)>(loops.Count);
+        // Одновременно извлекаем признак наружной стены/витража/окна для каждого ребра (FM-04).
+        var doc = spatial.Document;
+        var exteriorCache = new Dictionary<(int DocHash, long WallId), bool>();
+        var converted = new List<(FhContour Contour, IReadOnlyList<bool> EdgeExterior, double AbsArea)>(loops.Count);
         for (var i = 0; i < loops.Count; i++)
         {
-            var contour = ConvertBoundaryLoopToMm(loops[i]);
+            var (contour, edgeExt) = ConvertBoundaryLoopToMm(doc, loops[i], exteriorCache);
             if (contour.Points.Count < 3) continue;
-            converted.Add((contour, System.Math.Abs(ComputeSignedAreaMm2(contour.Points))));
+            converted.Add((contour, edgeExt, System.Math.Abs(ComputeSignedAreaMm2(contour.Points))));
         }
 
         if (converted.Count == 0)
@@ -69,7 +72,16 @@ public static class RevitFloorHeatingGeometryExtractor
 
         converted.Sort((a, b) => b.AbsArea.CompareTo(a.AbsArea));
         var roomId = BuildStableRoomId(spatial);
-        var outer = EnsureCcw(converted[0].Contour);
+        var (outer, outerExterior) = EnsureCcwWithEdgeFlags(converted[0].Contour, converted[0].EdgeExterior);
+        IReadOnlyList<FhEdgeMeta>? boundaryEdges = null;
+        if (outerExterior.Count == outer.Points.Count && outerExterior.Any(x => x))
+        {
+            var metas = new List<FhEdgeMeta>(outer.Points.Count);
+            for (var ei = 0; ei < outer.Points.Count; ei++)
+                metas.Add(new FhEdgeMeta(ei, IsExteriorWall: outerExterior[ei]));
+            boundaryEdges = metas;
+        }
+
         var holes = new List<FhHole>(System.Math.Max(0, converted.Count - 1));
         for (var i = 1; i < converted.Count; i++)
         {
@@ -77,7 +89,7 @@ public static class RevitFloorHeatingGeometryExtractor
             holes.Add(new FhHole(roomId + "_H" + i.ToString(CultureInfo.InvariantCulture), holeContour, FhHoleKind.StructuralColumn));
         }
 
-        return new FhFloorRoom(roomId, outer, holes, defaultParams, isHeated)
+        return new FhFloorRoom(roomId, outer, holes, defaultParams, isHeated, boundaryEdges)
         {
             CollectorId = collectorId
         };
@@ -313,34 +325,117 @@ public static class RevitFloorHeatingGeometryExtractor
             doc, spatialElements, selectedRoomIdByElemId, extractedRooms, includeWallThickness);
     }
 
-    private static FhContour ConvertBoundaryLoopToMm(IList<BoundarySegment> segments)
+    private static (FhContour Contour, IReadOnlyList<bool> EdgeExterior) ConvertBoundaryLoopToMm(
+        Document? doc,
+        IList<BoundarySegment> segments,
+        Dictionary<(int DocHash, long WallId), bool> exteriorCache)
     {
         var pts = new List<FhPoint>(segments.Count);
+        var edgeExt = new List<bool>(segments.Count);
         for (var i = 0; i < segments.Count; i++)
         {
-            var curve = segments[i].GetCurve();
+            var seg = segments[i];
+            var curve = seg.GetCurve();
             if (curve is null) continue;
+            var isExt = IsExteriorBoundarySegment(doc, seg, exteriorCache);
 
             // Для прямых отрезков берём только начало; для дуг/сплайнов выполняем простую тесселяцию (без конечной точки, совместимо с net48).
             if (curve is Line)
             {
-                AppendPointMm(pts, curve.GetEndPoint(0));
+                AppendPointMm(pts, edgeExt, curve.GetEndPoint(0), isExt);
             }
             else
             {
                 var tess = curve.Tessellate();
                 for (var k = 0; k < tess.Count - 1; k++)
-                    AppendPointMm(pts, tess[k]);
+                    AppendPointMm(pts, edgeExt, tess[k], isExt);
             }
         }
 
         if (pts.Count > 1 && pts[pts.Count - 1].DistanceTo(pts[0]) < MinEdgeLengthMm)
+        {
             pts.RemoveAt(pts.Count - 1);
+            edgeExt.RemoveAt(edgeExt.Count - 1);
+        }
 
-        return SimplifyCollinear(pts);
+        return SimplifyCollinearWithFlags(pts, edgeExt);
     }
 
-    private static FhContour SimplifyCollinear(List<FhPoint> pts)
+    /// <summary>
+    /// Определяет, соответствует ли граничный сегмент помещения наружной стене, витражу (<see cref="WallKind.Curtain"/>)
+    /// либо стене со вставленными окнами (<see cref="BuiltInCategory.OST_Windows"/>), включая связанные модели <see cref="RevitLinkInstance"/>.
+    /// </summary>
+    private static bool IsExteriorBoundarySegment(
+        Document? doc,
+        BoundarySegment seg,
+        Dictionary<(int DocHash, long WallId), bool> cache)
+    {
+        if (doc is null)
+            return false;
+
+        var elemId = seg.ElementId;
+        if (elemId is null || elemId == ElementId.InvalidElementId)
+            return false;
+
+        Wall? wall = null;
+        var hostElem = doc.GetElement(elemId);
+        if (hostElem is Wall hw)
+        {
+            wall = hw;
+        }
+        else if (hostElem is RevitLinkInstance link &&
+                 seg.LinkElementId is not null &&
+                 seg.LinkElementId != ElementId.InvalidElementId)
+        {
+            wall = link.GetLinkDocument()?.GetElement(seg.LinkElementId) as Wall;
+        }
+
+        if (wall is null)
+            return false;
+
+        var key = (wall.Document.Title.GetHashCode(), wall.Id.GetValue());
+        if (cache.TryGetValue(key, out var cached))
+            return cached;
+
+        var result = wall.WallType?.Function == WallFunction.Exterior ||
+                     wall.WallType?.Kind == WallKind.Curtain ||
+                     HasInsertedWindows(wall);
+        cache[key] = result;
+        return result;
+    }
+
+    /// <summary>Проверяет наличие вставленных окон в стене (резервный признак наружной стены, если архитектор не заполнил Function).</summary>
+    private static bool HasInsertedWindows(Wall wall)
+    {
+        try
+        {
+            var inserts = wall.FindInserts(true, false, false, false);
+            if (inserts is null || inserts.Count == 0)
+                return false;
+
+            var wallDoc = wall.Document;
+            const long windowCatId = (long)BuiltInCategory.OST_Windows;
+            for (var i = 0; i < inserts.Count; i++)
+            {
+                var ins = wallDoc.GetElement(inserts[i]);
+                if (ins?.Category is not null && ins.Category.Id.GetValue() == windowCatId)
+                    return true;
+            }
+        }
+        catch
+        {
+            // Для отдельных виртуальных/связанных стен FindInserts может быть недоступен.
+        }
+        return false;
+    }
+
+    /// <summary>
+    /// Упрощает коллинеарные последовательные рёбра полигона, точно сохраняя признак
+    /// <c>isExterior</c> для каждого итогового ребра <c>(pts[k] → pts[(k+1)%n])</c>.
+    /// </summary>
+    internal static (FhContour Contour, IReadOnlyList<bool> EdgeExterior) SimplifyCollinearWithFlags(
+        List<FhPoint> pts,
+        List<bool> edgeExt)
     {
         var changed = true;
         while (changed && pts.Count > 3)
@@ -348,7 +443,8 @@ public static class RevitFloorHeatingGeometryExtractor
             changed = false;
             for (var i = 0; i < pts.Count; i++)
             {
-                var prev = pts[(i + pts.Count - 1) % pts.Count];
+                var prevIdx = (i + pts.Count - 1) % pts.Count;
+                var prev = pts[prevIdx];
                 var curr = pts[i];
                 var next = pts[(i + 1) % pts.Count];
                 var v1x = curr.X - prev.X;
@@ -362,23 +458,35 @@ public static class RevitFloorHeatingGeometryExtractor
                 var dot = (v1x * v2x + v1y * v2y) / (l1 * l2);
                 if (cross < 1e-4 && dot > 0.9999)
                 {
+                    // Объединяем два коллинеарных ребра (prevIdx и i) в одно ребро prevIdx.
+                    edgeExt[prevIdx] = edgeExt[prevIdx] || edgeExt[i];
                     pts.RemoveAt(i);
+                    edgeExt.RemoveAt(i);
                     changed = true;
                     break;
                 }
             }
         }
-        return new FhContour(pts);
+        return (new FhContour(pts), edgeExt);
     }
 
-    private static void AppendPointMm(List<FhPoint> pts, XYZ p)
+    private static void AppendPointMm(List<FhPoint> pts, List<bool> edgeExt, XYZ p, bool isExterior)
     {
         // Округление до 0.01 мм убирает шум обратного преобразования футы↔мм (IEEE 754 ~1e-12).
         var ptMm = new FhPoint(
             System.Math.Round(FloorHeatingRevitPlanBuilder.FeetToMm(p.X), 2),
             System.Math.Round(FloorHeatingRevitPlanBuilder.FeetToMm(p.Y), 2));
         if (pts.Count == 0 || pts[pts.Count - 1].DistanceTo(ptMm) >= MinEdgeLengthMm)
+        {
             pts.Add(ptMm);
+            edgeExt.Add(isExterior);
+        }
+        else if (edgeExt.Count > 0)
+        {
+            // Предыдущий сегмент вырожден (< 1 мм) и схлопывается в текущую вершину —
+            // итоговое ребро от этой вершины принадлежит новому сегменту и получает его истинный флаг.
+            edgeExt[edgeExt.Count - 1] = isExterior;
+        }
     }
 
     private static double ComputeSignedAreaMm2(IReadOnlyList<FhPoint> pts)
@@ -393,10 +501,28 @@ public static class RevitFloorHeatingGeometryExtractor
         return 0.5 * sum;
     }
 
-    private static FhContour EnsureCcw(FhContour contour) =>
-        ComputeSignedAreaMm2(contour.Points) >= 0.0
-            ? contour
-            : new FhContour(contour.Points.Reverse().ToArray());
+    /// <summary>
+    /// Гарантирует обход контура против часовой стрелки (CCW) с точным переиндексированием массива флагов рёбер.
+    /// При развороте вершин новое ребро <c>k</c> (<c>newPts[k] → newPts[(k+1)%n]</c>) соответствует исходному ребру <c>(n - 2 - k + n) % n</c>.
+    /// </summary>
+    internal static (FhContour Contour, IReadOnlyList<bool> EdgeExterior) EnsureCcwWithEdgeFlags(
+        FhContour contour,
+        IReadOnlyList<bool> edgeExt)
+    {
+        if (ComputeSignedAreaMm2(contour.Points) >= 0.0)
+            return (contour, edgeExt);
+
+        var n = contour.Points.Count;
+        var revPts = new FhPoint[n];
+        var revExt = new bool[n];
+        for (var k = 0; k < n; k++)
+        {
+            revPts[k] = contour.Points[n - 1 - k];
+            if (edgeExt.Count == n)
+                revExt[k] = edgeExt[(n - 2 - k + n) % n];
+        }
+        return (new FhContour(revPts), revExt);
+    }
 
     private static FhContour EnsureCw(FhContour contour) =>
         ComputeSignedAreaMm2(contour.Points) <= 0.0

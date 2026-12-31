@@ -131,16 +131,54 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
             return false;
         }
 
-        var targetRadiusMm = FloorHeatingSBendDecomposer.ResolveTargetRadiusMm(opts);
-        var decomp = FloorHeatingSBendDecomposer.TryDecompose(lMm, hMm, targetRadiusMm, opts.DualElbowMinBridgeMm);
-        if (decomp is null)
+        double apex1AxialMm;
+        double apex2AxialMm;
+        double bendRadiusMm;
+        double turnAngleDeg;
+
+        // Приоритет 1: готовый точный 3D-профиль DualElbow3d от нативного ядра v3.2 (без дублирующего декомпозитора).
+        if (tr.DualElbow3d is { } de &&
+            de.BendRadiusMm > 1.0 &&
+            de.ElbowAngleDeg >= 10.0 &&
+            System.Math.Abs(lMm - de.HorizontalRunMm) <= 5.0 &&
+            System.Math.Abs(hMm - de.DeltaZMm) <= 2.0 &&
+            de.FirstApexOffsetMm > 1.0 &&
+            de.SecondApexOffsetMm > de.FirstApexOffsetMm &&
+            de.SecondApexOffsetMm < lMm - 1.0)
         {
-            failureReason = "недостаточно длины L=" + lMm.ToString("F1", CultureInfo.InvariantCulture) + " мм для подъёма H=" + hMm.ToString("F1", CultureInfo.InvariantCulture) + " мм.";
-            return false;
+            apex1AxialMm = de.FirstApexOffsetMm;
+            apex2AxialMm = de.SecondApexOffsetMm;
+            bendRadiusMm = de.BendRadiusMm;
+            turnAngleDeg = de.ElbowAngleDeg;
+        }
+        else
+        {
+            if (tr.DualElbow3d is { } mismatch)
+            {
+                SmartConLogger.Debug(
+                    "3D DualElbow переход #" + tr.SlotIndex + ": расхождение фактических торцов (L=" +
+                    lMm.ToString("F1", CultureInfo.InvariantCulture) + ", H=" + hMm.ToString("F1", CultureInfo.InvariantCulture) +
+                    ") с профилем DualElbow3d (L=" + mismatch.HorizontalRunMm.ToString("F1", CultureInfo.InvariantCulture) +
+                    ", H=" + mismatch.DeltaZMm.ToString("F1", CultureInfo.InvariantCulture) +
+                    ") — выполнен откат на расчётный декомпозитор.");
+            }
+
+            // Резервный путь только для синтетических фикстур/старых планов без совместимого DualElbow3d.
+            var targetRadiusMm = FloorHeatingSBendDecomposer.ResolveTargetRadiusMm(opts);
+            var decomp = FloorHeatingSBendDecomposer.TryDecompose(lMm, hMm, targetRadiusMm, opts.DualElbowMinBridgeMm);
+            if (decomp is null)
+            {
+                failureReason = "недостаточно длины L=" + lMm.ToString("F1", CultureInfo.InvariantCulture) + " мм для подъёма H=" + hMm.ToString("F1", CultureInfo.InvariantCulture) + " мм.";
+                return false;
+            }
+            apex1AxialMm = decomp.Apex1AxialMm;
+            apex2AxialMm = decomp.Apex2AxialMm;
+            bendRadiusMm = decomp.BendRadiusMm;
+            turnAngleDeg = decomp.TurnAngleDeg;
         }
 
-        var q1 = pIn + dirIn * FloorHeatingRevitPlanBuilder.MmToFeet(decomp.Apex1AxialMm);
-        var tailMm = lMm - decomp.Apex2AxialMm;
+        var q1 = pIn + dirIn * FloorHeatingRevitPlanBuilder.MmToFeet(apex1AxialMm);
+        var tailMm = lMm - apex2AxialMm;
         var q2 = pOut - dirOut * FloorHeatingRevitPlanBuilder.MmToFeet(tailMm);
 
         if (q1.DistanceTo(q2) <= FloorHeatingRevitPlanBuilder.MmToFeet(FloorHeatingRevitPlanBuilder.RevitMinPipeLengthMm))
@@ -187,7 +225,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
 
             elbow1 = doc.Create.NewElbowFitting(cIn1, cSloped1);
             MarkGeneratedElement(elbow1, tagCtx);
-            TryApplyElbowBendRadius(doc, elbow1, opts.ElbowRadiusParameterName, decomp.BendRadiusMm, circuitIndex, localIssues);
+            TryApplyElbowBendRadius(doc, elbow1, opts.ElbowRadiusParameterName, bendRadiusMm, circuitIndex, localIssues);
             doc.Regenerate();
 
             var cSloped2 = FindClosestFreePipeConnector(slopedPipe, q2);
@@ -197,7 +235,7 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
 
             elbow2 = doc.Create.NewElbowFitting(cSloped2, cOut2);
             MarkGeneratedElement(elbow2, tagCtx);
-            TryApplyElbowBendRadius(doc, elbow2, opts.ElbowRadiusParameterName, decomp.BendRadiusMm, circuitIndex, localIssues);
+            TryApplyElbowBendRadius(doc, elbow2, opts.ElbowRadiusParameterName, bendRadiusMm, circuitIndex, localIssues);
             doc.Regenerate();
 
             issues.AddRange(localIssues);
@@ -212,8 +250,8 @@ public sealed partial class RevitFloorHeatingLayoutBuilder
             SmartConLogger.Warn(
                 "3D DualElbow переход #" + tr.SlotIndex + " (H=" + hMm.ToString("F1", CultureInfo.InvariantCulture) +
                 " мм, L=" + lMm.ToString("F1", CultureInfo.InvariantCulture) + " мм, θ=" +
-                decomp.TurnAngleDeg.ToString("F1", CultureInfo.InvariantCulture) + "°, R=" +
-                decomp.BendRadiusMm.ToString("F1", CultureInfo.InvariantCulture) + " мм) не удался: " + ex.Message +
+                turnAngleDeg.ToString("F1", CultureInfo.InvariantCulture) + "°, R=" +
+                bendRadiusMm.ToString("F1", CultureInfo.InvariantCulture) + " мм) не удался: " + ex.Message +
                 " [Action: проверьте правило отвода в PipeType и параметры семейства Поворот без фиксатора]");
 
             // Удаляем частично созданные элементы и восстанавливаем исходные оси горизонтальных труб.

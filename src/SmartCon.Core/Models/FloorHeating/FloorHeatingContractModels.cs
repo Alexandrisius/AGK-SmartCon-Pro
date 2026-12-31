@@ -295,6 +295,9 @@ public sealed record FhLayoutParams
 
     /// <summary>Подавать горячий теплоноситель сначала в рантовую зону у окна (EN 1264-3; по умолчанию <c>true</c>).</summary>
     public bool? PerimeterSupplyFirst { get; init; }
+
+    /// <summary>Предпочтительная ориентация деформационных швов многоконтурного помещения (<c>CORE-02</c>; <c>null</c> = авто).</summary>
+    public FhZoneSplitOrientation? SplitOrientation { get; init; }
 }
 
 /// <summary>

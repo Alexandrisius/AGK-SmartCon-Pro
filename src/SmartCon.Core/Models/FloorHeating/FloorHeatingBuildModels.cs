@@ -197,7 +197,8 @@ public sealed record FhSBendInstancePlan(
     bool IsVerticalTransition = false,
     double BaseElevationMm = 0.0,
     double PortInElevationMm = 0.0,
-    double PortOutElevationMm = 0.0);
+    double PortOutElevationMm = 0.0,
+    FhVerticalDualElbowProfile? DualElbow3d = null);
 
 /// <summary>
 /// Сгруппированный специальный участок трассы (для обратной совместимости и диагностики зазоров).

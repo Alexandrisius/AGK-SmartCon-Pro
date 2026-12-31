@@ -25,9 +25,31 @@ public sealed record FhUiRoomSnapshot
     /// <summary>Внутренние вырезы/колонны в мм.</summary>
     public IReadOnlyList<IReadOnlyList<FhPoint>> Holes { get; init; } = Array.Empty<IReadOnlyList<FhPoint>>();
 
+    /// <summary>Индексы наружных стен/витражей контура <see cref="Boundary"/> (автоопределение для <c>FM-04</c>).</summary>
+    public IReadOnlyList<int> ExteriorEdgeIndices { get; init; } = Array.Empty<int>();
+
     /// <summary>ElementId элемента в Revit.</summary>
     public long ElementId { get; init; }
 }
+
+/// <summary>
+/// Покомнатные метрики разброса и гидравлической телеметрии контуров (<c>Q8</c>) для интерфейса <c>WebView2</c>.
+/// </summary>
+/// <param name="LengthSpreadPct">Разброс геометрических длин контуров комнаты, ±%.</param>
+/// <param name="HydraulicLengthSpreadPct">Разброс эквивалентных гидравлических длин <c>L_hyd</c>, ±%.</param>
+/// <param name="PressureDropProxySpreadPct">Разброс прокси перепада давления <c>ΔP_i ∝ L_hyd,i · G_i²</c>, ±%.</param>
+/// <param name="MinHydLengthM">Минимальная эквивалентная гидравлическая длина в комнате, м.</param>
+/// <param name="MaxHydLengthM">Максимальная эквивалентная гидравлическая длина в комнате, м.</param>
+/// <param name="ElbowCount">Суммарное число отводов во всех контурах комнаты.</param>
+/// <param name="UTurnCount">Суммарное число 180°-калачей во всех контурах комнаты.</param>
+public sealed record FhUiRoomSpreadMetrics(
+    double LengthSpreadPct,
+    double? HydraulicLengthSpreadPct,
+    double? PressureDropProxySpreadPct,
+    double? MinHydLengthM,
+    double? MaxHydLengthM,
+    int ElbowCount,
+    int UTurnCount);
 
 /// <summary>
 /// Сводная спецификация по расчётным формулам ADSK для сравнения с моделью Revit.
@@ -179,6 +201,29 @@ public sealed record FhUiComputeResponse
 
     /// <summary>Объединённые смежные помещения (<c>child → parent</c>).</summary>
     public IReadOnlyDictionary<string, string> ContinuedRooms { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Дочерние смежные помещения, подключённые к контурам родителя (<c>parent → [children]</c>).</summary>
+    public IReadOnlyDictionary<string, IReadOnlyList<string>> ContinuedChildrenByRoom { get; init; } =
+        new Dictionary<string, IReadOnlyList<string>>();
+
+    /// <summary>Фактическое распределение помещений по коллекторам из результата ядра (<c>roomId → collectorId</c>).</summary>
+    public IReadOnlyDictionary<string, string> RoomCollectorIds { get; init; } = new Dictionary<string, string>();
+
+    /// <summary>Идентификаторы помещений, фактически обогреваемых транзитными магистралями (<c>FM-05B</c>).</summary>
+    public IReadOnlyList<string> HeatedByTransitsRoomIds { get; init; } = Array.Empty<string>();
+
+    /// <summary>Число независимых греющих областей (<c>HeatingAreas</c>) в каждом помещении (<c>FM-05B</c>).</summary>
+    public IReadOnlyDictionary<string, int> HeatingAreaCountByRoom { get; init; } = new Dictionary<string, int>();
+
+    /// <summary>Покомнатные Q8-метрики разброса длин, <c>L_hyd</c>, <c>ΔP</c>-прокси и количества фитингов.</summary>
+    public IReadOnlyDictionary<string, FhUiRoomSpreadMetrics> RoomSpreadMetrics { get; init; } =
+        new Dictionary<string, FhUiRoomSpreadMetrics>();
+
+    /// <summary>Рекомендации советника межкомнатной балансировки коллекторов (<c>CORE-06</c>).</summary>
+    public FhFloorBalanceAdvice? BalanceAdvice { get; init; }
+
+    /// <summary>Статистика попаданий и промахов активной сессии инкрементального кэша (<c>FM-07</c>).</summary>
+    public FhFloorCacheStats? CacheStats { get; init; }
 
     /// <summary>Фактические направления выхода коллекторов.</summary>
     public IReadOnlyDictionary<string, FhPoint> CollectorForwardDirs { get; init; } = new Dictionary<string, FhPoint>();

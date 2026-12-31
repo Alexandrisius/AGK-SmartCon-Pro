@@ -18,12 +18,29 @@ public interface IFloorHeatingCoreAdapter
         CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Создаёт сессию 5-уровневого инкрементального кэша этажа (<c>FM-07</c>) на время жизни окна превью.
+    /// </summary>
+    IFloorPreviewSession CreatePreviewSession();
+
+    /// <summary>
     /// Рассчитывает этаж с <c>1…N</c> коллекторами через <c>CorridorRiverRouter</c>
     /// и при успешной независимой проверке готовит жёсткий план <see cref="FhRevitFloorPlan"/>
-    /// (<c>Pipe + Elbow + UTurn + SBend</c> без <c>FlexPipe</c>).
+    /// (<c>Pipe + Elbow + UTurn</c> без <c>FlexPipe</c> и S-уток).
     /// </summary>
     FhFloorRoutingOutput RouteFloor(
         FhFloorGraph graph,
+        bool prepareRevitPlan = true,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Рассчитывает этаж с опциональным использованием активной сессии инкрементального кэша
+    /// <paramref name="previewSession"/> (<c>FM-07</c>) для бесплатного превью.
+    /// Платная подготовка <see cref="FhRevitFloorPlan"/> при <paramref name="prepareRevitPlan"/> = <c>true</c>
+    /// всегда выполняется напрямую из первоисточника <paramref name="graph"/> без кэша.
+    /// </summary>
+    FhFloorRoutingOutput RouteFloor(
+        FhFloorGraph graph,
+        IFloorPreviewSession? previewSession,
         bool prepareRevitPlan = true,
         CancellationToken cancellationToken = default);
 

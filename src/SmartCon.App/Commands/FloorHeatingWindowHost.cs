@@ -27,10 +27,13 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
     private readonly Document _targetDoc;
     private readonly ITransactionService _txService;
     private readonly IFloorHeatingCoreAdapter _adapter;
+
+    /// <summary>Персистентная сессия инкрементального кэша этажа (<c>FM-07</c>) на время жизни окна.</summary>
+    private readonly IFloorPreviewSession? _previewSession;
     private readonly IFloorHeatingFamilyProvider _familyProvider;
     private readonly IFloorHeatingLayoutBuilder _builder;
     private readonly ActionExternalEventHandler _eventHandler;
-    private readonly ExternalEvent _externalEvent;
+    private readonly ExternalEvent? _externalEvent;
 
     private List<FhUiRoomSnapshot> _rooms = new();
     private List<FhDoorPortal> _doors = new();
@@ -65,15 +68,25 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
         _familyProvider = familyProvider ?? throw new ArgumentNullException(nameof(familyProvider));
         _builder = layoutBuilder ?? throw new ArgumentNullException(nameof(layoutBuilder));
         _eventHandler = new ActionExternalEventHandler();
-        _externalEvent = ExternalEvent.Create(_eventHandler);
 
-        _targetDoc = uiApp.ActiveUIDocument.Document;
-        _documentTitle = _targetDoc.Title;
-        _activeLevelName = uiApp.ActiveUIDocument.ActiveView?.GenLevel?.Name;
-        _settings = FloorHeatingProjectStorage.Load(_targetDoc);
-        RefreshDocumentPipingInfo(_targetDoc);
-        CaptureSpatialSnapshot(_targetDoc, initialElements, initialKind);
-        _lastRevitSpec = TryReadExistingSpec(_targetDoc);
+        try
+        {
+            _externalEvent = ExternalEvent.Create(_eventHandler);
+            _previewSession = _adapter.CreatePreviewSession();
+            _targetDoc = uiApp.ActiveUIDocument.Document;
+            _documentTitle = _targetDoc.Title;
+            _activeLevelName = uiApp.ActiveUIDocument.ActiveView?.GenLevel?.Name;
+            _settings = FloorHeatingProjectStorage.Load(_targetDoc);
+            RefreshDocumentPipingInfo(_targetDoc);
+            CaptureSpatialSnapshot(_targetDoc, initialElements, initialKind);
+            _lastRevitSpec = TryReadExistingSpec(_targetDoc);
+        }
+        catch
+        {
+            // Гарантируем освобождение нативной сессии кэша и ExternalEvent при любом сбое инициализации.
+            Dispose();
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -89,21 +102,24 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
         List<FhUiRoomSnapshot> roomsSnap;
         List<FhDoorPortal> doorsSnap;
         FhRevitSpecSummary? revitSpecSnap;
-        CancellationTokenSource cts;
+        CancellationToken ct;
         CancellationTokenSource? prev;
         lock (_stateLock)
         {
+            if (_disposed)
+                return Task.FromCanceled<FhUiComputeResponse>(new CancellationToken(canceled: true));
+
             _settings = settings;
             roomsSnap = new List<FhUiRoomSnapshot>(_rooms);
             doorsSnap = new List<FhDoorPortal>(_doors);
             revitSpecSnap = _lastRevitSpec;
             prev = _activeComputeCts;
-            cts = new CancellationTokenSource();
+            var cts = new CancellationTokenSource();
+            ct = cts.Token;
             _activeComputeCts = cts;
         }
         try { prev?.Cancel(); prev?.Dispose(); } catch { /* старый расчёт мог уже завершиться */ }
 
-        var ct = cts.Token;
         return Task.Run(() => ComputeInternal(settings, roomsSnap, doorsSnap, revitSpecSnap, prepareRevitPlan: false, ct).Response, ct);
     }
 
@@ -134,17 +150,28 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
         return await RunInRevitUiAsync(uiDoc =>
         {
             var (elems, kind, cancelled) = FloorHeatingSelectionHelper.PickOrUseSelected(uiDoc, forceRepick: true);
+            CancellationTokenSource? prevCts = null;
+            var needClearSession = false;
+            FhUiInitPayload payload;
             lock (_stateLock)
             {
                 if (!cancelled && elems.Count > 0)
                 {
+                    prevCts = _activeComputeCts;
+                    _activeComputeCts = null;
                     RefreshDocumentPipingInfo(uiDoc.Document);
                     CaptureSpatialSnapshot(uiDoc.Document, elems, kind);
                     _activeLevelName = uiDoc.ActiveView?.GenLevel?.Name ?? _activeLevelName;
                     _lastRevitSpec = TryReadExistingSpec(uiDoc.Document);
+                    needClearSession = true;
                 }
-                return BuildInitPayloadLocked();
+                payload = BuildInitPayloadLocked();
             }
+            // Отменяем старый фоновый расчёт и сбрасываем сессию кэша вне _stateLock (без блокировки UI Revit).
+            try { prevCts?.Cancel(); prevCts?.Dispose(); } catch { /* старый расчёт мог уже завершиться */ }
+            if (needClearSession)
+                _previewSession?.Clear();
+            return payload;
         });
     }
 
@@ -476,7 +503,7 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
         };
     }
 
-    /// <summary>Освобождает <see cref="ExternalEvent"/> и отменяет ожидающие операции в очереди.</summary>
+    /// <summary>Освобождает <see cref="ExternalEvent"/>, сессию инкрементального кэша <see cref="_previewSession"/> и отменяет ожидающие операции.</summary>
     public void Dispose()
     {
         CancellationTokenSource? cts;
@@ -489,7 +516,8 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
             _eventHandler.CancelPending();
         }
         try { cts?.Cancel(); cts?.Dispose(); } catch { /* безопасно при закрытии окна */ }
-        _externalEvent.Dispose();
+        try { _previewSession?.Dispose(); } catch { /* освобождение нативной сессии кэша FM-07 */ }
+        _externalEvent?.Dispose();
     }
 
     /// <summary>Формирует понятное пользователю объяснение причины отмены построения в Revit.</summary>
@@ -552,7 +580,7 @@ internal sealed partial class FloorHeatingWindowHost : IFloorHeatingWindowHost, 
 
             try
             {
-                _externalEvent.Raise();
+                _externalEvent?.Raise();
             }
             catch (Exception ex)
             {

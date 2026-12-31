@@ -104,10 +104,36 @@
                 <label class="field"><span>ΔP макс, кПа</span>
                   <input id="inpMaxDp" type="number" min="5" max="60" step="1" value="20" />
                 </label>
+                <label class="field" title="Допустимый разброс длин контуров в одном помещении"><span>Разброс длин</span>
+                  <select id="selMaxSpread">
+                    <option value="">Без лимита</option>
+                    <option value="5">Жёсткий ≤ 5%</option>
+                    <option value="10">Допустимый ≤ 10%</option>
+                  </select>
+                </label>
+                <label class="field" title="Режим гибки трубы определяет минимальный радиус R_min (3·d или 5·d)"><span>Гибка трубы</span>
+                  <select id="selBendMode">
+                    <option value="Manual5d">Ручная (5·d)</option>
+                    <option value="Jig3d">Кондуктор (3·d)</option>
+                  </select>
+                </label>
               </div>
               <label class="chk inspector-chk" title="Разрешить проход транзитных труб сквозь стену, если дверной проём слишком узкий">
                 <input type="checkbox" id="chkWallPenetration" checked /> <span>Проход сквозь стену (если узкая дверь)</span>
               </label>
+              <div id="wallPenParamsWrap" class="wall-pen-params">
+                <div class="grid3">
+                  <label class="field" title="Минимальный отступ центра отверстия от края/угла стены и дверного откоса"><span>Отступ, мм</span>
+                    <input id="inpPenClearance" type="number" min="50" max="500" step="10" value="150" />
+                  </label>
+                  <label class="field" title="Минимальный шаг между соседними отверстиями в стене"><span>Шаг, мм</span>
+                    <input id="inpPenPitch" type="number" min="40" max="300" step="5" value="75" />
+                  </label>
+                  <label class="field" title="Диаметр защитной гильзы в стене (пусто = авто max(25, D+9))"><span>Ø гильзы</span>
+                    <input id="inpPenSleeve" type="number" min="20" max="100" step="1" placeholder="авто" />
+                  </label>
+                </div>
+              </div>
             </div>
 
             <div class="inspector-section">
@@ -115,6 +141,14 @@
                 <h3>Коллекторы (<span id="collectorsCount">0</span>)</h3>
               </div>
               <div id="collectorsList" class="collectors-list"></div>
+            </div>
+
+            <div class="inspector-section" id="balanceAdviceBox" style="display:none;">
+              <div class="section-head">
+                <h3>Советник балансировки</h3>
+                <span class="badge" id="balanceAdviceCount">0</span>
+              </div>
+              <div id="balanceAdviceList" class="advice-list"></div>
             </div>
 
             <div class="inspector-section" id="roomInspector">
@@ -139,6 +173,7 @@
           </div>
           <div class="row-gap">
             <button class="btn sm primary" id="btnAutoPitchAll" title="Включить автоматический подбор шага (250 → 200 → 150 → 100 мм) для всех отапливаемых комнат">Автоподбор шага</button>
+            <button class="btn sm" id="btnPerimExteriorAll" title="Добавить рантовую зону 600 мм (шаг 100 мм) на все наружные стены отапливаемых помещений">Рант на наружные</button>
             <button class="btn sm" id="btnApplyNorms" title="Заполнить t_в, t_п.max, удельные потери и автоподбор шага по СП 60.13330.2020 и ГОСТ 30494-2011">По нормам ГОСТ/СП</button>
             <button class="btn sm" id="btnApply80">Всем 80 Вт/м²</button>
             <button class="btn sm" id="btnApplyPitch150">Всем шаг 150</button>
@@ -308,28 +343,29 @@
             <button class="btn sm" id="btnExportCsv">Экспорт CSV</button>
           </div>
         </div>
+        <div id="hydroBalanceBanner" class="hydro-advice-bar" style="display:none;"></div>
         <div class="table-wrap">
-          <table class="data-table" id="hydroTable">
+          <table class="data-table compact-hydro" id="hydroTable">
             <thead>
               <tr>
                 <th class="ctr">Колл.</th>
                 <th>Помещение</th>
                 <th class="num">№</th>
-                <th class="num">L общ., м</th>
-                <th class="num">Q, Вт</th>
-                <th class="num">ΔT, K</th>
-                <th class="num">G, кг/ч</th>
-                <th class="num">G, л/мин</th>
-                <th class="num">v, м/с</th>
+                <th class="num">L общ.,<br>м</th>
+                <th class="num">Q,<br>Вт</th>
+                <th class="num">ΔT,<br>K</th>
+                <th class="num">G,<br>кг/ч</th>
+                <th class="num">G,<br>л/мин</th>
+                <th class="num">v,<br>м/с</th>
                 <th>Re / режим</th>
-                <th class="num">R, Па/м</th>
-                <th class="num">ΔP лин, кПа</th>
-                <th class="num">Σζ</th>
-                <th class="num">ΔP мест, кПа</th>
-                <th class="num">ΔP клап, кПа</th>
-                <th class="num">ΔP общ, кПа</th>
-                <th class="num" title="Сколько давления нужно погасить на балансировочном клапане, чтобы выровнять контур с базовым (самым нагруженным). У базового контура дросселирование = 0.">Доб. дросс., кПа</th>
-                <th class="num">Kv предн.</th>
+                <th class="num">R,<br>Па/м</th>
+                <th class="num">ΔP лин,<br>кПа</th>
+                <th class="num">Σζ /<br>фит.</th>
+                <th class="num">ΔP мест,<br>кПа</th>
+                <th class="num">ΔP клап,<br>кПа</th>
+                <th class="num">ΔP общ,<br>кПа</th>
+                <th class="num" title="Сколько давления нужно погасить на балансировочном клапане, чтобы выровнять контур с базовым (самым нагруженным). У базового контура дросселирование = 0.">Дросс.,<br>кПа</th>
+                <th class="num">Kv<br>предн.</th>
               </tr>
             </thead>
             <tbody></tbody>

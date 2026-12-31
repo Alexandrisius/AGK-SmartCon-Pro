@@ -34,6 +34,9 @@ public sealed record FhFloorCollector(
 
     /// <summary>Опциональный физический лимит числа контуров (выходов гребёнки).</summary>
     public int? MaxCircuits { get; init; }
+
+    /// <summary>Разрешает вывод труб назад сквозь перегородку за тыльной стенкой стенового шкафа (<c>FM-08</c>).</summary>
+    public bool AllowRearWallExit { get; init; }
 }
 
 /// <summary>
@@ -346,6 +349,12 @@ public sealed record FhFloorLayoutResult(
 
     /// <summary>Точные скалярные сводки контуров для расчёта гидравлики и спецификации в бесплатном превью.</summary>
     public IReadOnlyList<FhCircuitSpecSummary> CircuitSpecSummaries { get; init; } = Array.Empty<FhCircuitSpecSummary>();
+
+    /// <summary>Рекомендации советника межкомнатной балансировки коллекторов (<c>CORE-06</c>).</summary>
+    public FhFloorBalanceAdvice? BalanceAdvice { get; init; }
+
+    /// <summary>Статистика попаданий и промахов активной сессии инкрементального кэша (<c>FM-07</c>).</summary>
+    public FhFloorCacheStats? CacheStats { get; init; }
 }
 
 /// <summary>

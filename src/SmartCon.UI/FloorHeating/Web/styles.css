@@ -16,6 +16,7 @@
   --room-stroke: #5b6b86;
   --room-selected: rgba(59, 130, 246, 0.18);
   --door-stroke: #f59e0b;
+  --excl-text: #fbbf24;
 }
 
 html[data-theme="dark"] {
@@ -37,6 +38,7 @@ html[data-theme="light"] {
   --room-stroke: #475569;
   --room-selected: rgba(37, 99, 235, 0.14);
   --door-stroke: #d97706;
+  --excl-text: #b45309;
 }
 
 * { box-sizing: border-box; }
@@ -52,26 +54,26 @@ html, body { margin: 0; padding: 0; height: 100%; font-family: "Segoe UI", syste
 
 /* Верхняя панель */
 .topbar {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
-  padding: 6px 12px; background: var(--surface); border-bottom: 1px solid var(--border);
-  min-height: 44px; flex-shrink: 0;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 6px;
+  padding: 5px 10px; background: var(--surface); border-bottom: 1px solid var(--border);
+  min-height: 40px; flex-shrink: 0;
 }
-.brand { display: flex; align-items: center; gap: 7px; font-weight: 600; font-size: 13px; margin-right: 6px; white-space: nowrap; }
+.brand { display: flex; align-items: center; gap: 6px; font-weight: 600; font-size: 12.5px; margin-right: 2px; white-space: nowrap; }
 .brand .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .badge { font-size: 10px; font-weight: 600; padding: 2px 6px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--border); color: var(--muted); }
 
 .tabs { display: flex; gap: 2px; background: var(--surface-2); padding: 2px; border-radius: 7px; border: 1px solid var(--border); }
-.tab { border: none; background: transparent; color: var(--muted); padding: 5px 10px; border-radius: 5px; cursor: pointer; font-size: 12px; white-space: nowrap; }
+.tab { border: none; background: transparent; color: var(--muted); padding: 4px 8px; border-radius: 5px; cursor: pointer; font-size: 11.5px; white-space: nowrap; }
 .tab:hover { color: var(--text); }
 .tab.active { background: var(--surface); color: var(--text); font-weight: 600; box-shadow: 0 1px 2px rgba(0,0,0,0.2); }
 
 /* Кнопки */
 .btn {
   background: var(--surface-2); color: var(--text); border: 1px solid var(--border);
-  border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer; white-space: nowrap;
+  border-radius: 6px; padding: 4px 8px; font-size: 11.5px; cursor: pointer; white-space: nowrap;
 }
 .btn:hover { border-color: var(--accent); }
-.btn.sm { padding: 3px 8px; font-size: 11.5px; }
+.btn.sm { padding: 3px 7px; font-size: 11px; }
 .btn.primary { background: var(--accent); border-color: var(--accent); color: #fff; font-weight: 600; }
 .btn.primary:hover { background: var(--accent-hover); }
 .btn.danger:hover { border-color: var(--err); color: var(--err); }
@@ -94,7 +96,7 @@ html, body { margin: 0; padding: 0; height: 100%; font-family: "Segoe UI", syste
 .tab-pane.active { display: flex; }
 
 .plan-toolbar {
-  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 6px 12px;
+  display: flex; align-items: center; flex-wrap: wrap; gap: 5px 7px; padding: 5px 10px;
   background: var(--surface); border-bottom: 1px solid var(--border); flex-shrink: 0;
 }
 .toolbar-sep { width: 1px; height: 18px; background: var(--border); margin: 0 2px; flex-shrink: 0; }
@@ -731,3 +733,115 @@ input[type="text"]:focus, input[type="number"]:focus, select:focus { outline: no
 }
 .excl-item.active { border-color: #f59e0b; background: rgba(245, 158, 11, 0.12); }
 .excl-item-meta { color: var(--muted); font-size: 10.5px; }
+
+/* 3-колоночная компактная сетка и параметры проходных гильз в стенах */
+.grid3 { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; align-items: end; }
+.wall-pen-params {
+  margin-top: 7px; padding: 7px 8px; border-radius: 6px;
+  background: var(--surface); border: 1px solid var(--border);
+}
+
+/* Советник межкомнатной балансировки коллектора (CORE-06) */
+.col-balance-row {
+  margin-top: 5px; padding: 4px 6px; border-radius: 5px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  font-size: 10.5px; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  font-variant-numeric: tabular-nums;
+}
+.col-balance-row.ok { border-color: rgba(16, 185, 129, 0.35); color: var(--ok); }
+.col-balance-row.warn { border-color: rgba(245, 158, 11, 0.42); color: var(--warn); }
+.col-balance-row.err { border-color: rgba(239, 68, 68, 0.45); color: var(--err); }
+
+.advice-list { display: flex; flex-direction: column; gap: 6px; max-height: 240px; overflow-y: auto; }
+.advice-card {
+  background: var(--surface); border: 1px solid rgba(59, 130, 246, 0.35); border-left: 3px solid var(--accent);
+  border-radius: 6px; padding: 7px 8px; display: flex; flex-direction: column; gap: 6px;
+}
+.advice-text { font-size: 11px; line-height: 1.38; color: var(--text); }
+.advice-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.advice-gain {
+  font-size: 10.5px; font-weight: 700; padding: 2px 7px; border-radius: 999px;
+  color: var(--ok); background: rgba(16, 185, 129, 0.14); border: 1px solid rgba(16, 185, 129, 0.38);
+  white-space: nowrap; font-variant-numeric: tabular-nums;
+}
+
+/* Полоса сводки CORE-06 / Q8 на вкладке «Гидравлика» */
+.hydro-advice-bar {
+  padding: 8px 16px; background: var(--surface-2); border-bottom: 1px solid var(--border);
+  display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; flex-shrink: 0;
+}
+.hydro-bal-chip {
+  display: inline-flex; align-items: center; gap: 6px; padding: 3px 9px; border-radius: 999px;
+  font-size: 11px; background: var(--surface); border: 1px solid var(--border);
+  font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.hydro-bal-chip.ok { border-color: rgba(16, 185, 129, 0.4); }
+.hydro-bal-chip.warn { border-color: rgba(245, 158, 11, 0.45); }
+.hydro-bal-chip.err { border-color: rgba(239, 68, 68, 0.5); }
+.hydro-advice-inline {
+  display: inline-flex; align-items: center; gap: 8px; font-size: 11px;
+  background: rgba(59, 130, 246, 0.10); border: 1px solid rgba(59, 130, 246, 0.32);
+  border-radius: 7px; padding: 4px 8px; max-width: 100%;
+}
+.hydro-advice-inline span { line-height: 1.3; }
+
+/* Ориентация швов (CORE-02), бейджи комнаты (FM-05B/FM-08), тёплая полоса и отступы стен */
+.split-orient-box {
+  margin-top: 7px; padding: 7px 8px; border-radius: 6px;
+  background: var(--surface); border: 1px solid var(--border);
+}
+.split-orient-head {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  margin-bottom: 5px; font-size: 11px; color: var(--muted);
+}
+.split-orient-switch { display: grid; grid-template-columns: repeat(3, 1fr); width: 100%; }
+.split-orient-switch button { padding: 4px 6px; font-size: 11px; text-align: center; }
+
+.room-badges { display: flex; flex-wrap: wrap; gap: 4px; margin: 0 0 7px 0; }
+.room-badge {
+  display: inline-flex; align-items: center; gap: 4px; font-size: 10.5px; font-weight: 600;
+  padding: 2px 7px; border-radius: 999px; border: 1px solid var(--border); background: var(--surface);
+  color: var(--text); max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.room-badge.info { color: #38bdf8; border-color: rgba(56, 189, 248, 0.4); background: rgba(56, 189, 248, 0.10); }
+.room-badge.accent { color: var(--accent); border-color: rgba(59, 130, 246, 0.4); background: rgba(59, 130, 246, 0.12); }
+.room-badge.warn { color: var(--warn); border-color: rgba(245, 158, 11, 0.42); background: rgba(245, 158, 11, 0.12); }
+
+.perim-actions-row { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 6px; }
+.edge-ov-fold {
+  margin-top: 8px; padding-top: 6px; border-top: 1px solid var(--border);
+  font-size: 11px; color: var(--muted);
+}
+.edge-ov-fold > summary { cursor: pointer; user-select: none; font-weight: 500; list-style-position: inside; }
+.edge-ov-fold > summary:hover { color: var(--text); }
+.edge-ov-body { margin-top: 6px; display: flex; flex-direction: column; gap: 6px; }
+.edge-ov-row { display: flex; gap: 6px; align-items: flex-end; }
+.edge-ov-list { display: flex; flex-direction: column; gap: 4px; }
+.edge-ov-item {
+  display: flex; align-items: center; justify-content: space-between; gap: 6px;
+  padding: 3px 7px; border-radius: 5px; background: var(--surface); border: 1px solid var(--border);
+  font-size: 11px; color: var(--text);
+}
+
+.warm-band-box {
+  margin-top: 7px; padding-top: 7px; border-top: 1px dashed rgba(245, 158, 11, 0.35);
+}
+.warm-band-params { margin-top: 6px; }
+
+.hyd-sub-q8 { font-size: 10px; color: var(--muted); white-space: nowrap; line-height: 1.25; }
+.hyd-sub-perim { font-size: 10px; color: #fb923c; font-weight: 500; white-space: nowrap; line-height: 1.25; }
+.pane-header .row-gap { flex-wrap: wrap; justify-content: flex-end; }
+
+/* Компактная таблица гидравлики: все 18 столбцов помещаются в 1440px без горизонтального скролла */
+.data-table.compact-hydro { font-size: 11px; }
+.data-table.compact-hydro th { padding: 5px 5px; line-height: 1.2; white-space: normal; }
+.data-table.compact-hydro td { padding: 4px 5px; }
+
+/* Аккуратные ширины контролов в таблице «Помещения и тепло» без обрезания select */
+#roomsTable select[data-f="coveringPresetId"] { min-width: 175px; }
+#roomsTable select[data-f="pitchMm"] { min-width: 88px; }
+#roomsTable select[data-f="collectorId"] { min-width: 78px; }
+#roomsTable select[data-f="heatLossMode"] { min-width: 64px; }
+#roomsTable input[data-f="heatLossValue"] { width: 62px; }
+#roomsTable input[data-f="indoorTempC"] { width: 48px; }
+#roomsTable input[data-f="forcedCircuitCount"] { width: 52px; }

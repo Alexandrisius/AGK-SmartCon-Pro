@@ -93,6 +93,8 @@
       this.thermalByRoom = {};
       this.roomSettings = {};
       this.perimeterZonesByRoom = {};
+      this.heatedByTransitsRoomIds = [];
+      this.pocketRoomIds = [];
       this.selectedRoomId = null;
       this.selectedCollectorId = null;
       this.selectedExclusion = null;
@@ -450,6 +452,8 @@
       this.thermalByRoom = data.thermalByRoom || {};
       this.roomSettings = data.roomSettings || {};
       this.perimeterZonesByRoom = data.perimeterZonesByRoom || {};
+      this.heatedByTransitsRoomIds = data.heatedByTransitsRoomIds || [];
+      this.pocketRoomIds = data.pocketRoomIds || [];
       this.selectedRoomId = data.selectedRoomId || null;
       this.selectedCollectorId = data.selectedCollectorId || null;
       this.selectedExclusion = data.selectedExclusion || null;
@@ -722,8 +726,11 @@
               const align = Math.abs(d.axis.x * rx + d.axis.y * ry);
               if (align < 0.99 || perp > (d.wallThicknessMm || 0) + 2) continue;
               const sDoor = (dMidX - a.x) * rx + (dMidY - a.y) * ry;
-              const dHalf = (d.spanEndMm - d.spanStartMm) * 0.5;
-              blocked.push({ lo: sDoor - dHalf, hi: sDoor + dHalf });
+              const dHalf = Math.abs(d.spanEndMm - d.spanStartMm) * 0.5;
+              const lo = sDoor - dHalf;
+              const hi = sDoor + dHalf;
+              if (hi <= 0 || lo >= pr.len) continue;
+              blocked.push({ lo: Math.max(0, lo), hi: Math.min(pr.len, hi) });
             }
             if (blocked.some(iv => sBest + half > iv.lo + 0.5 && sBest - half < iv.hi - 0.5)) {
               blocked.sort((u, v) => u.lo - v.lo);
@@ -931,6 +938,14 @@
       el('rect', { x: 0, y: 0, width: 120, height: 120, fill: 'rgba(249,115,22,0.14)' }, patPerim);
       el('line', { x1: 0, y1: 0, x2: 0, y2: 120, stroke: 'rgba(249,115,22,0.38)', 'stroke-width': 18 }, patPerim);
 
+      // Штриховка проходных комнат/карманов, обогреваемых транзитными магистралями (FM-05B).
+      const patTransitHeat = el('pattern', {
+        id: 'fhTransitHeatHatch', width: 150, height: 150,
+        patternUnits: 'userSpaceOnUse', patternTransform: 'rotate(-45)'
+      }, defs);
+      el('rect', { x: 0, y: 0, width: 150, height: 150, fill: 'rgba(56,189,248,0.09)' }, patTransitHeat);
+      el('line', { x1: 0, y1: 0, x2: 0, y2: 150, stroke: 'rgba(56,189,248,0.30)', 'stroke-width': 18 }, patTransitHeat);
+
       const roomsGroup = el('g', { id: 'layer-rooms' }, this.svg);
       const perimGroup = el('g', { id: 'layer-perimeter', 'pointer-events': 'none' }, this.svg);
       const issuesGroup = el('g', { id: 'layer-issues', 'pointer-events': 'none' }, this.svg);
@@ -944,14 +959,20 @@
       this._perimLayerEl = perimGroup;
       this._perimHandlesLayerEl = perimHandlesGroup;
 
-      // 1. Помещения (с кликом и опциональной тепловой картой).
+      // 1. Помещения (с кликом, опциональной тепловой картой и подсветкой обогрева транзитами FM-05B).
+      const transitHeatedSet = new Set([...(this.heatedByTransitsRoomIds || []), ...(this.pocketRoomIds || [])]);
+      const roomNameById = {};
+      for (const r of this.rooms) roomNameById[r.roomId] = r.name || r.roomId;
       for (const r of this.rooms) {
         const selected = r.roomId === this.selectedRoomId;
         const th = this.thermalByRoom[r.roomId];
         const rs = this.roomSettings[r.roomId];
+        const isTransitHeated = transitHeatedSet.has(r.roomId);
         let fill = selected ? 'var(--room-selected)' : 'var(--room-fill)';
         if (this.options.thermalMap && th && rs && rs.isHeated !== false) {
           fill = tempToColor(th.floorAvgTempC);
+        } else if (isTransitHeated) {
+          fill = 'url(#fhTransitHeatHatch)';
         } else if (rs && rs.isHeated === false) {
           fill = 'rgba(148,163,184,0.08)';
         }
@@ -1026,12 +1047,21 @@
         if (!wp || !wp.centerPoint) continue;
         const cx = wp.centerPoint.x;
         const cy = -wp.centerPoint.y;
-        el('circle', {
+        const cEl = el('circle', {
           cx, cy, r: Math.max(45, (wp.sleeveDiameterMm || 25) * 1.4),
           fill: 'rgba(239,68,68,0.28)',
           stroke: '#ef4444',
-          'stroke-width': 22
+          'stroke-width': 22,
+          cursor: 'help'
         }, doorsGroup);
+        const nameA = roomNameById[wp.roomA] || wp.roomA || '?';
+        const nameB = roomNameById[wp.roomB] || wp.roomB || '?';
+        const branch = wp.isSupply ? 'подача' : 'обратка';
+        const dia = Math.round(wp.sleeveDiameterMm || 25);
+        const wallT = Math.round(wp.wallThicknessMm || 0);
+        const tit = el('title', null, cEl);
+        tit.textContent = `Проходная гильза Ø${dia} мм · ${nameA} ↔ ${nameB} · контур #${(wp.circuitIndex || 0) + 1} (${branch})` +
+          (wallT > 0 ? ` · стена ${wallT} мм` : '');
       }
 
       // 3. Трубы: всегда красная подача, синяя обратка, фиолетовый разворот; пунктир — только для транзитов.
@@ -1161,7 +1191,7 @@
             'text-anchor': 'middle',
             'font-size': fontSz.toFixed(0),
             'font-weight': 600,
-            fill: '#fbbf24',
+            fill: 'var(--excl-text)',
             'paint-order': 'stroke',
             stroke: 'var(--canvas-bg)',
             'stroke-width': 45,
@@ -1265,38 +1295,52 @@
         for (const r of this.rooms) {
           const pts = r.boundary || [];
           if (pts.length === 0) continue;
-          let sx = 0, sy = 0;
-          for (const p of pts) { sx += p.x; sy += p.y; }
+          let sx = 0, sy = 0, minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+          for (const p of pts) {
+            sx += p.x; sy += p.y;
+            if (p.x < minX) minX = p.x;
+            if (p.x > maxX) maxX = p.x;
+            if (p.y < minY) minY = p.y;
+            if (p.y > maxY) maxY = p.y;
+          }
           const cx = sx / pts.length;
           const cy = -(sy / pts.length);
+          const roomW = Math.max(800, maxX - minX);
+          const roomH = Math.max(800, maxY - minY);
+          const minDim = Math.min(roomW, roomH);
+          // Адаптивный кегль подписи для узких коридоров и малых санузлов, чтобы текст не вылезал за стены.
+          const titleSz = Math.round(Math.max(125, Math.min(205, minDim * 0.085)));
+          const subSz = Math.round(Math.max(92, Math.min(148, titleSz * 0.72)));
           const th = this.thermalByRoom[r.roomId];
           const rs = this.roomSettings[r.roomId];
           const lbl = el('text', {
             x: cx, y: cy,
             'text-anchor': 'middle',
-            'font-size': 210,
+            'font-size': titleSz,
             'font-weight': 600,
             fill: 'var(--text)',
             'paint-order': 'stroke',
             stroke: 'var(--canvas-bg)',
-            'stroke-width': 70,
+            'stroke-width': Math.round(titleSz * 0.34),
             'pointer-events': 'none'
           }, labelsGroup);
           lbl.textContent = (r.name || r.roomId).replace(/\s+\d+$/, '');
 
           const sub = el('text', {
-            x: cx, y: cy + 230,
+            x: cx, y: cy + Math.round(titleSz * 1.12),
             'text-anchor': 'middle',
-            'font-size': 155,
+            'font-size': subSz,
             fill: 'var(--muted)',
             'paint-order': 'stroke',
             stroke: 'var(--canvas-bg)',
-            'stroke-width': 55,
+            'stroke-width': Math.round(subSz * 0.36),
             'pointer-events': 'none'
           }, labelsGroup);
-          const extra = rs && rs.isHeated === false
-            ? 'без контура'
-            : (th ? `${r.areaM2.toFixed(1)} м² · p=${Math.round((th.selectedPitchMm > 0 ? th.selectedPitchMm : (rs ? rs.pitchMm : 250)))} · ${th.floorAvgTempC.toFixed(1)}°C` : `${r.areaM2.toFixed(1)} м²`);
+          const extra = transitHeatedSet.has(r.roomId)
+            ? `${r.areaM2.toFixed(1)} м² · транзиты`
+            : (rs && rs.isHeated === false
+                ? 'без контура'
+                : (th ? `${r.areaM2.toFixed(1)} м² · p=${Math.round((th.selectedPitchMm > 0 ? th.selectedPitchMm : (rs ? rs.pitchMm : 250)))} · ${th.floorAvgTempC.toFixed(1)}°C` : `${r.areaM2.toFixed(1)} м²`));
           sub.textContent = extra;
         }
       }
@@ -1450,6 +1494,13 @@
 
       const ccwSign = polygonSignedArea(pts) >= 0 ? 1 : -1;
       const widthMap = this._getEdgeWidthMap(room.roomId, dragOverride);
+      const exteriorSet = new Set(Array.isArray(room.exteriorEdgeIndices) ? room.exteriorEdgeIndices : []);
+      const ovOffsetMap = new Map();
+      if (Array.isArray(rs.edgeOverrideOffsets)) {
+        for (const ov of rs.edgeOverrideOffsets) {
+          if (ov && ov.offsetMm >= 50) ovOffsetMap.set(ov.edgeIndex, ov.offsetMm);
+        }
+      }
 
       for (let i = 0; i < pts.length; i++) {
         const a = pts[i], b = pts[(i + 1) % pts.length];
@@ -1459,6 +1510,34 @@
         const tx = dx / len, ty = dy / len;
         const inNx = -ty * ccwSign, inNy = tx * ccwSign;
         const activeW = widthMap.get(i) || 0;
+        const isExt = exteriorSet.has(i);
+        const ovMm = ovOffsetMap.get(i) || 0;
+
+        // Подсвечиваем наружные стены выделенного помещения тонкой акцентной линией (подсказка для FM-04).
+        if (isExt) {
+          el('line', {
+            x1: a.x, y1: -a.y, x2: b.x, y2: -b.y,
+            stroke: '#38bdf8',
+            'stroke-width': 78,
+            'stroke-opacity': 0.55,
+            'stroke-linecap': 'round',
+            'pointer-events': 'none'
+          }, perimGroup);
+        }
+
+        // Визуализация индивидуального отступа трубы от стены (OverrideOffsetMm, например под конвектор).
+        if (ovMm >= 50) {
+          el('line', {
+            x1: a.x + inNx * ovMm, y1: -(a.y + inNy * ovMm),
+            x2: b.x + inNx * ovMm, y2: -(b.y + inNy * ovMm),
+            stroke: '#60a5fa',
+            'stroke-width': 24,
+            'stroke-dasharray': '70 45',
+            'stroke-opacity': 0.85,
+            'pointer-events': 'none'
+          }, perimGroup);
+        }
+
         const isDragged = dragOverride && dragOverride.roomId === room.roomId && dragOverride.edgeIndex === i;
         const isSelEdge = this.selectedPerimEdge && this.selectedPerimEdge.roomId === room.roomId && this.selectedPerimEdge.edgeIndex === i;
         const offsetMm = activeW > 150 ? activeW : 90;
@@ -1471,6 +1550,9 @@
           cursor: curCursor,
           'data-perim-edge': i
         }, handlesGroup);
+        const hTitle = el('title', null, gH);
+        hTitle.textContent = (isExt ? 'Наружная стена' : `Стена #${i + 1}`) +
+          (activeW > 150 ? ` · рант ${Math.round(activeW)} мм (потяните для изменения)` : ' · потяните внутрь для рантовой зоны');
 
         // Невидимая увеличенная зона захвата, чтобы по ручке было легко попасть мышью.
         el('circle', {
@@ -1478,13 +1560,13 @@
           fill: 'transparent'
         }, gH);
 
-        // Аккуратная таблетка-ручка вдоль ребра (оранжевая — рант активен, приглушённая — можно вытянуть).
+        // Аккуратная таблетка-ручка вдоль ребра (оранжевая — рант активен, голубая обводка — наружная стена).
         el('rect', {
           x: -155, y: -42, width: 310, height: 84, rx: 42,
           transform: `translate(${midX.toFixed(1)}, ${(-midY).toFixed(1)}) rotate(${angleDeg.toFixed(2)})`,
           fill: activeW > 150 || isDragged ? '#f97316' : 'rgba(15,23,42,0.82)',
-          stroke: isSelEdge || isDragged ? '#fef08a' : (activeW > 150 ? '#fff7ed' : 'rgba(249,115,22,0.72)'),
-          'stroke-width': isSelEdge || isDragged ? 26 : 18
+          stroke: isSelEdge || isDragged ? '#fef08a' : (activeW > 150 ? '#fff7ed' : (isExt ? '#38bdf8' : 'rgba(249,115,22,0.72)')),
+          'stroke-width': isSelEdge || isDragged ? 26 : (isExt ? 24 : 18)
         }, gH);
 
         // Маленькая стрелка внутрь помещения — визуальная подсказка «потяни от стены».

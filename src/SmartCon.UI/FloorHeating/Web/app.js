@@ -114,7 +114,8 @@
         if (lic.active) {
           badge.className = 'btn lic-badge ok';
           const exp = formatLicenseExpiry(lic.expiresUtc);
-          badge.textContent = exp ? `✓ Лицензия до ${exp}` : '✓ Лицензия активна';
+          badge.textContent = exp ? `✓ до ${exp}` : '✓ Лицензия';
+          badge.title = exp ? `Лицензия SmartCon Тёплый пол активна до ${exp}` : 'Лицензия активна';
         } else {
           badge.className = 'btn lic-badge locked';
           badge.textContent = lic.error === 'LICENSE_EXPIRED' ? '🔒 Истекла' : '🔒 Активировать';
@@ -456,7 +457,8 @@
         returnTempC: 35,
         heatCarrier: 'Water',
         loopValveKv: 1.2,
-        manifoldBranchKv: 0
+        manifoldBranchKv: 0,
+        allowRearWallExit: false
       });
       state.selectedCollectorId = cid;
       setPlacingMode(false);
@@ -580,7 +582,20 @@
     document.getElementById('chkLimitDp').checked = s.limitLoopByPressureDrop !== false;
     document.getElementById('inpMaxDp').value = String(Math.round(s.maxLoopPressureDropKpa || 20));
     document.getElementById('inpMaxDp').disabled = s.limitLoopByPressureDrop === false;
-    document.getElementById('chkWallPenetration').checked = s.allowWallPenetrationFallback !== false;
+    const selSpread = document.getElementById('selMaxSpread');
+    if (selSpread) selSpread.value = s.maxAllowedSpreadPct != null ? String(Math.round(s.maxAllowedSpreadPct)) : '';
+    const selBend = document.getElementById('selBendMode');
+    if (selBend) selBend.value = s.bendMode === 'Jig3d' ? 'Jig3d' : 'Manual5d';
+    const penOn = s.allowWallPenetrationFallback !== false;
+    document.getElementById('chkWallPenetration').checked = penOn;
+    const penWrap = document.getElementById('wallPenParamsWrap');
+    if (penWrap) penWrap.style.display = penOn ? '' : 'none';
+    const inpClr = document.getElementById('inpPenClearance');
+    if (inpClr) inpClr.value = String(Math.round(parseNumOr(s.minWallEdgeClearanceMm, 150)));
+    const inpPitch = document.getElementById('inpPenPitch');
+    if (inpPitch) inpPitch.value = String(Math.round(parseNumOr(s.wallPenetrationPitchMm, 75)));
+    const inpSleeve = document.getElementById('inpPenSleeve');
+    if (inpSleeve) inpSleeve.value = s.wallPenetrationSleeveDiameterMm != null ? String(Math.round(s.wallPenetrationSleeveDiameterMm)) : '';
 
     document.querySelectorAll('#routingModeSwitch button').forEach(b => {
       b.classList.toggle('active', b.dataset.mode === s.routingMode);
@@ -793,15 +808,32 @@
 
     const licenseLocked = Boolean(c.licenseErrorCode && c.licenseErrorCode.startsWith('LICENSE_'));
     const kind = c.coreSuccess ? (c.isFullyRigid || licenseLocked ? 'ok' : 'warn') : 'err';
+    const cs = c.cacheStats;
+    const cacheTag = cs && cs.totalHits > 0 ? ' · ⚡' : '';
     const label = c.coreSuccess
       ? (licenseLocked
-          ? `${c.calcTimeMs.toFixed(0)} мс · превью готово (построение по лицензии)`
-          : `${c.calcTimeMs.toFixed(0)} мс · ${c.hydraulics.length} конт.${c.isFullyRigid ? ' · жёсткая сборка' : ''}`)
+          ? `${c.calcTimeMs.toFixed(0)} мс · превью (лицензия)${cacheTag}`
+          : `${c.calcTimeMs.toFixed(0)} мс · ${c.hydraulics.length} конт.${c.isFullyRigid ? ' · ✓' : ''}${cacheTag}`)
+      : `Замечания (${c.calcTimeMs.toFixed(0)} мс)`;
+    const fullFooterLabel = c.coreSuccess
+      ? (licenseLocked
+          ? `${c.calcTimeMs.toFixed(0)} мс · превью готово (построение по лицензии)${cs && cs.totalHits > 0 ? ' · ⚡ кэш' : ''}`
+          : `${c.calcTimeMs.toFixed(0)} мс · ${c.hydraulics.length} конт.${c.isFullyRigid ? ' · жёсткая сборка' : ''}${cs && cs.totalHits > 0 ? ' · ⚡ кэш' : ''}`)
       : `Замечания (${c.calcTimeMs.toFixed(0)} мс)`;
     setStatus(c.statusMessage || label, kind);
+    if (!c.statusMessage) {
+      document.getElementById('footerInfo').textContent = fullFooterLabel;
+    }
+    const pill = document.getElementById('statusPill');
+    if (pill) {
+      pill.title = cs
+        ? `Инкрементальный кэш FM-07: хитов ${cs.totalHits}, промахов ${cs.totalMisses} (L0=${cs.l0Hits}, L1=${cs.l1Hits}, L2=${cs.l2Hits}, L3=${cs.l3Hits}, L5=${cs.l5Hits})`
+        : '';
+    }
 
     renderDiagnostics();
     renderCollectors();
+    renderBalanceAdvice();
     renderInspector();
     renderRoomsTable();
     renderHydraulicsTable();
@@ -884,11 +916,39 @@
     return { roomIds: Array.from(roomIds), points };
   }
 
+  /** Находит roomId по координате (мм) с помощью ray-casting (для сопоставления диагностик в stealth-DLL без текста). */
+  function findRoomIdByLocation(pt) {
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return null;
+    const px = pt.x, py = pt.y;
+    for (const r of (state.rooms || [])) {
+      const pts = r.boundary || [];
+      if (pts.length < 3) continue;
+      let inside = false;
+      for (let i = 0, j = pts.length - 1; i < pts.length; j = i++) {
+        const xi = pts[i].x, yi = pts[i].y, xj = pts[j].x, yj = pts[j].y;
+        const hit = ((yi > py) !== (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi) || 1e-9) + xi);
+        if (hit) inside = !inside;
+      }
+      if (inside) return r.roomId;
+    }
+    return null;
+  }
+
   function syncViewer() {
     const thMap = {};
     if (state.lastCompute && state.lastCompute.thermalResults) {
       for (const t of state.lastCompute.thermalResults) thMap[t.roomId] = t;
     }
+    const pocketRoomSet = new Set();
+    for (const d of (state.lastCompute?.diagnostics || [])) {
+      if (d && d.code === 'CORRIDOR_POCKET_HEATED_BY_TRANSITS') {
+        const matches = String(d.message || '').match(/R_\d+_\d+/g) || [];
+        for (const rid of matches) pocketRoomSet.add(rid);
+        const byLoc = findRoomIdByLocation(d.location);
+        if (byLoc) pocketRoomSet.add(byLoc);
+      }
+    }
+    const pocketRoomIds = Array.from(pocketRoomSet);
     viewer.setData({
       rooms: state.rooms,
       doors: state.doors,
@@ -899,6 +959,8 @@
       thermalByRoom: thMap,
       roomSettings: state.settings ? state.settings.rooms : {},
       perimeterZonesByRoom: state.lastCompute ? (state.lastCompute.perimeterZonesByRoom || {}) : {},
+      heatedByTransitsRoomIds: state.lastCompute ? (state.lastCompute.heatedByTransitsRoomIds || []) : [],
+      pocketRoomIds,
       selectedRoomId: state.selectedRoomId,
       selectedCollectorId: state.selectedCollectorId,
       selectedExclusion: state.selectedExclusion,
@@ -918,12 +980,25 @@
     document.getElementById('collectorsCount').textContent = String(cols.length);
     list.innerHTML = '';
 
+    const balByCol = new Map();
+    for (const cb of (state.lastCompute?.balanceAdvice?.collectors || [])) {
+      if (cb && cb.collectorId) balByCol.set(String(cb.collectorId).toUpperCase(), cb);
+    }
+
     cols.forEach((col, idx) => {
       const colRoom = state.rooms.find(r => r.roomId === col.roomId);
       const colRoomLabel = colRoom ? colRoom.name : col.roomId;
       const cap = col.maxCircuits || 12;
       const factCircuits = (state.lastCompute?.hydraulics || []).filter(h => String(h.collectorId || '').toUpperCase() === String(col.collectorId || '').toUpperCase()).length;
       const overStd = cap > 12 || factCircuits > 12;
+      const bal = balByCol.get(String(col.collectorId || '').toUpperCase());
+      const balCls = !bal ? '' : (bal.spreadPct <= 15 ? 'ok' : (bal.spreadPct <= 30 ? 'warn' : 'err'));
+      const balHtml = bal && bal.circuitCount > 1
+        ? `<div class="col-balance-row ${balCls}" title="Межкомнатный баланс контуров на коллекторе (CORE-06): мин / медиана / макс длина">
+            <span>${bal.minLengthM.toFixed(0)} / <b>${bal.medianLengthM.toFixed(0)}</b> / ${bal.maxLengthM.toFixed(0)} м</span>
+            <b>±${bal.spreadPct.toFixed(0)}%</b>
+          </div>`
+        : '';
       const card = document.createElement('div');
       card.className = 'collector-card' + (col.collectorId === state.selectedCollectorId ? ' active' : '');
       card.innerHTML = `
@@ -945,9 +1020,14 @@
             ${HEAT_CARRIERS.map(hc => `<option value="${hc.id}" ${(col.heatCarrier || 'Water') === hc.id ? 'selected' : ''}>${escapeHtml(hc.label)}</option>`).join('')}
           </select>
         </label>
+        <label class="chk" style="margin-top:6px;" title="Разрешить вывод труб назад сквозь перегородку за тыльной стенкой стенового шкафа (Uponor Ch. 5)">
+          <input type="checkbox" data-f="allowRearWallExit" ${col.allowRearWallExit ? 'checked' : ''}>
+          <span>Вывод назад через перегородку</span>
+        </label>
+        ${balHtml}
         <div class="col-note ${overStd ? 'warn' : ''}">${col.linkedElementId ? '<span class="status-ok">🔗 Привязан к Revit</span> · ' : ''}${factCircuits > 0 ? `Занято ${factCircuits} из ${cap} конт.` : `До ${cap} конт.`}${overStd ? ' · лучше добавить 2-й коллектор' : ''}</div>`;
       card.addEventListener('click', (e) => {
-        if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON' || e.target.tagName === 'SELECT') return;
+        if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON' || e.target.tagName === 'SELECT' || e.target.closest('label')) return;
         state.selectedCollectorId = col.collectorId;
         renderCollectors();
         syncViewer();
@@ -958,7 +1038,13 @@
           scheduleCompute(60, { suppressAnim: true });
         });
       });
-      card.querySelectorAll('input').forEach(inp => {
+      card.querySelectorAll('input[type="checkbox"][data-f="allowRearWallExit"]').forEach(chk => {
+        chk.addEventListener('change', () => {
+          col.allowRearWallExit = chk.checked;
+          scheduleCompute(40);
+        });
+      });
+      card.querySelectorAll('input[type="number"]').forEach(inp => {
         inp.addEventListener('change', () => {
           const defVal = inp.dataset.f === 'supplyTempC' ? 42 : inp.dataset.f === 'returnTempC' ? 35 : inp.dataset.f === 'loopValveKv' ? 1.2 : 12;
           const val = parseNumOr(inp.value, defVal);
@@ -1013,6 +1099,113 @@
     });
   }
 
+  /** Применяет одну рекомендацию советника балансировки коллектора (CORE-06) в 1 клик. */
+  function applyBalanceSuggestion(s) {
+    if (!s || !s.roomId || !state.settings) return;
+    const rs = ensureRoomSetting(s.roomId);
+    const kind = String(s.kind || '');
+    if (kind === 'MergeWithAdjacentRoom' || kind === '0') {
+      rs.continueFromParentCircuit = true;
+      rs.continueFromRoomId = s.targetRoomId || null;
+    } else if (kind === 'ReducePitch' || kind === '1') {
+      rs.autoPitch = false;
+      rs.pitchMm = Math.max(50, Math.round(s.suggestedPitchMm || 150));
+    } else if (kind === 'IncreaseCircuitCount' || kind === '2') {
+      const actualCnt = (state.lastCompute?.hydraulics || []).filter(h => h.roomId === s.roomId).length;
+      const baseCnt = rs.forcedCircuitCount || actualCnt || 1;
+      rs.forcedCircuitCount = Math.min(120, baseCnt + 1);
+    } else if (kind === 'MoveBoundaryRoomToCollector' || kind === '3') {
+      if (s.targetCollectorId) rs.collectorId = s.targetCollectorId;
+    }
+    state.selectedRoomId = s.roomId;
+    renderInspector();
+    renderRoomsTable();
+    scheduleCompute(20);
+  }
+
+  /** Отрисовывает блок рекомендаций советника балансировки CORE-06 в инспекторе и на вкладке «Гидравлика». */
+  function renderBalanceAdvice() {
+    const advice = state.lastCompute?.balanceAdvice;
+    const suggestions = advice && Array.isArray(advice.suggestions) ? advice.suggestions : [];
+    const colSummaries = advice && Array.isArray(advice.collectors) ? advice.collectors : [];
+
+    const box = document.getElementById('balanceAdviceBox');
+    const listEl = document.getElementById('balanceAdviceList');
+    const cntEl = document.getElementById('balanceAdviceCount');
+    if (box && listEl) {
+      if (suggestions.length === 0) {
+        box.style.display = 'none';
+      } else {
+        box.style.display = '';
+        if (cntEl) cntEl.textContent = String(suggestions.length);
+        listEl.innerHTML = '';
+        suggestions.slice(0, 6).forEach((s) => {
+          const card = document.createElement('div');
+          card.className = 'advice-card';
+          const gain = Number(s.estimatedSpreadReductionPct || 0);
+          card.innerHTML = `
+            <div class="advice-text">${escapeHtml(s.reason || 'Оптимизировать баланс контуров')}</div>
+            <div class="advice-foot">
+              <span class="advice-gain">${gain > 0.05 ? `−${gain.toFixed(1)}% разброс` : 'Улучшение баланса'}</span>
+              <button type="button" class="btn sm primary">Применить</button>
+            </div>`;
+          card.querySelector('button').onclick = () => applyBalanceSuggestion(s);
+          listEl.appendChild(card);
+        });
+      }
+    }
+
+    const hydroBar = document.getElementById('hydroBalanceBanner');
+    if (hydroBar) {
+      const multiCols = colSummaries.filter(c => c && c.circuitCount > 1);
+      if (multiCols.length === 0 && suggestions.length === 0) {
+        hydroBar.style.display = 'none';
+      } else {
+        hydroBar.style.display = '';
+        hydroBar.innerHTML = '';
+        multiCols.forEach((cb) => {
+          const cls = cb.spreadPct <= 15 ? 'ok' : (cb.spreadPct <= 30 ? 'warn' : 'err');
+          const chip = document.createElement('span');
+          chip.className = 'hydro-bal-chip ' + cls;
+          chip.innerHTML = `<b>${escapeHtml(cb.collectorId)}</b> ${cb.minLengthM.toFixed(0)} / ${cb.medianLengthM.toFixed(0)} / ${cb.maxLengthM.toFixed(0)} м · <b>±${cb.spreadPct.toFixed(0)}%</b>`;
+          hydroBar.appendChild(chip);
+        });
+        if (suggestions.length > 0) {
+          const top = suggestions[0];
+          const inline = document.createElement('div');
+          inline.className = 'hydro-advice-inline';
+          inline.innerHTML = `<span>${escapeHtml(top.reason || '')}</span><button type="button" class="btn sm primary">Применить</button>`;
+          inline.querySelector('button').onclick = () => applyBalanceSuggestion(top);
+          hydroBar.appendChild(inline);
+        }
+      }
+    }
+  }
+
+  /** Включает рантовую зону 600 мм (шаг 100/50 мм) на всех наружных стенах указанного помещения. */
+  function applyPerimeterToExteriorEdges(roomId) {
+    const room = state.rooms.find(r => r.roomId === roomId);
+    if (!room || !Array.isArray(room.exteriorEdgeIndices) || room.exteriorEdgeIndices.length === 0) return false;
+    const rs = ensureRoomSetting(roomId);
+    if (!rs.isHeated) return false;
+    const th = state.lastCompute?.thermalResults?.find(t => t.roomId === roomId);
+    const effMainPitch = (th && th.selectedPitchMm > 0) ? th.selectedPitchMm : (rs.pitchMm || 250);
+    const safePitch = effMainPitch <= 100 ? 50 : Math.min(100, effMainPitch - 50);
+    if (!Array.isArray(rs.edgePerimeterZones)) rs.edgePerimeterZones = [];
+    const byEdge = new Map(rs.edgePerimeterZones.filter(e => e && e.widthMm > 150).map(e => [e.edgeIndex, e]));
+    let added = false;
+    for (const ei of room.exteriorEdgeIndices) {
+      if (!byEdge.has(ei)) {
+        rs.edgePerimeterZones.push({ edgeIndex: ei, widthMm: 600, pitchMm: safePitch, mode: null, outerOffsetMm: null });
+        added = true;
+      }
+    }
+    if (added && state.lastCompute && state.lastCompute.perimeterZonesByRoom) {
+      delete state.lastCompute.perimeterZonesByRoom[roomId];
+    }
+    return added;
+  }
+
   /** Справочник категорий пребывания помещений по СП 60.13330.2020 (п. 14.18) и ГОСТ 30494-2011 (табл. 1). */
   const OCCUPANCY_META = {
     Permanent: { short: 'Пост.', label: 'Постоянное пребывание (СП 60: t_п.ср ≤ 29 °C, ось ≤ 35 °C)', cls: 'occ-perm', q: 80, tAir: 20, tFloor: 29, heated: true },
@@ -1054,13 +1247,17 @@
         manualExclusions: [],
         perimeterZoneMode: 'AnisotropicSpiral',
         perimeterSupplyFirst: true,
-        edgePerimeterZones: []
+        edgePerimeterZones: [],
+        splitOrientation: 'Auto',
+        edgeOverrideOffsets: []
       };
     }
     const existing = state.settings.rooms[roomId];
     if (!existing.perimeterZoneMode) existing.perimeterZoneMode = 'AnisotropicSpiral';
     if (existing.perimeterSupplyFirst === undefined || existing.perimeterSupplyFirst === null) existing.perimeterSupplyFirst = true;
     if (!Array.isArray(existing.edgePerimeterZones)) existing.edgePerimeterZones = [];
+    if (!existing.splitOrientation) existing.splitOrientation = 'Auto';
+    if (!Array.isArray(existing.edgeOverrideOffsets)) existing.edgeOverrideOffsets = [];
     return existing;
   }
 
@@ -1088,25 +1285,82 @@
     const thTransitOnly = !rs.isHeated && th && (th.transitHeatGainUpWatts > 0.5 || th.transitPipeLengthInRoomM > 0.1) ? th : null;
     const covOpts = state.coveringPresets.map(p =>
       `<option value="${escapeHtml(p.id)}" ${p.id === rs.coveringPresetId ? 'selected' : ''}>${escapeHtml(p.name)} (${Number(p.thermalResistance).toFixed(3)})</option>`).join('');
-    const colOpts = `<option value="" ${!rs.collectorId ? 'selected' : ''}>Авто</option>` +
+    const factCol = state.lastCompute?.roomCollectorIds?.[room.roomId] || null;
+    const autoColLabel = !rs.collectorId && factCol ? `Авто (${factCol})` : 'Авто';
+    const colOpts = `<option value="" ${!rs.collectorId ? 'selected' : ''}>${escapeHtml(autoColLabel)}</option>` +
       state.settings.collectors.map(c => `<option value="${escapeHtml(c.collectorId)}" ${rs.collectorId === c.collectorId ? 'selected' : ''}>${escapeHtml(c.collectorId)}</option>`).join('');
 
     const adjRooms = getAdjacentRooms(room.roomId);
+    const hasExplicitParent = rs.continueFromRoomId && !adjRooms.some(ar => ar.roomId === rs.continueFromRoomId);
+    const extraParentOpt = hasExplicitParent
+      ? `<option value="${escapeHtml(rs.continueFromRoomId)}" selected>${escapeHtml(state.rooms.find(r => r.roomId === rs.continueFromRoomId)?.name || rs.continueFromRoomId)}</option>`
+      : '';
     const adjOpts = `<option value="" ${!rs.continueFromRoomId ? 'selected' : ''}>Авто (по дереву коллектора)</option>` +
-      adjRooms.map(ar => `<option value="${escapeHtml(ar.roomId)}" ${rs.continueFromRoomId === ar.roomId ? 'selected' : ''}>${escapeHtml(ar.name)}</option>`).join('');
+      adjRooms.map(ar => `<option value="${escapeHtml(ar.roomId)}" ${rs.continueFromRoomId === ar.roomId ? 'selected' : ''}>${escapeHtml(ar.name)}</option>`).join('') +
+      extraParentOpt;
+
+    const roomCircuitsCount = (state.lastCompute?.hydraulics || []).filter(h => h.roomId === room.roomId).length;
+    const spreadMetric = state.lastCompute?.roomSpreadMetrics?.[room.roomId] || null;
+    const continuedFromId = state.lastCompute?.continuedRooms?.[room.roomId] || null;
+    const continuedChildren = state.lastCompute?.continuedChildrenByRoom?.[room.roomId] || [];
+    const isHeatedByTransits = (state.lastCompute?.heatedByTransitsRoomIds || []).includes(room.roomId);
+    const heatingAreaCount = state.lastCompute?.heatingAreaCountByRoom?.[room.roomId] || 0;
+    const diagsAll = state.lastCompute?.diagnostics || [];
+    const hasSplitFallback = Boolean(rs.splitOrientation && rs.splitOrientation !== 'Auto') &&
+      diagsAll.some(d => {
+        if (!d || d.code !== 'SPLIT_ORIENTATION_FALLBACK') return false;
+        const msg = String(d.message || '');
+        const hasIds = /R_\d+_\d+/.test(msg);
+        const byLoc = findRoomIdByLocation(d.location);
+        if (hasIds) return msg.includes(room.roomId);
+        if (byLoc) return byLoc === room.roomId;
+        return true;
+      });
+    const hasColReassigned = diagsAll.some(d => {
+      if (!d || d.code !== 'COLLECTOR_REASSIGNED') return false;
+      const msg = String(d.message || '');
+      return msg.includes(room.roomId) || findRoomIdByLocation(d.location) === room.roomId;
+    });
+
+    const roomBadges = [];
+    if (continuedFromId) {
+      const parentName = state.rooms.find(r => r.roomId === continuedFromId)?.name || continuedFromId;
+      roomBadges.push(`<span class="room-badge accent" title="Помещение обогревается продолжением контура родительской комнаты">↳ Из «${escapeHtml(parentName)}»</span>`);
+    }
+    if (continuedChildren.length > 0) {
+      const chNames = continuedChildren.map(cid => state.rooms.find(r => r.roomId === cid)?.name || cid).join(', ');
+      roomBadges.push(`<span class="room-badge accent" title="Контур этого помещения продлён в смежные: ${escapeHtml(chNames)}">↪ Включает: ${escapeHtml(chNames)}</span>`);
+    }
+    if (isHeatedByTransits) {
+      roomBadges.push('<span class="room-badge info" title="Помещение обогревается распущенными транзитными трубами (FM-05B)">≈ Обогрев транзитами</span>');
+    }
+    if (heatingAreaCount > 1) {
+      roomBadges.push(`<span class="room-badge info" title="Пол разделён на ${heatingAreaCount} связные области укладки">Зон: ${heatingAreaCount}</span>`);
+    }
+    if (hasColReassigned && factCol) {
+      roomBadges.push(`<span class="room-badge warn" title="Ядро автоматически перенесло пограничную комнату на другой коллектор для разгрузки">⇄ Автоперенос → ${escapeHtml(factCol)}</span>`);
+    }
+    const roomBadgesHtml = roomBadges.length > 0 ? `<div class="room-badges">${roomBadges.join('')}</div>` : '';
 
     const occKey = resolveRoomOccupancy(room, rs);
     const occMeta = OCCUPANCY_META[occKey] || OCCUPANCY_META.Permanent;
     const occOpts = Object.keys(OCCUPANCY_META).map(k =>
       `<option value="${k}" ${k === occKey ? 'selected' : ''}>${escapeHtml(OCCUPANCY_META[k].short)} — ${escapeHtml(OCCUPANCY_META[k].label.split(' (')[0])}</option>`).join('');
     const autoPitchEff = thHeated && thHeated.selectedPitchMm > 0 ? Math.round(thHeated.selectedPitchMm) : Math.round(rs.pitchMm || 250);
+    const curManualPitch = Math.round(rs.pitchMm || 250);
+    const basePitchChoices = [100, 150, 200, 250, 300];
+    const pitchChoices = (!rs.autoPitch && !basePitchChoices.includes(curManualPitch) && curManualPitch >= 50)
+      ? basePitchChoices.concat([curManualPitch]).sort((a, b) => a - b)
+      : basePitchChoices;
     const pitchOpts = `<option value="auto" ${rs.autoPitch ? 'selected' : ''}>Авто (${autoPitchEff} мм)</option>` +
-      [100, 150, 200, 250, 300].map(p => `<option value="${p}" ${!rs.autoPitch && Math.round(rs.pitchMm) === p ? 'selected' : ''}>${p}</option>`).join('');
+      pitchChoices.map(p => `<option value="${p}" ${!rs.autoPitch && curManualPitch === p ? 'selected' : ''}>${p}</option>`).join('');
 
     const exclList = Array.isArray(rs.manualExclusions) ? rs.manualExclusions : [];
     const selExcl = state.selectedExclusion && state.selectedExclusion.roomId === room.roomId
       ? exclList.find(x => x.id === state.selectedExclusion.id) || null
       : null;
+    const wb = selExcl && selExcl.warmPerimeterBand ? selExcl.warmPerimeterBand : null;
+    const wbEnabled = Boolean(wb && wb.enabled);
     const exclCardHtml = selExcl ? `
       <div class="excl-card">
         <div class="excl-head">
@@ -1121,6 +1375,24 @@
           <label class="field"><span>Ширина X, мм</span><input id="inpExclW" type="number" step="50" min="250" max="15000" value="${Math.round(selExcl.widthMm)}"></label>
           <label class="field"><span>Глубина Y, мм</span><input id="inpExclH" type="number" step="50" min="250" max="15000" value="${Math.round(selExcl.heightMm)}"></label>
         </div>
+        <div class="warm-band-box">
+          <label class="chk" title="Проложить 1–4 греющие нитки вдоль наружной стены позади мебели (кухни/шкафа)">
+            <input type="checkbox" id="chkExclWarmBand" ${wbEnabled ? 'checked' : ''}>
+            <span>Тёплая полоса вдоль наружной стены</span>
+          </label>
+          ${wbEnabled ? `
+            <div class="grid3 warm-band-params">
+              <label class="field"><span>Ниток</span>
+                <input id="inpWbPipes" type="number" min="1" max="4" step="1" value="${Math.max(1, Math.min(4, Math.round(wb.pipeCount || 2)))}">
+              </label>
+              <label class="field" title="Отступ от мебели (пусто = авто)"><span>Отступ, мм</span>
+                <input id="inpWbOffset" type="number" min="50" max="500" step="25" placeholder="авто" value="${wb.exclusionOffsetMm ?? ''}">
+              </label>
+              <label class="field" title="Ширина полосы (пусто = авто)"><span>Ширина, мм</span>
+                <input id="inpWbWidth" type="number" min="150" max="1200" step="50" placeholder="авто" value="${wb.customBandWidthMm ?? ''}">
+              </label>
+            </div>` : ''}
+        </div>
       </div>` : '';
     const exclListHtml = exclList.length > 0 ? `
       <div style="margin-top:8px; padding-top:6px; border-top:1px solid var(--border);">
@@ -1129,8 +1401,9 @@
           ${exclList.map(ex => {
             const act = selExcl && selExcl.id === ex.id ? ' active' : '';
             const aM2 = ((ex.widthMm * ex.heightMm) / 1000000).toFixed(1);
+            const wbTag = ex.warmPerimeterBand && ex.warmPerimeterBand.enabled ? ' · 🔥 полоса' : '';
             return `<div class="excl-item${act}" data-sel-excl="${escapeHtml(ex.id)}">
-              <span><b>${escapeHtml(ex.label || 'Без ТП')}</b> <span class="excl-item-meta">${Math.round(ex.widthMm)}×${Math.round(ex.heightMm)} · ${aM2} м²</span></span>
+              <span><b>${escapeHtml(ex.label || 'Без ТП')}</b> <span class="excl-item-meta">${Math.round(ex.widthMm)}×${Math.round(ex.heightMm)} · ${aM2} м²${wbTag}</span></span>
               <button class="btn sm danger" data-del-excl="${escapeHtml(ex.id)}" title="Удалить">✕</button>
             </div>`;
           }).join('')}
@@ -1138,6 +1411,7 @@
       </div>` : '';
 
     // Контекстная карточка рантовой (краевой) зоны EN 1264-3 — показывается только для отапливаемых помещений.
+    const extEdges = Array.isArray(room.exteriorEdgeIndices) ? room.exteriorEdgeIndices : [];
     const perimList = Array.isArray(rs.edgePerimeterZones) ? rs.edgePerimeterZones.filter(e => e && e.widthMm > 150) : [];
     const selPerimItem = state.selectedPerimEdge && state.selectedPerimEdge.roomId === room.roomId
       ? perimList.find(e => e.edgeIndex === state.selectedPerimEdge.edgeIndex) || null
@@ -1150,6 +1424,9 @@
     const activePerimWidth = selPerimItem
       ? selPerimItem.widthMm
       : (perimList.length > 0 ? perimList[0].widthMm : 600);
+    const activePerimOuterOffset = selPerimItem
+      ? selPerimItem.outerOffsetMm
+      : (perimList.length > 0 ? perimList[0].outerOffsetMm : null);
     const perimPitchOpts = allowedPerimPitches
       .concat(allowedPerimPitches.includes(Math.round(activePerimPitch)) ? [] : [Math.round(activePerimPitch)])
       .sort((a, b) => a - b)
@@ -1160,15 +1437,19 @@
         <div class="kv-line"><span>Зоны A_R / A_A:</span><b>${thHeated.perimeterZoneAreaM2.toFixed(2)} / ${(thHeated.coreZoneAreaM2 || 0).toFixed(2)} м²</b></div>
         ${thHeated.perimeterZoneFloorAvgTempC != null ? `<div class="kv-line ${thHeated.perimeterZoneFloorAvgTempC > 35 ? 'warn-row' : ''}"><span>t_п.R / q_R⁺:</span><b>${thHeated.perimeterZoneFloorAvgTempC.toFixed(1)} °C · ${(thHeated.perimeterZoneUpwardWPerM2 || 0).toFixed(1)} Вт/м²</b></div>` : ''}
       </div>` : '';
+    const extBtnHtml = extEdges.length > 0
+      ? `<button type="button" class="btn sm" id="btnPerimAddExterior" title="Включить рантовую зону 600 мм на всех найденных наружных стенах помещения">+ На наружные стены (${extEdges.length})</button>`
+      : '';
     const perimCardHtml = rs.isHeated ? (perimList.length === 0 ? `
       <details class="perim-fold">
-        <summary>Рантовая зона (EN 1264-3)</summary>
-        <div class="perim-hint">Потяните маркер на стене этого помещения внутрь, чтобы задать краевую зону (шаг 50 мм, примагничивание к смежной стене, Alt — 1 мм, ≤ 150 мм — снять).</div>
+        <summary>Рантовая зона (EN 1264-3)${extEdges.length > 0 ? ` · наруж. стен: ${extEdges.length}` : ''}</summary>
+        <div class="perim-hint">Потяните маркер на стене помещения внутрь (голубые маркеры — наружные стены) или добавьте в 1 клик.</div>
+        ${extBtnHtml ? `<div class="perim-actions-row">${extBtnHtml}</div>` : ''}
       </details>` : `
       <div class="perim-card">
         <div class="perim-head">
           <span>Рантовая зона (EN 1264-3) · ${perimList.length} ст.</span>
-          <button type="button" class="btn sm danger" id="btnResetPerim" title="${selPerimItem ? 'Снять рант с выбранной стены' : 'Сбросить рантовые зоны в комнате'}">${selPerimItem ? 'Снять с этой стены' : 'Сбросить рант'}</button>
+          <button type="button" class="btn sm danger" id="btnResetPerim" title="${selPerimItem ? 'Снять рант с выбранной стены' : 'Сбросить рантовые зоны в комнате'}">${selPerimItem ? 'Снять со стены' : 'Сбросить'}</button>
         </div>
         <label class="field"><span>Режим укладки</span>
           <select id="insPerimMode">
@@ -1181,22 +1462,78 @@
           <label class="field"><span>Шаг ранта</span>
             <select id="insPerimPitch">${perimPitchOpts}</select>
           </label>
-          <label class="field"><span>Ширина${selPerimItem ? ` (стена #${selPerimItem.edgeIndex + 1})` : ''}, мм</span>
+          <label class="field"><span>Ширина${selPerimItem ? ` (ст. #${selPerimItem.edgeIndex + 1})` : ''}, мм</span>
             <input id="insPerimWidth" type="number" step="50" min="200" max="2000" value="${Math.round(activePerimWidth)}">
           </label>
         </div>
+        <label class="field" style="margin-top:6px;" title="Например, 350–450 мм под внутрипольный конвектор у витража"><span>Отступ от витража, мм (пусто=авто)</span>
+          <input id="insPerimOuterOffset" type="number" step="25" min="50" max="1500" placeholder="авто" value="${activePerimOuterOffset != null ? Math.round(activePerimOuterOffset) : ''}">
+        </label>
         <label class="chk" style="display:flex; width:100%; margin-top:6px;">
           <input type="checkbox" id="insPerimSupplyFirst" ${rs.perimeterSupplyFirst !== false ? 'checked' : ''}>
-          <span>Подача первой к окну</span>
+          <span>Подача первой в рантовую зону</span>
         </label>
+        ${extEdges.some(ei => !perimList.some(p => p.edgeIndex === ei)) ? `<div class="perim-actions-row">${extBtnHtml}</div>` : ''}
         ${perimMetaHtml}
       </div>`) : '';
+
+    // Индивидуальные отступы от стен (OverrideOffsetMm) — полезно под конвекторы и шахты без включения ранта.
+    const edgeCount = (room.boundary || []).length;
+    const extSet = new Set(extEdges);
+    const ovList = Array.isArray(rs.edgeOverrideOffsets) ? rs.edgeOverrideOffsets.filter(o => o && o.offsetMm >= 50) : [];
+    const edgeOvHtml = rs.isHeated && edgeCount >= 3 ? `
+      <details class="edge-ov-fold"${ovList.length > 0 ? ' open' : ''}>
+        <summary>Отступ от конкретной стены${ovList.length > 0 ? ` (${ovList.length})` : ''}</summary>
+        <div class="edge-ov-body">
+          <div class="edge-ov-row">
+            <label class="field" style="flex:1.5;"><span>Стена</span>
+              <select id="selEdgeOvIdx">
+                ${Array.from({ length: edgeCount }, (_, ei) => `<option value="${ei}">#${ei + 1}${extSet.has(ei) ? ' (наруж.)' : ''}</option>`).join('')}
+              </select>
+            </label>
+            <label class="field" style="flex:1;"><span>Отступ, мм</span>
+              <input id="inpEdgeOvMm" type="number" min="50" max="2000" step="25" placeholder="350">
+            </label>
+            <button type="button" class="btn sm" id="btnSetEdgeOv" style="height:28px;">Задать</button>
+          </div>
+          ${ovList.length > 0 ? `<div class="edge-ov-list">
+            ${ovList.map(o => `<div class="edge-ov-item">
+              <span>Стена #${o.edgeIndex + 1}${extSet.has(o.edgeIndex) ? ' (наруж.)' : ''}: <b>${Math.round(o.offsetMm)} мм</b></span>
+              <button type="button" class="btn sm danger" data-del-ov="${o.edgeIndex}" title="Убрать отступ">✕</button>
+            </div>`).join('')}
+          </div>` : ''}
+        </div>
+      </details>` : '';
+
+    // CORE-02: ручная ориентация деформационных швов для многоконтурных помещений.
+    const showSplitOrient = rs.isHeated && (roomCircuitsCount >= 2 || (rs.forcedCircuitCount || 0) >= 2);
+    const curSplitOrient = rs.splitOrientation || 'Auto';
+    const splitOrientHtml = showSplitOrient ? `
+      <div class="split-orient-box">
+        <div class="split-orient-head">
+          <span>Ориентация швов (CORE-02)</span>
+          ${hasSplitFallback ? '<span class="room-badge warn" title="Заданная ориентация деформационных швов невозможна без нарушений — ядро автоматически выбрало допустимую">Авто (откат)</span>' : ''}
+        </div>
+        <div class="segmented split-orient-switch" id="insSplitOrient">
+          <button type="button" data-orient="Auto" class="${curSplitOrient === 'Auto' ? 'active' : ''}">Авто</button>
+          <button type="button" data-orient="Horizontal" class="${curSplitOrient === 'Horizontal' ? 'active' : ''}">Гориз.</button>
+          <button type="button" data-orient="Vertical" class="${curSplitOrient === 'Vertical' ? 'active' : ''}">Верт.</button>
+        </div>
+      </div>` : '';
+
+    const singleLayerTransitHtml = state.settings.routingMode === 'SingleLayerCutout' && rs.isHeated ? `
+      <label class="chk" style="display:flex; width:100%; margin-bottom:6px;" title="В однослойной стяжке обогревать проходной коридор распущенными транзитными трубами (FM-05B)">
+        <input type="checkbox" id="insHeatByTransits" ${rs.heatByTransitsInSingleLayer ? 'checked' : ''}>
+        <span>Обогревать транзитами (1 слой)</span>
+      </label>` : '';
 
     box.innerHTML = `
       ${exclCardHtml}
       <h3>${escapeHtml(room.name)} (${room.areaM2.toFixed(1)} м²) <span class="occ-badge ${occMeta.cls}" title="${escapeHtml(occMeta.label)}">${escapeHtml(occMeta.short)}</span></h3>
       <div class="ins-occ-note">${escapeHtml(occMeta.label)}</div>
+      ${roomBadgesHtml}
       <label class="chk" style="display:flex; width:100%; margin-bottom:6px;"><input type="checkbox" id="insHeated" ${rs.isHeated ? 'checked' : ''}><span>Греть собственным контуром</span></label>
+      ${singleLayerTransitHtml}
       ${rs.isHeated && adjRooms.length > 0 ? `
         <label class="chk" style="display:flex; width:100%; margin-bottom:${rs.continueFromParentCircuit ? '6px' : '8px'};"><input type="checkbox" id="insContinue" ${rs.continueFromParentCircuit ? 'checked' : ''}><span>Брать контур из смежного помещения</span></label>
         ${rs.continueFromParentCircuit ? `
@@ -1220,8 +1557,9 @@
         <label class="field"><span>Шаг, мм</span>
           <select id="insPitch">${pitchOpts}</select>
         </label>
-        <label class="field"><span>Контуров (пусто=авто)</span><input id="insCircuits" type="number" min="1" max="12" value="${rs.forcedCircuitCount ?? ''}"></label>
+        <label class="field"><span>Контуров (пусто=авто)</span><input id="insCircuits" type="number" min="1" max="120" value="${rs.forcedCircuitCount ?? ''}"></label>
       </div>
+      ${splitOrientHtml}
       <label class="field" style="margin-top:6px;"><span>Покрытие пола</span><select id="insCov">${covOpts}</select></label>
       <label class="field" style="margin-top:6px;"><span>Коллектор</span><select id="insCol">${colOpts}</select></label>
       ${exclListHtml}
@@ -1238,6 +1576,9 @@
         ${thHeated.transitSupplyCoolingC >= 0.05 ? `<div class="kv-line"><span>t₁ на входе (остыв.):</span><b>${thHeated.effectiveSupplyTempC.toFixed(1)} °C (−${thHeated.transitSupplyCoolingC.toFixed(2)} °C)</b></div>` : ''}
         <div class="kv-line"><span>t₀ требуемая:</span><b>${thHeated.requiredFluidAvgTempC.toFixed(1)} °C</b></div>
         <div class="kv-line ${thHeated.exceedsPipeAxisTemp ? 'warn-row' : ''}"><span>t_п min / ср / max:</span><b>${thHeated.floorMinTempC.toFixed(1)} / ${thHeated.floorAvgTempC.toFixed(1)} / ${thHeated.floorMaxTempC.toFixed(1)} °C</b></div>
+        ${spreadMetric && roomCircuitsCount >= 2 ? `
+          <div class="kv-line" title="Q8: разброс геометрической длины L, гидравлической L_hyd и прокси перепада ΔP"><span>Разброс L / L_hyd / ΔP:</span><b>±${spreadMetric.lengthSpreadPct.toFixed(1)}%${spreadMetric.hydraulicLengthSpreadPct != null ? ` / ±${spreadMetric.hydraulicLengthSpreadPct.toFixed(1)}% / ±${(spreadMetric.pressureDropProxySpreadPct || 0).toFixed(1)}%` : ''}</b></div>
+          <div class="kv-line"><span>Отводы / калачи:</span><b>${spreadMetric.elbowCount} / ${spreadMetric.uTurnCount} шт.</b></div>` : ''}
         <div class="kv-line"><span>Статус:</span><span class="${thHeated.coversHeatLoss && !thHeated.exceedsMaxSurfaceTemp && !thHeated.transitOverheatWarning ? 'status-ok' : 'status-warn'}">${thHeated.coversHeatLoss ? (thHeated.exceedsPipeAxisTemp ? 'Ось >35°C' : thHeated.transitOverheatWarning ? 'Перегрев/перетоп' : thHeated.exceedsMaxSurfaceTemp ? 'Перегрев пола' : 'Хватает') : 'Нехватка'}</span></div>
         ${thHeated.note ? `<div class="muted" style="font-size:10.5px;margin-top:4px;">${escapeHtml(thHeated.note)}</div>` : ''}
       </div>` : thTransitOnly ? `
@@ -1249,6 +1590,7 @@
         ${thTransitOnly.note ? `<div class="muted" style="font-size:10.5px;margin-top:4px;">${escapeHtml(thTransitOnly.note)}</div>` : ''}
       </div>` : `<div class="muted" style="margin-top:8px;">Помещение без собственного греющего контура.</div>`}
       ${perimCardHtml}
+      ${edgeOvHtml}
     `;
 
     box.querySelector('#insHeated').onchange = (e) => {
@@ -1317,7 +1659,64 @@
       };
       const delBtn = box.querySelector('#btnDelSelectedExcl');
       if (delBtn) delBtn.onclick = () => deleteExclusion(room.roomId, selExcl.id);
+      const chkWb = box.querySelector('#chkExclWarmBand');
+      if (chkWb) {
+        chkWb.onchange = () => {
+          if (chkWb.checked) {
+            selExcl.warmPerimeterBand = Object.assign(
+              { enabled: true, pipeCount: 2, exclusionOffsetMm: null, customBandWidthMm: null },
+              selExcl.warmPerimeterBand || {},
+              { enabled: true }
+            );
+          } else if (selExcl.warmPerimeterBand) {
+            selExcl.warmPerimeterBand.enabled = false;
+          }
+          renderInspector();
+          scheduleCompute(30, { suppressAnim: true });
+        };
+      }
+      const inpWbPipes = box.querySelector('#inpWbPipes');
+      if (inpWbPipes) {
+        inpWbPipes.onchange = () => {
+          if (!selExcl.warmPerimeterBand) selExcl.warmPerimeterBand = { enabled: true, pipeCount: 2 };
+          selExcl.warmPerimeterBand.pipeCount = Math.max(1, Math.min(4, Math.round(parseNumOr(inpWbPipes.value, 2))));
+          inpWbPipes.value = String(selExcl.warmPerimeterBand.pipeCount);
+          scheduleCompute(30, { suppressAnim: true });
+        };
+      }
+      const inpWbOffset = box.querySelector('#inpWbOffset');
+      if (inpWbOffset) {
+        inpWbOffset.onchange = () => {
+          if (!selExcl.warmPerimeterBand) selExcl.warmPerimeterBand = { enabled: true, pipeCount: 2 };
+          const raw = inpWbOffset.value.trim();
+          selExcl.warmPerimeterBand.exclusionOffsetMm = raw === '' ? null : Math.max(50, Math.min(500, parseNumOr(raw, 100)));
+          scheduleCompute(30, { suppressAnim: true });
+        };
+      }
+      const inpWbWidth = box.querySelector('#inpWbWidth');
+      if (inpWbWidth) {
+        inpWbWidth.onchange = () => {
+          if (!selExcl.warmPerimeterBand) selExcl.warmPerimeterBand = { enabled: true, pipeCount: 2 };
+          const raw = inpWbWidth.value.trim();
+          selExcl.warmPerimeterBand.customBandWidthMm = raw === '' ? null : Math.max(150, Math.min(1200, parseNumOr(raw, 300)));
+          scheduleCompute(30, { suppressAnim: true });
+        };
+      }
     }
+    const insHeatTrans = box.querySelector('#insHeatByTransits');
+    if (insHeatTrans) {
+      insHeatTrans.onchange = (e) => {
+        rs.heatByTransitsInSingleLayer = e.target.checked;
+        scheduleCompute();
+      };
+    }
+    box.querySelectorAll('#insSplitOrient button').forEach(btn => {
+      btn.onclick = () => {
+        rs.splitOrientation = btn.dataset.orient || 'Auto';
+        renderInspector();
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    });
     const addInRoomBtn = box.querySelector('#btnAddExclInRoom');
     if (addInRoomBtn) addInRoomBtn.onclick = () => setExclusionMode(true);
     box.querySelectorAll('[data-sel-excl]').forEach(elItem => {
@@ -1339,7 +1738,7 @@
       }
       scheduleCompute();
     };
-    box.querySelector('#insCircuits').onchange = (e) => { const v = parseInt(e.target.value, 10); rs.forcedCircuitCount = isNaN(v) ? null : v; scheduleCompute(); };
+    box.querySelector('#insCircuits').onchange = (e) => { const v = parseInt(e.target.value, 10); rs.forcedCircuitCount = isNaN(v) ? null : Math.max(1, Math.min(120, v)); renderInspector(); scheduleCompute(); };
     box.querySelector('#insCov').onchange = (e) => {
       rs.coveringPresetId = e.target.value;
       const preset = state.coveringPresets.find(p => p.id === rs.coveringPresetId);
@@ -1383,11 +1782,32 @@
         scheduleCompute(20, { suppressAnim: true });
       };
     }
+    const perimOuterOffEl = box.querySelector('#insPerimOuterOffset');
+    if (perimOuterOffEl) {
+      perimOuterOffEl.onchange = (e) => {
+        const raw = e.target.value.trim();
+        const val = raw === '' ? null : Math.max(50, Math.min(1500, Math.round(parseNumOr(raw, 350))));
+        const targets = selPerimItem ? [selPerimItem] : perimList;
+        for (const t of targets) t.outerOffsetMm = val;
+        e.target.value = val != null ? String(val) : '';
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    }
     const perimSupplyFirstEl = box.querySelector('#insPerimSupplyFirst');
     if (perimSupplyFirstEl) {
       perimSupplyFirstEl.onchange = (e) => {
         rs.perimeterSupplyFirst = e.target.checked;
         scheduleCompute(20, { suppressAnim: true });
+      };
+    }
+    const btnPerimExt = box.querySelector('#btnPerimAddExterior');
+    if (btnPerimExt) {
+      btnPerimExt.onclick = () => {
+        if (applyPerimeterToExteriorEdges(room.roomId)) {
+          renderInspector();
+          syncViewer();
+          scheduleCompute(20, { suppressAnim: true });
+        }
       };
     }
     const btnResetPerim = box.querySelector('#btnResetPerim');
@@ -1408,6 +1828,31 @@
         scheduleCompute(20, { suppressAnim: true });
       };
     }
+    const btnSetOv = box.querySelector('#btnSetEdgeOv');
+    if (btnSetOv) {
+      btnSetOv.onclick = () => {
+        const ei = parseInt(box.querySelector('#selEdgeOvIdx')?.value, 10);
+        const mm = parseNumOr(box.querySelector('#inpEdgeOvMm')?.value, NaN);
+        if (isNaN(ei) || !Number.isFinite(mm) || mm < 50) return;
+        const clamped = Math.max(50, Math.min(2000, Math.round(mm)));
+        if (!Array.isArray(rs.edgeOverrideOffsets)) rs.edgeOverrideOffsets = [];
+        const existingIdx = rs.edgeOverrideOffsets.findIndex(o => o && o.edgeIndex === ei);
+        if (existingIdx >= 0) rs.edgeOverrideOffsets[existingIdx].offsetMm = clamped;
+        else rs.edgeOverrideOffsets.push({ edgeIndex: ei, offsetMm: clamped });
+        renderInspector();
+        syncViewer();
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    }
+    box.querySelectorAll('[data-del-ov]').forEach(btn => {
+      btn.onclick = () => {
+        const ei = parseInt(btn.dataset.delOv, 10);
+        rs.edgeOverrideOffsets = (rs.edgeOverrideOffsets || []).filter(o => o && o.edgeIndex !== ei);
+        renderInspector();
+        syncViewer();
+        scheduleCompute(20, { suppressAnim: true });
+      };
+    });
   }
 
   // Разбирает строку «X=a/b/c, стены=..., клиренс=..., ...» и возвращает ТОЛЬКО реальные ненулевые нарушения.
@@ -1453,9 +1898,9 @@
       const nb = roomLabel(b) || b;
       return `проход в стене «${na} ↔ ${nb}»`;
     });
-    // Двери D_12345 -> дверь между A и B
+    // Двери D_12345 -> дверь между A и B (в C# DTO свойство называется id, с поддержкой fallback doorId)
     text = text.replace(/\bСтвор\s+'(D_\d+)'/gi, (_, did) => {
-      const door = (state.doors || []).find(x => x.doorId === did);
+      const door = (state.doors || []).find(x => x.id === did || x.doorId === did);
       if (door) {
         const na = roomLabel(door.roomA);
         const nb = roomLabel(door.roomB);
@@ -1464,7 +1909,7 @@
       return 'Дверной проём';
     });
     text = text.replace(/\b(D_\d+)\b/g, (_, did) => {
-      const door = (state.doors || []).find(x => x.doorId === did);
+      const door = (state.doors || []).find(x => x.id === did || x.doorId === did);
       if (door) {
         const na = roomLabel(door.roomA);
         const nb = roomLabel(door.roomB);
@@ -1609,10 +2054,105 @@
         return {
           severity: 'Info',
           title: `Карман проходной комнаты обогревается транзитами${areaText}`,
-          desc: 'Отрезанный пучком карман в проходной комнате обогревается распущенными транзитными трубами.',
+          desc: msg || 'Карман проходного помещения отрезан магистралью и обогревается распущенными транзитными трубами.',
           tip: ''
         };
       }
+      case 'SPLIT_ORIENTATION_FALLBACK':
+        return {
+          severity: 'Info',
+          title: 'Ориентация швов выбрана автоматически',
+          desc: msg || 'Заданная ориентация деформационных швов невозможна без нарушений — ядро автоматически выбрало допустимую ориентацию.',
+          tip: ''
+        };
+      case 'RING_FLOW_SPLIT':
+      case 'F_RING_SPLIT':
+        return {
+          severity: 'Info',
+          title: 'Поток разделён по кольцевому коридору',
+          desc: msg || 'Поток труб в кольцевом коридоре автоматически разделён между двумя дверями без сверления стен.',
+          tip: ''
+        };
+      case 'RING_ALT_SPANNING_TREE':
+      case 'F_ALT_TREE':
+        return {
+          severity: 'Info',
+          title: 'Выбран альтернативный кольцевой маршрут',
+          desc: msg || 'В обход узкой двери выбран альтернативный кольцевой маршрут по коридору без проколов стен.',
+          tip: ''
+        };
+      case 'COLLECTOR_REASSIGNED':
+        return {
+          severity: 'Info',
+          title: 'Комната перераспределена между коллекторами',
+          desc: msg || 'Пограничное помещение автоматически перераспределено между коллекторами для разгрузки.',
+          tip: ''
+        };
+      case 'SPLIT_BUNDLE_MULTI_PORTAL':
+      case 'F_SPLIT_FEED':
+        return {
+          severity: 'Info',
+          title: 'Двухпоточная подача через несколько проёмов',
+          desc: msg || 'Помещение запитано двухпоточной подачей через несколько проёмов/простенков для соблюдения пропускной способности.',
+          tip: ''
+        };
+      case 'MICRO_HAIRPIN_SANITIZED':
+        return {
+          severity: 'Warning',
+          title: 'Очищены микроусики контура из Revit',
+          desc: msg || 'В исходном контуре помещения из Revit удалены вырожденные микроусики (< 15 мм).',
+          tip: ''
+        };
+      case 'HOLES_MERGED':
+        return {
+          severity: 'Info',
+          title: 'Смежные зоны исключения объединены',
+          desc: msg || 'Пересекающиеся или вплотную примыкающие зоны без ТП объединены в единый вырез.',
+          tip: ''
+        };
+      case 'HOLE_INTERSECTS_WALL':
+        return {
+          severity: 'Warning',
+          title: 'Зона без ТП подрезана по стене',
+          desc: msg || 'Зона исключения пересекает стену помещения и автоматически подрезана по контуру.',
+          tip: ''
+        };
+      case 'HOLES_ENCLOSED_ISLAND':
+        return {
+          severity: 'Warning',
+          title: 'Изолированный островок исключён',
+          desc: msg || 'Зоны исключения образовали замкнутое кольцо вокруг островка — островок исключён из раскладки.',
+          tip: ''
+        };
+      case 'HOMOTOPY_SPAN_TOO_NARROW':
+      case 'H_SPAN':
+        return {
+          severity: 'Error',
+          title: 'Узкое сечение не вмещает пучок труб',
+          desc: msg || 'Критическое сечение или проём физически не вмещает требуемое число труб пучка в одной стяжке.',
+          tip: 'Переключите на «2 слоя», включите проход сквозь стену или добавьте 2-й коллектор.'
+        };
+      case 'LENGTH_BALANCE_EXCEEDED':
+        return {
+          severity: 'Warning',
+          title: 'Превышен допуск баланса длин контуров',
+          desc: msg,
+          tip: 'Переключите «Разброс длин» на «Без лимита» (балансировка расходомерами) или измените шаг/число контуров.'
+        };
+      case 'PAYLOAD_TOO_LARGE':
+        return {
+          severity: 'Error',
+          title: 'Превышен лимит размера данных (32 МБ)',
+          desc: msg || 'Размер входных данных этажа превышает допустимый лимит ядра (32 МБ).',
+          tip: 'Уменьшите число одновременно выбранных помещений или упростите контуры.'
+        };
+      case 'LIMIT_EXCEEDED':
+        return {
+          severity: 'Error',
+          title: 'Превышены защитные лимиты ядра',
+          desc: msg || 'Превышены лимиты (512 комнат, 1024 двери, 16384 вершины, 1024 препятствия).',
+          tip: 'Разделите этаж на несколько независимых зон расчёта.'
+        };
       case 'CIRCUIT_LENGTH_EXCEEDS_LIMIT':
         return {
           severity: 'Warning',
@@ -1710,7 +2250,9 @@
       const tr = document.createElement('tr');
       const covOpts = state.coveringPresets.map(p =>
         `<option value="${escapeHtml(p.id)}" ${p.id === rs.coveringPresetId ? 'selected' : ''}>${escapeHtml(p.name)}</option>`).join('');
-      const colOpts = `<option value="" ${!rs.collectorId ? 'selected' : ''}>Авто</option>` +
+      const factCol = state.lastCompute?.roomCollectorIds?.[r.roomId] || null;
+      const autoColTxt = !rs.collectorId && factCol ? `Авто (${factCol})` : 'Авто';
+      const colOpts = `<option value="" ${!rs.collectorId ? 'selected' : ''}>${escapeHtml(autoColTxt)}</option>` +
         state.settings.collectors.map(c => `<option value="${escapeHtml(c.collectorId)}" ${rs.collectorId === c.collectorId ? 'selected' : ''}>${escapeHtml(c.collectorId)}</option>`).join('');
       const trGain = thAny && thAny.transitHeatGainUpWatts > 0.5 ? thAny.transitHeatGainUpWatts : 0;
       const trTitle = thAny && trGain > 0
@@ -1724,8 +2266,13 @@
       const occKey = resolveRoomOccupancy(r, rs);
       const occMeta = OCCUPANCY_META[occKey] || OCCUPANCY_META.Permanent;
       const autoEffPitch = th && th.selectedPitchMm > 0 ? Math.round(th.selectedPitchMm) : Math.round(rs.pitchMm || 250);
+      const tblCurPitch = Math.round(rs.pitchMm || 250);
+      const tblPitchBase = [100, 150, 200, 250, 300];
+      const tblPitchChoices = (!rs.autoPitch && !tblPitchBase.includes(tblCurPitch) && tblCurPitch >= 50)
+        ? tblPitchBase.concat([tblCurPitch]).sort((a, b) => a - b)
+        : tblPitchBase;
       const pitchSelectOpts = `<option value="auto" ${rs.autoPitch ? 'selected' : ''}>Авто (${autoEffPitch})</option>` +
-        [100,150,200,250,300].map(p => `<option value="${p}" ${!rs.autoPitch && Math.round(rs.pitchMm) === p ? 'selected' : ''}>${p}</option>`).join('');
+        tblPitchChoices.map(p => `<option value="${p}" ${!rs.autoPitch && tblCurPitch === p ? 'selected' : ''}>${p}</option>`).join('');
       const statusHtml = !rs.isHeated
         ? (trGain > 0 ? (thAny.transitOverheatWarning ? '<span class="status-warn">Перегрев пучка</span>' : '<span class="muted">Транзиты</span>') : '<span class="muted">Без конт.</span>')
         : (th ? (th.coversHeatLoss
@@ -1743,7 +2290,7 @@
         <td class="num"><input type="number" step="1" min="-30" max="40" data-f="indoorTempC" value="${parseNumOr(rs.indoorTempC, 20)}"></td>
         <td><select data-f="coveringPresetId">${covOpts}</select></td>
         <td class="num"><select data-f="pitchMm">${pitchSelectOpts}</select></td>
-        <td class="num"><input type="number" min="1" max="12" data-f="forcedCircuitCount" placeholder="авто" value="${rs.forcedCircuitCount ?? ''}"></td>
+        <td class="num"><input type="number" min="1" max="120" data-f="forcedCircuitCount" placeholder="авто" value="${rs.forcedCircuitCount ?? ''}"></td>
         <td class="ctr"><select data-f="collectorId">${colOpts}</select></td>
         <td class="num">${th ? th.actualUpwardWPerM2.toFixed(1) : '—'}</td>
         <td class="num">${trCellHtml}</td>
@@ -1765,7 +2312,12 @@
               rs.pitchMm = parseInt(el.value, 10) || 150;
             }
           }
-          else if (f === 'forcedCircuitCount') { const v = parseInt(el.value, 10); rs.forcedCircuitCount = isNaN(v) ? null : v; }
+          else if (f === 'forcedCircuitCount') {
+            const v = parseInt(el.value, 10);
+            rs.forcedCircuitCount = isNaN(v) ? null : Math.max(1, Math.min(120, v));
+            el.value = rs.forcedCircuitCount ?? '';
+            renderInspector();
+          }
           else if (f === 'collectorId') rs.collectorId = el.value || null;
           else if (f === 'coveringPresetId') {
             rs.coveringPresetId = el.value;
@@ -1811,14 +2363,22 @@
       if (h.isCriticalCircuit) rowClasses.push('crit');
       if (overDp || overLen) rowClasses.push('over-limit');
       if (rowClasses.length) tr.className = rowClasses.join(' ');
-      const perimSub = (h.perimeterZoneLengthM > 0.05 || h.perimeterZoneAreaM2 > 0.01)
-        ? `<div class="hyd-sub">рант ${(h.perimeterZoneLengthM || 0).toFixed(1)} м / ${(h.perimeterZoneAreaM2 || 0).toFixed(1)} м²</div>`
+      const hasPerim = h.perimeterZoneLengthM > 0.05 || h.perimeterZoneAreaM2 > 0.01;
+      const perimSub = hasPerim
+        ? `<div class="hyd-sub-perim" title="Разбиение длины и площади на рантовую и основную зоны (EN 1264-3)">Рант ${(h.perimeterZoneLengthM || 0).toFixed(1)}м · ${(h.perimeterZoneAreaM2 || 0).toFixed(1)}м²</div>` +
+          `<div class="hyd-sub-q8">Осн. ${(h.coreZoneLengthM || 0).toFixed(1)}м · ${(h.coreZoneAreaM2 || 0).toFixed(1)}м²</div>`
+        : '';
+      const q8LenSub = h.equivalentHydraulicLengthM > 0.1
+        ? `<div class="hyd-sub-q8" title="Эквивалентная гидравлическая длина L_hyd с учётом местных сопротивлений (Q8)">L_hyd ${h.equivalentHydraulicLengthM.toFixed(1)} м</div>`
+        : '';
+      const q8FitSub = (h.elbowCount > 0 || h.uTurnCount > 0)
+        ? `<div class="hyd-sub-q8" title="Количество штатных отводов и 180°-калачей в контуре">${h.elbowCount} отв. · ${h.uTurnCount} кал.</div>`
         : '';
       tr.innerHTML = `
         <td class="ctr" title="Теплоноситель: ${escapeHtml(hcMeta.label)}"><b>${escapeHtml(h.collectorId)}</b></td>
         <td>${escapeHtml(room ? room.name : h.roomId)}</td>
         <td class="num">${h.circuitIndex + 1}</td>
-        <td class="num ${overLen ? 'status-err' : ''}"${overLen ? ` title="Превышен лимит длины (${maxLenLimitM.toFixed(0)} м)"` : ''}>${h.totalLengthM.toFixed(1)}${perimSub}</td>
+        <td class="num ${overLen ? 'status-err' : ''}"${overLen ? ` title="Превышен лимит длины (${maxLenLimitM.toFixed(0)} м)"` : ''}>${h.totalLengthM.toFixed(1)}${q8LenSub}${perimSub}</td>
         <td class="num">${h.heatLoadWatts.toFixed(0)}</td>
         <td class="num">${h.deltaTC.toFixed(1)}</td>
         <td class="num">${h.massFlowKgH.toFixed(1)}</td>
@@ -1827,7 +2387,7 @@
         <td>${h.reynolds.toFixed(0)} · ${escapeHtml(h.flowRegime)}</td>
         <td class="num">${h.linearLossPaPerM.toFixed(0)}</td>
         <td class="num">${h.linearPressureDropKpa.toFixed(2)}</td>
-        <td class="num">${h.sumZeta.toFixed(2)}</td>
+        <td class="num">${h.sumZeta.toFixed(2)}${q8FitSub}</td>
         <td class="num">${h.localPressureDropKpa.toFixed(2)}</td>
         <td class="num">${h.valvePressureDropKpa.toFixed(2)}</td>
         <td class="num ${overDp ? 'status-err' : ''}"${overDp ? ` title="Превышен лимит ΔP (${maxDpLimit.toFixed(0)} кПа)"` : ''}><b>${h.totalPressureDropKpa.toFixed(2)}</b></td>
@@ -1837,8 +2397,13 @@
         <td class="num">${h.recommendedKv.toFixed(3)}</td>`;
       tbody.appendChild(tr);
     }
+    const spreadValues = Object.values(state.lastCompute?.roomSpreadMetrics || {})
+      .map(m => m && m.hydraulicLengthSpreadPct)
+      .filter(v => v != null && v > 0);
+    const maxHydSpread = spreadValues.length > 0 ? Math.max(...spreadValues) : null;
     document.getElementById('hydroSummaryPill').textContent = list.length
       ? `ΣG = ${totalFlow.toFixed(1)} л/мин · ΔP макс = ${maxDp.toFixed(1)} кПа` +
+        (maxHydSpread != null ? ` · разброс L_hyd ≤ ±${maxHydSpread.toFixed(1)}%` : '') +
         (glycolLabels.size > 0 ? ` · ${Array.from(glycolLabels).join(', ')}` : '')
       : '—';
   }
@@ -2198,6 +2763,43 @@
         </div>
       </div>`;
 
+    // Ведомость проходных отверстий (гильз) в стенах, если ядро создало проколы (WallPenetrations).
+    const pens = state.lastCompute?.wallPenetrations || [];
+    let pensHtml = '';
+    if (pens.length > 0) {
+      const rName = (rid) => state.rooms.find(r => r.roomId === rid)?.name || rid || '—';
+      const penRows = pens.map((wp, idx) => `
+        <tr>
+          <td class="num">${idx + 1}</td>
+          <td>${escapeHtml(rName(wp.roomA))} ↔ ${escapeHtml(rName(wp.roomB))}</td>
+          <td>${escapeHtml(rName(wp.circuitRoomId))} #${(wp.circuitIndex || 0) + 1}</td>
+          <td class="ctr">${wp.isSupply ? 'Подача' : 'Обратка'}</td>
+          <td class="num"><b>Ø${Math.round(wp.sleeveDiameterMm || 25)}</b></td>
+          <td class="num">${Math.round(wp.wallThicknessMm || 0)}</td>
+          <td class="num">${wp.centerPoint ? `${Math.round(wp.centerPoint.x)} / ${Math.round(wp.centerPoint.y)}` : '—'}</td>
+        </tr>`).join('');
+      pensHtml = `
+        <div class="spec-card">
+          <h3>Ведомость проходных отверстий (гильз) в стенах (${pens.length} шт.)</h3>
+          <div class="spec-table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th class="num">№</th>
+                  <th>Перегородка (помещения)</th>
+                  <th>Контур</th>
+                  <th class="ctr">Ветка</th>
+                  <th class="num">Ø гильзы, мм</th>
+                  <th class="num">Стена, мм</th>
+                  <th class="num">Координаты X / Y, мм</th>
+                </tr>
+              </thead>
+              <tbody>${penRows}</tbody>
+            </table>
+          </div>
+        </div>`;
+    }
+
     let revitHtml = '';
     if (rv && rv.pipeCount > 0) {
       const totalFact = rv.pipeLengthM + rv.elbowsAdskM + rv.uTurnsAdskM + (rv.sBendsAdskM || 0);
@@ -2211,7 +2813,7 @@
         </details>`;
     }
 
-    box.innerHTML = kpiHtml + warnHtml + tipHtml + coilsHtml + tableHtml + revitHtml;
+    box.innerHTML = kpiHtml + warnHtml + tipHtml + coilsHtml + tableHtml + pensHtml + revitHtml;
   }
 
   function exportSpecCsv() {
@@ -2229,7 +2831,26 @@
       return [coilNo || 'ОШИБКА', coilObj ? coilObj.lengthM : '', it.collectorId, it.roomName, it.circuitIndex + 1, Math.round(it.pitchMm), it.baseLenM.toFixed(2), it.reserveM.toFixed(1), it.cutLengthM.toFixed(2)].map(csvCell).join(';');
     });
     const summary = ['', `ИТОГО К ПОКУПКЕ;${formatBreakdown(plan.breakdown)};Всего м;${plan.purchasedM.toFixed(0)};Остаток м;${plan.wasteM.toFixed(1)};Отход %;${plan.wastePct.toFixed(1)}`];
-    const blob = new Blob(['\uFEFF' + [header, ...rows, ...summary].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const pens = state.lastCompute?.wallPenetrations || [];
+    const penSection = [];
+    if (pens.length > 0) {
+      const rName = (rid) => state.rooms.find(r => r.roomId === rid)?.name || rid || '';
+      penSection.push('', 'ПРОХОДНЫЕ ОТВЕРСТИЯ (ГИЛЬЗЫ) В СТЕНАХ', '№;Помещение_A;Помещение_B;Контур;Ветка;Диаметр_гильзы_мм;Толщина_стены_мм;X_мм;Y_мм');
+      pens.forEach((wp, idx) => {
+        penSection.push([
+          idx + 1,
+          rName(wp.roomA),
+          rName(wp.roomB),
+          `${rName(wp.circuitRoomId)} #${(wp.circuitIndex || 0) + 1}`,
+          wp.isSupply ? 'Подача' : 'Обратка',
+          Math.round(wp.sleeveDiameterMm || 25),
+          Math.round(wp.wallThicknessMm || 0),
+          wp.centerPoint ? Math.round(wp.centerPoint.x) : '',
+          wp.centerPoint ? Math.round(wp.centerPoint.y) : ''
+        ].map(csvCell).join(';'));
+      });
+    }
+    const blob = new Blob(['\uFEFF' + [header, ...rows, ...summary, ...penSection].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
@@ -2242,12 +2863,19 @@
     const list = state.lastCompute?.hydraulics || [];
     if (!list.length) return;
     const colById = new Map((state.settings?.collectors || []).map(c => [String(c.collectorId || '').toUpperCase(), c]));
-    const header = 'Коллектор;Теплоноситель;Помещение;Контур;Длина_м;Q_Вт;dT_K;G_кгч;G_лмин;v_мс;Re;Режим;R_Пам;dP_лин_кПа;SumZeta;dP_мест_кПа;dP_клап_кПа;dP_общ_кПа;Kv_предн';
+    const header = 'Коллектор;Теплоноситель;Помещение;Контур;Длина_м;L_hyd_м;Отводы;Калачи;Рант_м;Рант_м2;Основная_м;Основная_м2;Q_Вт;dT_K;G_кгч;G_лмин;v_мс;Re;Режим;R_Пам;dP_лин_кПа;SumZeta;dP_мест_кПа;dP_клап_кПа;dP_общ_кПа;Kv_предн';
     const rows = list.map(h => {
       const room = state.rooms.find(r => r.roomId === h.roomId);
       const col = colById.get(String(h.collectorId || '').toUpperCase());
       const hcMeta = HEAT_CARRIERS.find(x => x.id === (col?.heatCarrier || 'Water')) || HEAT_CARRIERS[0];
-      return [h.collectorId, hcMeta.label, room ? room.name : h.roomId, h.circuitIndex + 1, h.totalLengthM, h.heatLoadWatts, h.deltaTC, h.massFlowKgH, h.flowRateLpm, h.velocityMs, h.reynolds, h.flowRegime, h.linearLossPaPerM, h.linearPressureDropKpa, h.sumZeta, h.localPressureDropKpa, h.valvePressureDropKpa, h.totalPressureDropKpa, h.recommendedKv].map(csvCell).join(';');
+      return [
+        h.collectorId, hcMeta.label, room ? room.name : h.roomId, h.circuitIndex + 1,
+        h.totalLengthM, h.equivalentHydraulicLengthM ?? '', h.elbowCount, h.uTurnCount,
+        h.perimeterZoneLengthM ?? '', h.perimeterZoneAreaM2 ?? '', h.coreZoneLengthM ?? '', h.coreZoneAreaM2 ?? '',
+        h.heatLoadWatts, h.deltaTC, h.massFlowKgH, h.flowRateLpm, h.velocityMs, h.reynolds, h.flowRegime,
+        h.linearLossPaPerM, h.linearPressureDropKpa, h.sumZeta, h.localPressureDropKpa, h.valvePressureDropKpa,
+        h.totalPressureDropKpa, h.recommendedKv
+      ].map(csvCell).join(';');
     });
     const blob = new Blob(['\uFEFF' + [header, ...rows].join('\r\n')], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
@@ -2279,6 +2907,7 @@
     b.addEventListener('click', () => {
       state.settings.routingMode = b.dataset.mode;
       syncGlobalInputs();
+      renderInspector();
       renderPieEditor();
       scheduleCompute();
     });
@@ -2396,7 +3025,37 @@
     state.settings.maxLoopPressureDropKpa = Math.max(5, Math.min(60, parseFloat(e.target.value) || 20));
     scheduleCompute();
   };
-  document.getElementById('chkWallPenetration').onchange = (e) => { state.settings.allowWallPenetrationFallback = e.target.checked; scheduleCompute(); };
+  document.getElementById('selMaxSpread').onchange = (e) => {
+    const raw = e.target.value.trim();
+    state.settings.maxAllowedSpreadPct = raw === '' ? null : parseFloat(raw);
+    scheduleCompute();
+  };
+  document.getElementById('selBendMode').onchange = (e) => {
+    state.settings.bendMode = e.target.value === 'Jig3d' ? 'Jig3d' : 'Manual5d';
+    scheduleCompute();
+  };
+  document.getElementById('chkWallPenetration').onchange = (e) => {
+    state.settings.allowWallPenetrationFallback = e.target.checked;
+    const penWrap = document.getElementById('wallPenParamsWrap');
+    if (penWrap) penWrap.style.display = e.target.checked ? '' : 'none';
+    scheduleCompute();
+  };
+  document.getElementById('inpPenClearance').onchange = (e) => {
+    state.settings.minWallEdgeClearanceMm = Math.max(50, Math.min(500, Math.round(parseNumOr(e.target.value, 150))));
+    e.target.value = String(state.settings.minWallEdgeClearanceMm);
+    scheduleCompute();
+  };
+  document.getElementById('inpPenPitch').onchange = (e) => {
+    state.settings.wallPenetrationPitchMm = Math.max(40, Math.min(300, Math.round(parseNumOr(e.target.value, 75))));
+    e.target.value = String(state.settings.wallPenetrationPitchMm);
+    scheduleCompute();
+  };
+  document.getElementById('inpPenSleeve').onchange = (e) => {
+    const raw = e.target.value.trim();
+    state.settings.wallPenetrationSleeveDiameterMm = raw === '' ? null : Math.max(20, Math.min(100, Math.round(parseNumOr(raw, 25))));
+    e.target.value = state.settings.wallPenetrationSleeveDiameterMm != null ? String(state.settings.wallPenetrationSleeveDiameterMm) : '';
+    scheduleCompute();
+  };
 
   if (window.FloorPieEditor) {
     window.FloorPieEditor.init({
@@ -2414,6 +3073,23 @@
     renderInspector();
     scheduleCompute();
   };
+  const btnPerimExtAll = document.getElementById('btnPerimExteriorAll');
+  if (btnPerimExtAll) {
+    btnPerimExtAll.onclick = () => {
+      let changed = false;
+      state.rooms.forEach(r => {
+        if (applyPerimeterToExteriorEdges(r.roomId)) changed = true;
+      });
+      if (changed) {
+        renderInspector();
+        renderRoomsTable();
+        syncViewer();
+        scheduleCompute(20, { suppressAnim: true });
+      } else {
+        setStatus('Наружные стены уже покрыты рантом или не найдены', 'warn');
+      }
+    };
+  }
   document.getElementById('btnApplyNorms').onclick = () => {
     state.rooms.forEach(r => {
       const rs = ensureRoomSetting(r.roomId);
