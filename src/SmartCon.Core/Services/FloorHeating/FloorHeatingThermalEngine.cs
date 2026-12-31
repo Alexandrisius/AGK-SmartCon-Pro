@@ -149,7 +149,12 @@ public static class FloorHeatingThermalEngine
             if (qEdgeLimit > qMainLimit)
             {
                 var edgePct = Clamp((1.0 - (qEdgeLimit - qReq) / (qEdgeLimit - qMainLimit)) * 100.0, 0.0, 100.0);
-                noteList.Add("Для покрытия теплопотерь нужна краевая зона (~" + edgePct.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) + "% площади) или уменьшение шага.");
+                // При уже минимальном шаге (≤ 100 мм) не советуем «уменьшение шага», предлагаем повышение подачи или доп. прибор.
+                var tail = room.PitchMm <= 100.5
+                    ? ", повышение температуры подачи или дополнительный прибор (полотенцесушитель/радиатор)."
+                    : " или уменьшение шага.";
+                noteList.Add("Для покрытия теплопотерь нужна краевая зона (~" +
+                    edgePct.ToString("F0", System.Globalization.CultureInfo.InvariantCulture) + "% площади)" + tail);
             }
         }
 

@@ -113,6 +113,7 @@
       this._animRafId = null;
       this._animMaskGroup = null;
       this._animItems = [];
+      this._hidePathsOnRender = false;
       this.options = { transits: true, loops: true, labels: true, thermalMap: false, colorMode: 'flow' };
       this._dragging = false;
       this._draggingCollectorId = null;
@@ -441,7 +442,7 @@
       this.svg.setAttribute('viewBox', `${this.view.x.toFixed(1)} ${this.view.y.toFixed(1)} ${this.view.w.toFixed(1)} ${this.view.h.toFixed(1)}`);
     }
 
-    setData(data) {
+    setData(data, renderOpts) {
       this.stopAnimation();
       this.rooms = data.rooms || [];
       this.doors = data.doors || [];
@@ -460,7 +461,13 @@
       this.selectedPerimEdge = data.selectedPerimEdge || null;
       if (data.options) this.options = Object.assign({}, this.options, data.options);
       this._computeBounds();
-      this.render();
+      // Скрываем пути труб сразу в момент рендера, если сразу за ним стартует анимация (устраняет мелькание полной раскладки).
+      this._hidePathsOnRender = Boolean(renderOpts && renderOpts.hidePathsForAnim);
+      try {
+        this.render();
+      } finally {
+        this._hidePathsOnRender = false;
+      }
     }
 
     setPlacingMode(on, spanMm) {
@@ -506,6 +513,10 @@
         item.el.style.visibility = '';
       }
       this._animItems = [];
+      // Гарантируем видимость всех контуров, даже если пути были скрыты на рендере до запуска playBuildAnimation.
+      for (const p of this.svg.querySelectorAll('path[data-anim-key]')) {
+        if (p.style.visibility === 'hidden') p.style.visibility = '';
+      }
       if (this._animMaskGroup) {
         this._animMaskGroup.remove();
         this._animMaskGroup = null;
@@ -607,8 +618,9 @@
         maxWave = Math.max(maxWave, list.length);
       }
 
-      const totalDrawMs = (opts && opts.durationMs) || Math.min(6200, Math.max(3200, 2800 + maxWave * 160));
-      const staggerTotalMs = Math.min(totalDrawMs * 0.38, Math.max(0, (maxWave - 1) * 110));
+      // Бодрая длительность (~1.0–1.85 с, ~3× быстрее прежних 3.2–6.2 с), чтобы не заставлять пользователя ждать.
+      const totalDrawMs = (opts && opts.durationMs) || Math.min(1850, Math.max(950, 820 + maxWave * 55));
+      const staggerTotalMs = Math.min(totalDrawMs * 0.34, Math.max(0, (maxWave - 1) * 40));
       const singleMs = totalDrawMs - staggerTotalMs;
       const startTime = performance.now();
 
@@ -1161,6 +1173,7 @@
           };
           // Пунктир используется ТОЛЬКО для транзитов (в комнате и подача, и обратка сплошные).
           if (c.isTransit) attrs['stroke-dasharray'] = '115 62';
+          if (this._hidePathsOnRender) attrs.style = 'visibility:hidden';
           el('path', attrs, c.isTransit ? transitGroup : loopsGroup);
         }
       }

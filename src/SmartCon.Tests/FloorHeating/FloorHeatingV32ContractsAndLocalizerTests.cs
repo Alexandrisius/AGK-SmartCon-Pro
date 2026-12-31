@@ -467,4 +467,31 @@ public sealed class FloorHeatingV32ContractsAndLocalizerTests
             Assert.Equal(isHorizontal, ccwFlags[k]);
         }
     }
+
+    /// <summary>Проверяет, что при дефиците тепла на минимальном шаге 100 мм подсказка не советует уменьшать шаг дальше.</summary>
+    [Fact]
+    public void ThermalEngine_DeficitAtMinPitch100_AdvisesSupplyOrExtraHeaterInsteadOfPitchReduction()
+    {
+        var project = new FhProjectSettings();
+        var bath100 = new FhRoomDesignSettings
+        {
+            IsHeated = true,
+            HeatLossMode = FhHeatLossMode.SpecificWPerM2,
+            HeatLossValue = 100.0,
+            IndoorTempC = 24.0,
+            MaxSurfaceTempC = 31.0,
+            PitchMm = 100.0
+        };
+        var bath200 = bath100 with { PitchMm = 200.0 };
+
+        var res100 = FloorHeatingThermalEngine.CalculateRoom("R_Bath", 27.3, bath100, project.Pie, project, 42.0, 35.0);
+        var res200 = FloorHeatingThermalEngine.CalculateRoom("R_Bath", 27.3, bath200, project.Pie, project, 42.0, 35.0);
+
+        Assert.NotNull(res100.Note);
+        Assert.DoesNotContain("уменьшение шага", res100.Note, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("дополнительный прибор", res100.Note, StringComparison.OrdinalIgnoreCase);
+
+        Assert.NotNull(res200.Note);
+        Assert.Contains("уменьшение шага", res200.Note, StringComparison.OrdinalIgnoreCase);
+    }
 }

@@ -391,11 +391,15 @@
       setExclusionMode(false);
       renderInspector();
       syncViewer();
-      scheduleCompute(30, { suppressAnim: true, silent: true });
+      // Без silent: при сложном вырезе (>200 мс) автоматически покажется фирменный прогресс-бар с таймером.
+      scheduleCompute(20, { suppressAnim: true });
     },
     onUpdateExclusion: (roomId, ex, isLive) => {
-      if (!isLive) renderInspector();
-      scheduleCompute(isLive ? 55 : 20, { suppressAnim: true, silent: true });
+      // Во время перетаскивания/ресайза мышью не запускаем промежуточные тяжёлые расчёты (только плавный SVG 60 FPS);
+      // единичный пересчёт уходит при отпускании мыши, не блокируя ядро случайными промежуточными позициями.
+      if (isLive) return;
+      renderInspector();
+      scheduleCompute(20, { suppressAnim: true });
     },
     onTransferExclusion: (oldRoomId, newRoomId, ex) => {
       const oldRs = state.settings?.rooms?.[oldRoomId];
@@ -839,31 +843,50 @@
     renderHydraulicsTable();
     renderSpec();
     syncLicenseUi();
-    syncViewer();
 
-    const wantAutoAnim = !(opts && opts.suppressAnim) && !viewer._draggingExclusion && !viewer._draggingCollectorId;
-    if (wantAutoAnim && c.circuits && c.circuits.length > 0 && document.getElementById('pane-plan').classList.contains('active')) {
+    const wantAutoAnim = !(opts && opts.suppressAnim) && !viewer._draggingExclusion && !viewer._draggingCollectorId &&
+      Boolean(c.circuits && c.circuits.length > 0 && document.getElementById('pane-plan').classList.contains('active'));
+    // Если сразу запускается анимация — рендерим новые пути уже скрытыми, чтобы исключить мелькание полной раскладки.
+    syncViewer({ hidePathsForAnim: wantAutoAnim });
+    setBusyIndicator(false);
+    if (wantAutoAnim) {
       viewer.playBuildAnimation();
     }
   }
 
   let busyTimerId = null;
+  let busyDelayTimerId = null;
   let busyStartTs = 0;
 
-  function setBusyIndicator(on, text) {
+  /**
+   * Управляет верхней полоской прогресса с таймером:
+   * при delayMs > 0 (по умолчанию 200 мс) быстрые кэш-расчёты не моргают,
+   * но любая операция дольше 200 мс гарантированно показывает прогресс-бар и время от старта.
+   */
+  function setBusyIndicator(on, text, delayMs, statusText) {
     const banner = document.getElementById('computeBanner');
     const svg = document.getElementById('floorSvg');
+    if (busyDelayTimerId) { clearTimeout(busyDelayTimerId); busyDelayTimerId = null; }
     if (busyTimerId) { clearInterval(busyTimerId); busyTimerId = null; }
     if (on) {
       busyStartTs = performance.now();
-      document.getElementById('computeBannerText').textContent = text || 'Расчёт раскладки тёплого пола…';
-      document.getElementById('computeBannerTimer').textContent = '0.0 с';
-      banner.style.display = '';
-      svg.classList.add('computing');
-      busyTimerId = setInterval(() => {
-        const sec = (performance.now() - busyStartTs) / 1000;
-        document.getElementById('computeBannerTimer').textContent = sec.toFixed(1) + ' с';
-      }, 100);
+      const titleText = text || 'Расчёт раскладки тёплого пола…';
+      const showNow = () => {
+        busyDelayTimerId = null;
+        document.getElementById('computeBannerText').textContent = titleText;
+        const elapsedSec = (performance.now() - busyStartTs) / 1000;
+        document.getElementById('computeBannerTimer').textContent = elapsedSec.toFixed(1) + ' с';
+        banner.style.display = '';
+        svg.classList.add('computing');
+        if (statusText) setStatus(statusText, '');
+        busyTimerId = setInterval(() => {
+          const sec = (performance.now() - busyStartTs) / 1000;
+          document.getElementById('computeBannerTimer').textContent = sec.toFixed(1) + ' с';
+        }, 100);
+      };
+      const wait = delayMs == null ? 200 : delayMs;
+      if (wait <= 0) showNow();
+      else busyDelayTimerId = setTimeout(showNow, wait);
     } else {
       banner.style.display = 'none';
       svg.classList.remove('computing');
@@ -880,14 +903,12 @@
     const mySeq = ++computeSeq;
     const isSilent = Boolean(opts && opts.silent);
     const suppressAnim = Boolean(opts && opts.suppressAnim);
-    if (!isSilent) {
-      setStatus('Расчёт…', '');
-      setBusyIndicator(true, 'Расчёт раскладки тёплого пола…');
-    }
+    // Умный прогресс-бар: быстрые кэш-расчёты (<200 мс) не мелькают, но любой долгий расчёт
+    // (включая зоны без ТП, сдвиг шкафа и рант) гарантированно показывает баннер с таймером.
+    setBusyIndicator(true, 'Расчёт раскладки тёплого пола…', isSilent ? 260 : 180, 'Расчёт…');
     try {
       const resp = await bridge('compute', state.settings);
       if (mySeq !== computeSeq) return; // Отбрасываем устаревший ответ.
-      setBusyIndicator(false);
       applyComputeResult(resp.computePayload, { suppressAnim });
     } catch (err) {
       if (mySeq !== computeSeq) return;
@@ -934,7 +955,7 @@
     return null;
   }
 
-  function syncViewer() {
+  function syncViewer(renderOpts) {
     const thMap = {};
     if (state.lastCompute && state.lastCompute.thermalResults) {
       for (const t of state.lastCompute.thermalResults) thMap[t.roomId] = t;
@@ -971,7 +992,7 @@
         labels: document.getElementById('chkLabels').checked,
         thermalMap: document.getElementById('chkThermalMap').checked
       }
-    });
+    }, renderOpts);
   }
 
   function renderCollectors() {
@@ -1061,7 +1082,8 @@
             renderCollectors();
             syncViewer();
           }
-          scheduleCompute();
+          // Параметры коллектора (Макс. контуров, t₁/t₂, Kv) обновляют раскладку мгновенно без перезапуска анимации.
+          scheduleCompute(50, { suppressAnim: true });
         });
       });
       const moveBtn = card.querySelector('[data-move]');
@@ -1572,7 +1594,8 @@
               ? `<div class="kv-line"><span>Греющая площадь (без вырезов):</span><b>${thHeated.effectiveHeatedAreaM2.toFixed(1)} из ${thHeated.areaM2.toFixed(1)} м²</b></div>`
               : '')}
         ${thHeated.transitHeatGainUpWatts > 0.5 ? `<div class="kv-line ${thHeated.transitOverheatWarning ? 'warn-row' : 'transit-row'}"><span>От транзитов (+вверх):</span><b>+${thHeated.transitHeatGainUpWatts.toFixed(0)} Вт${thHeated.transitFloorMaxTempC > 0 ? ` · t_п ${thHeated.transitFloorMaxTempC.toFixed(1)} °C` : ''}</b></div>` : ''}
-        <div class="kv-line"><span>Факт q⁺ / q⁻:</span><b>${thHeated.actualUpwardWPerM2.toFixed(1)} / ${thHeated.downwardLossWPerM2.toFixed(1)} Вт/м²</b></div>
+        <div class="kv-line"><span>Факт Q⁺ / q⁺:</span><b>${thHeated.actualUpwardWatts.toFixed(0)} Вт / ${thHeated.actualUpwardWPerM2.toFixed(1)} Вт/м²</b></div>
+        <div class="kv-line"><span>Потери вниз Q⁻ / q⁻:</span><b>${thHeated.downwardLossWatts.toFixed(0)} Вт / ${thHeated.downwardLossWPerM2.toFixed(1)} Вт/м²</b></div>
         ${thHeated.transitSupplyCoolingC >= 0.05 ? `<div class="kv-line"><span>t₁ на входе (остыв.):</span><b>${thHeated.effectiveSupplyTempC.toFixed(1)} °C (−${thHeated.transitSupplyCoolingC.toFixed(2)} °C)</b></div>` : ''}
         <div class="kv-line"><span>t₀ требуемая:</span><b>${thHeated.requiredFluidAvgTempC.toFixed(1)} °C</b></div>
         <div class="kv-line ${thHeated.exceedsPipeAxisTemp ? 'warn-row' : ''}"><span>t_п min / ср / max:</span><b>${thHeated.floorMinTempC.toFixed(1)} / ${thHeated.floorAvgTempC.toFixed(1)} / ${thHeated.floorMaxTempC.toFixed(1)} °C</b></div>
@@ -1650,12 +1673,12 @@
       const inpW = box.querySelector('#inpExclW');
       if (inpW) inpW.onchange = () => {
         selExcl.widthMm = Math.max(250, Math.min(15000, parseNumOr(inpW.value, selExcl.widthMm)));
-        renderInspector(); syncViewer(); scheduleCompute(40, { suppressAnim: true, silent: true });
+        renderInspector(); syncViewer(); scheduleCompute(40, { suppressAnim: true });
       };
       const inpH = box.querySelector('#inpExclH');
       if (inpH) inpH.onchange = () => {
         selExcl.heightMm = Math.max(250, Math.min(15000, parseNumOr(inpH.value, selExcl.heightMm)));
-        renderInspector(); syncViewer(); scheduleCompute(40, { suppressAnim: true, silent: true });
+        renderInspector(); syncViewer(); scheduleCompute(40, { suppressAnim: true });
       };
       const delBtn = box.querySelector('#btnDelSelectedExcl');
       if (delBtn) delBtn.onclick = () => deleteExclusion(room.roomId, selExcl.id);
@@ -3124,7 +3147,7 @@
     if (state.selectedExclusion && state.selectedExclusion.id === exclId) state.selectedExclusion = null;
     renderInspector();
     syncViewer();
-    scheduleCompute(30, { suppressAnim: true, silent: true });
+    scheduleCompute(20, { suppressAnim: true });
   }
 
   document.getElementById('btnAddCollector').onclick = () => setPlacingMode(!state.placingCollector);
@@ -3235,7 +3258,7 @@
     if (state.computeTimer) { clearTimeout(state.computeTimer); state.computeTimer = null; }
     computeSeq++;
     setStatus('Построение в Revit…', '');
-    setBusyIndicator(true, 'Построение труб и фитингов в Revit…');
+    setBusyIndicator(true, 'Построение труб и фитингов в Revit…', 0);
     try {
       const r = await bridge('build', state.settings);
       setBusyIndicator(false);
